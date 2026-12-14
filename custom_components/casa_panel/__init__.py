@@ -252,10 +252,15 @@ async def ws_vt_list(hass, connection, msg):
         vol.Required("name"): vol.All(str, vol.Length(min=1, max=60)),
         vol.Required("heater"): vol.Match(r"^(switch|fan)\.[a-z0-9_]+$"),
         vol.Required("sensors"): vol.All([vol.Match(r"^sensor\.[a-z0-9_]+$")], vol.Length(min=1, max=6)),
-        vol.Optional("ac_mode", default=False): bool,
-        vol.Optional("cold_tolerance", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
-        vol.Optional("hot_tolerance", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
+        vol.Optional("kind"): vol.In(list(virtual.KINDS)),
+        vol.Optional("ac_mode"): bool,
+        vol.Optional("cold_tolerance"): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
+        vol.Optional("hot_tolerance"): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         vol.Optional("min_cycle_s"): vol.All(int, vol.Range(min=0, max=3600)),
+        vol.Optional("target"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+        vol.Optional("min_temp"): vol.All(vol.Coerce(float), vol.Range(min=0, max=40)),
+        vol.Optional("max_temp"): vol.All(vol.Coerce(float), vol.Range(min=5, max=45)),
+        vol.Optional("step"): vol.In(list(virtual.STEPS)),
         vol.Optional("room"): vol.All(str, vol.Length(max=80)),
     }
 )

@@ -106,7 +106,7 @@ const mk = () => ({
       if (new URLSearchParams(location.search).get("vterr")) throw { code: "vt_error", message: "Home Assistant no ha aceptado la configuración (base: min_max_temp)" };
       if (window.__vts.some((x) => x.name.toLowerCase() === m.name.toLowerCase())) throw { code: "vt_error", message: "Ya existe un termostato virtual con ese nombre" };
       const id = Math.random().toString(16).slice(2, 10).padEnd(8, "0");
-      const it = { id, name: m.name, climate: "climate.vt_" + id, entry_id: "e" + id, helper_entry_id: m.sensors.length > 1 ? "h" + id : null, heater: m.heater, sensors: m.sensors, ac_mode: !!m.ac_mode, state: "off" };
+      const it = { id, name: m.name, climate: "climate.vt_" + id, entry_id: "e" + id, helper_entry_id: m.sensors.length > 1 ? "h" + id : null, heater: m.heater, sensors: m.sensors, ac_mode: !!m.ac_mode, kind: m.kind, target: m.target, state: "off" };
       window.__vts.push(it); return it;
     }
     if (m.type === "casa_panel/vt_delete") { const n = window.__vts.length; window.__vts = window.__vts.filter((x) => x.id !== m.vt_id); return { deleted: window.__vts.length < n }; }

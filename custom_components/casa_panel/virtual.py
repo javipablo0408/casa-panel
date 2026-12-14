@@ -30,6 +30,21 @@ THERMOSTAT = "generic_thermostat"
 HELPER = "min_max"
 HEATER_DOMAINS = ("switch", "fan")
 
+# Valores de partida por tipo de instalación (todos se pueden cambiar al crear):
+#   tol: tolerancia (°) · cycle: ciclo mínimo (s) entre encendidos · min/max: rango de consigna (°)
+#   heat/cool: consigna inicial en calefacción / frío · ac: modo por defecto (False = calefacción)
+KINDS: dict[str, dict[str, Any]] = {
+    # Radiadores: respuesta rápida, tolerancia pequeña.
+    "radiator": {"tol": 0.3, "cycle": 180, "min": 7, "max": 30, "heat": 21.0, "cool": 24.0, "ac": False},
+    # Suelo radiante: mucha inercia; tolerancia y ciclo grandes para no «picar» válvula/bomba.
+    "floor": {"tol": 0.5, "cycle": 600, "min": 10, "max": 30, "heat": 21.0, "cool": 24.0, "ac": False},
+    # Fancoil: calefacción o frío con agua; ciclo medio.
+    "fancoil": {"tol": 0.5, "cycle": 180, "min": 16, "max": 30, "heat": 22.0, "cool": 24.0, "ac": False},
+    # Aire acondicionado: por defecto frío; el ciclo de 5 min protege el compresor.
+    "ac": {"tol": 0.5, "cycle": 300, "min": 16, "max": 30, "heat": 21.0, "cool": 24.0, "ac": True},
+}
+STEPS = ("0.1", "0.5", "1")
+
 
 class VirtualError(Exception):
     """Error que se puede mostrar tal cual al instalador."""
@@ -100,6 +115,25 @@ async def async_create(hass: HomeAssistant, spec: dict[str, Any]) -> dict[str, A
     heater, sensors = spec["heater"], list(spec["sensors"])
     _check_sources(hass, heater, sensors)
 
+    kind = spec.get("kind") or "radiator"
+    if kind not in KINDS:
+        raise VirtualError("Tipo de instalación desconocido")
+    k = KINDS[kind]
+    ac_mode = bool(spec["ac_mode"]) if "ac_mode" in spec else k["ac"]
+    cold = float(spec.get("cold_tolerance", k["tol"]))
+    hot = float(spec.get("hot_tolerance", k["tol"]))
+    cycle = int(spec["min_cycle_s"]) if "min_cycle_s" in spec else k["cycle"]
+    t_min = float(spec.get("min_temp", k["min"]))
+    t_max = float(spec.get("max_temp", k["max"]))
+    target = float(spec["target"]) if spec.get("target") is not None else (k["cool"] if ac_mode else k["heat"])
+    step = str(spec.get("step", "0.5"))
+    if step not in STEPS:
+        raise VirtualError("Paso de consigna no válido")
+    if t_min >= t_max:
+        raise VirtualError("La temperatura mínima debe ser menor que la máxima")
+    if not t_min <= target <= t_max:
+        raise VirtualError("La consigna inicial debe estar entre la mínima y la máxima")
+
     helper_entry = None
     probe = sensors[0]
     try:
@@ -108,17 +142,25 @@ async def async_create(hass: HomeAssistant, spec: dict[str, Any]) -> dict[str, A
             probe = await _entity_of(hass, helper_entry, "sensor")
         conf: dict[str, Any] = {
             "name": name,
-            "ac_mode": bool(spec.get("ac_mode", False)),
+            "ac_mode": ac_mode,
             "target_sensor": probe,
             "heater": heater,
-            "cold_tolerance": float(spec.get("cold_tolerance", 0.3)),
-            "hot_tolerance": float(spec.get("hot_tolerance", 0.3)),
+            "cold_tolerance": cold,
+            "hot_tolerance": hot,
+            "min_temp": t_min,
+            "max_temp": t_max,
+            # HA crea el termostato con paso de 0,1° y consigna en el mínimo: subir de 7 a 21° serían 140 pulsaciones.
+            "target_temp_step": step,
         }
-        if spec.get("min_cycle_s"):
-            s = int(spec["min_cycle_s"])
-            conf["min_cycle_duration"] = {"hours": s // 3600, "minutes": (s % 3600) // 60, "seconds": s % 60}
+        if cycle:
+            conf["min_cycle_duration"] = {"hours": cycle // 3600, "minutes": (cycle % 3600) // 60, "seconds": cycle % 60}
         entry = await _run_flow(hass, THERMOSTAT, conf)
         climate = await _entity_of(hass, entry, "climate")
+        # Consigna inicial. Con el termostato apagado solo se guarda el valor: no activa el calentador.
+        try:
+            await hass.services.async_call("climate", "set_temperature", {"entity_id": climate, "temperature": target}, blocking=True)
+        except Exception as err:  # noqa: BLE001 - es un detalle de comodidad; el termostato ya existe
+            _LOGGER.warning("No se pudo fijar la consigna inicial de %s: %s", climate, err)
     except Exception:
         # Si algo falla a medias no se deja basura: se retira el auxiliar de media ya creado.
         if helper_entry is not None:
@@ -133,7 +175,9 @@ async def async_create(hass: HomeAssistant, spec: dict[str, Any]) -> dict[str, A
         "helper_entry_id": helper_entry.entry_id if helper_entry is not None else None,
         "heater": heater,
         "sensors": sensors,
-        "ac_mode": bool(spec.get("ac_mode", False)),
+        "ac_mode": ac_mode,
+        "kind": kind,
+        "target": target,
     }
     await _save(hass, [*items, item])
     return item

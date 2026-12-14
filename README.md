@@ -47,7 +47,18 @@ Necesita Supervisor (Home Assistant OS o Supervised). Se hace en segundo plano y
 
 ## Termostatos virtuales
 
-En **Instalador › Termostatos** eliges nombre, calentador y sondas, y se crea al instante con las piezas oficiales de HA: el *termostato genérico* y, si hay varias sondas, un auxiliar de *media* («Mín./máx.»). Opciones: calefacción o frío, tolerancias, ciclo mínimo y estancia.
+En **Instalador › Termostatos** eliges nombre, calentador y sondas, y se crea al instante con las piezas oficiales de HA: el *termostato genérico* y, si hay varias sondas, un auxiliar de *media* («Mín./máx.»). Se elige un **tipo de instalación**, que fija valores de partida pensados para ese caso (todos editables):
+
+| Tipo | Modo | Tolerancia | Ciclo mínimo | Rango | Consigna inicial |
+|---|---|---|---|---|---|
+| Radiadores | Calefacción | 0,3° | 3 min | 7–30° | 21° |
+| Suelo radiante | Calefacción | 0,5° | 10 min | 10–30° | 21° |
+| Fancoil | Calefacción o frío | 0,5° | 3 min | 16–30° | 22° / 24° |
+| Aire acondicionado | Frío (o calefacción) | 0,5° | 5 min (protege el compresor) | 16–30° | 24° / 21° |
+
+Además: sondas (una o la media de varias), estancia, paso de consigna de 0,5° y consigna inicial (HA crearía el termostato en su mínimo y con paso de 0,1°).
+
+**Límites del termostato genérico de HA** (está congelado y no los admite): un solo modo por termostato (calefacción *o* frío, no automático), el «calentador» ha de ser un interruptor o ventilador (no una entidad de clima), y no gestiona velocidades de ventilador. Un aire acondicionado o fancoil que ya sea una entidad de clima propia no se puede mandar con él.
 
 - Nace **apagado**: no activa el calentador hasta que lo pongas en marcha.
 - Casa Panel solo recuerda y borra lo que él mismo creó (lo guarda en su propio almacén, que el navegador no puede escribir); «Eliminar» quita el termostato y su media de sondas.

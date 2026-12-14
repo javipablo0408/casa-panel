@@ -56,9 +56,16 @@ class FakeFlows:
 
 
 def make_hass(reject=None, states=None):
-    h = types.SimpleNamespace(data={}, registry=[], removed=[], saved={})
+    h = types.SimpleNamespace(data={}, registry=[], removed=[], saved={}, service_calls=[], service_fail=False)
     h.config_entries = types.SimpleNamespace(entries={}, flow=FakeFlows(h, reject))
     h.config_entries.async_get_entry = lambda eid: h.config_entries.entries.get(eid)
+
+    async def call(domain, service, data, blocking=False):
+        if h.service_fail:
+            raise RuntimeError("fallo simulado del servicio")
+        h.service_calls.append((domain, service, dict(data)))
+
+    h.services = types.SimpleNamespace(async_call=call)
 
     async def remove(eid):
         h.removed.append(eid)
@@ -112,8 +119,12 @@ def test_one_probe_creates_only_the_thermostat():
     conf = next(c[2] for c in hass.config_entries.flow.calls if c[1] == "user")
     assert conf["target_sensor"] == "sensor.sonda_a" and conf["heater"] == "switch.caldera"
     assert conf["cold_tolerance"] == 0.3 and conf["hot_tolerance"] == 0.3 and conf["ac_mode"] is False
-    assert "min_cycle_duration" not in conf
-    assert item["climate"].startswith("climate.") and item["helper_entry_id"] is None
+    # sin indicar tipo se aplica «radiador»: ciclo mínimo de 3 min, rango 7-30°, paso de 0,5° (no el 0,1° de HA)
+    assert conf["min_cycle_duration"] == {"hours": 0, "minutes": 3, "seconds": 0}
+    assert (conf["min_temp"], conf["max_temp"], conf["target_temp_step"]) == (7.0, 30.0, "0.5")
+    assert item["climate"].startswith("climate.") and item["helper_entry_id"] is None and item["kind"] == "radiator"
+    # consigna inicial fijada con el termostato apagado (HA lo crea en el mínimo)
+    assert hass.service_calls == [("climate", "set_temperature", {"entity_id": item["climate"], "temperature": 21.0})]
     assert hass.saved["data"]["items"][0]["id"] == item["id"]
 
 
@@ -193,6 +204,76 @@ def test_list_reports_live_state():
     assert rows[0]["state"] == "heat" and rows[0]["name"] == "Radiador salón"
 
 
+def _conf(hass):
+    return next(c[2] for c in hass.config_entries.flow.calls if c[0] == "generic_thermostat" and c[1] == "user")
+
+
+def test_kinds_apply_their_own_defaults():
+    expected = {
+        # tipo: (ac_mode, tolerancia, ciclo_s, min, max, consigna_inicial)
+        "radiator": (False, 0.3, 180, 7.0, 30.0, 21.0),
+        "floor": (False, 0.5, 600, 10.0, 30.0, 21.0),       # inercia alta: ciclo de 10 min
+        "fancoil": (False, 0.5, 180, 16.0, 30.0, 22.0),
+        "ac": (True, 0.5, 300, 16.0, 30.0, 24.0),            # frío por defecto y 5 min de protección del compresor
+    }
+    assert set(expected) == set(virtual.KINDS)
+    for kind, (ac, tol, cycle, t_min, t_max, target) in expected.items():
+        hass = make_hass()
+        spec = {k: v for k, v in SPEC.items() if k != "ac_mode"}      # sin modo explícito manda el del tipo
+        item = run(hass, virtual.async_create, {**spec, "kind": kind})
+        c = _conf(hass)
+        assert c["ac_mode"] is ac, kind
+        assert c["cold_tolerance"] == tol and c["hot_tolerance"] == tol, kind
+        assert c["min_cycle_duration"] == {"hours": 0, "minutes": cycle // 60, "seconds": 0}, kind
+        assert (c["min_temp"], c["max_temp"]) == (t_min, t_max), kind
+        assert hass.service_calls[0][2]["temperature"] == target, kind
+        assert item["kind"] == kind and item["ac_mode"] is ac and item["target"] == target
+
+
+def test_explicit_values_override_the_kind_and_mode_changes_the_target():
+    hass = make_hass()
+    run(hass, virtual.async_create, {**SPEC, "kind": "floor", "cold_tolerance": 0.8, "min_cycle_s": 0, "target": 19.5, "min_temp": 12, "max_temp": 28, "step": "1"})
+    c = _conf(hass)
+    assert c["cold_tolerance"] == 0.8 and c["hot_tolerance"] == 0.5       # solo lo indicado se pisa
+    assert "min_cycle_duration" not in c                                  # 0 = sin ciclo mínimo, aunque el tipo tenga uno
+    assert (c["min_temp"], c["max_temp"], c["target_temp_step"]) == (12.0, 28.0, "1")
+    assert hass.service_calls[0][2]["temperature"] == 19.5
+    # un fancoil en modo frío arranca en la consigna de frío
+    hass = make_hass()
+    run(hass, virtual.async_create, {**SPEC, "kind": "fancoil", "ac_mode": True})
+    assert _conf(hass)["ac_mode"] is True and hass.service_calls[0][2]["temperature"] == 24.0
+    # y un aire acondicionado en modo calefacción, en la de calefacción
+    hass = make_hass()
+    run(hass, virtual.async_create, {**SPEC, "kind": "ac", "ac_mode": False})
+    assert _conf(hass)["ac_mode"] is False and hass.service_calls[0][2]["temperature"] == 21.0
+
+
+def test_invalid_ranges_are_refused_before_touching_ha():
+    for extra, text in (
+        ({"min_temp": 25, "max_temp": 20}, "mínima debe ser menor"),
+        ({"min_temp": 20, "max_temp": 20}, "mínima debe ser menor"),
+        ({"target": 40}, "consigna inicial"),
+        ({"target": 5}, "consigna inicial"),
+        ({"kind": "chimenea"}, "Tipo de instalación"),
+        ({"step": "0.25"}, "Paso"),
+    ):
+        hass = make_hass()
+        try:
+            run(hass, virtual.async_create, {**SPEC, **extra})
+            raise AssertionError("debía fallar: " + text)
+        except virtual.VirtualError as e:
+            assert text in str(e), (text, str(e))
+        assert hass.config_entries.flow.calls == [] and hass.saved == {}, extra
+
+
+def test_failing_to_set_the_initial_target_does_not_undo_the_thermostat():
+    hass = make_hass()
+    hass.service_fail = True
+    item = run(hass, virtual.async_create, SPEC)       # el termostato ya existe: es un detalle de comodidad
+    assert item["climate"].startswith("climate.") and hass.saved["data"]["items"][0]["id"] == item["id"]
+    assert hass.removed == []
+
+
 def test_panel_config_gets_name_and_room_and_cleans_up():
     """El termostato se muestra con el nombre y la estancia elegidos, y al borrarlo no quedan restos."""
     import custom_components.casa_panel as cp
@@ -237,7 +318,7 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "services_status": {},
         "services_install": {"services": ["mosquitto"], "zigbee_port": "/dev/serial/by-id/usb-x"},
         "vt_list": {},
-        "vt_create": {"name": "javier", "heater": "switch.a", "sensors": ["sensor.b"], "room": "cocina", "min_cycle_s": 300},
+        "vt_create": {"name": "javier", "kind": "floor", "heater": "switch.a", "sensors": ["sensor.b"], "room": "cocina", "min_cycle_s": 600, "target": 21, "min_temp": 10, "max_temp": 30, "step": "0.5", "ac_mode": False, "cold_tolerance": 0.5, "hot_tolerance": 0.5},
         "vt_delete": {"vt_id": "a139fe0f"},
     }
     seen = set()
