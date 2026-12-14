@@ -23,6 +23,7 @@ const ICONS = {
   play: '<path d="M7 4l13 8-13 8z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   sensor: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  chart: '<path d="M4 4v16h16"/><path d="M8 15l3-4 3 3 5-7"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   door: '<path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M4 21h16"/><circle cx="15" cy="12" r=".8"/>',
   tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.6-.6-.6-2.6z"/>',
@@ -55,6 +56,7 @@ const INSTALL_TABS = {
   ajustes: { label: "Ajustes", desc: "Nombre del panel y sensores de energía" },
   copia: { label: "Copia", desc: "Copia esta configuración a otra instalación" },
 };
+const HRANGES = { "1h": ["1H", 3600e3], "6h": ["6H", 6 * 3600e3], "24h": ["24H", 24 * 3600e3], "7d": ["7D", 7 * 86400e3], "30d": ["1 MES", 30 * 86400e3] };
 const ico = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
 const CATS = {
   inicio: { label: "Inicio", icon: "home" },
@@ -207,6 +209,23 @@ option{background:#1a1c20;color:#f7f8fa}
 .stats .l{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec);margin-top:8px}
 .dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:var(--warm)}.dot.ok{background:var(--green)}.dot.opt{background:rgba(255,255,255,.25)}
 .inst h2:first-of-type{margin-top:0}
+.hback{position:absolute;inset:0;z-index:30;overflow:auto;background:rgba(6,8,11,.72);backdrop-filter:blur(6px);padding:18px 14px}
+.hmodal{max-width:900px;margin:0 auto;background:var(--glass-strong);border:1px solid var(--b);border-radius:var(--r);padding:20px 22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.hhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.hhead h3{margin:0;font-size:13px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+.hranges{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.hdates{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--sec)}
+.hdates input{font-size:13px;padding:7px 9px;border:1px solid var(--b);border-radius:10px;background:rgba(255,255,255,.05);color:var(--text);color-scheme:dark}
+.hsec{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);margin:18px 0 8px}
+.chartwrap{position:relative}
+.chartwrap svg{display:block;width:100%;height:auto;touch-action:pan-y;cursor:crosshair}
+.chartwrap .tip{position:absolute;top:6px;pointer-events:none;background:var(--glass-strong);border:1px solid var(--b);border-radius:10px;padding:6px 10px;font-size:12px;line-height:1.5;white-space:nowrap;display:none;transform:translateX(-50%)}
+.chartwrap .tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.hstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:14px;margin-top:14px;padding-top:14px;border-top:1px solid var(--b)}
+.hstats .l{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec)}.hstats .v{font-size:22px;font-weight:300;margin-top:2px}.hstats .v.c{color:var(--green)}
+.hleg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin-top:8px}.hleg i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.chartbtn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:14px;border-radius:var(--rs);font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:12px}
+.chartbtn .i{width:16px;height:16px}
 .pill{display:inline-block;font-size:11px;padding:2px 9px;border-radius:9px;background:rgba(255,255,255,.08);color:var(--dim)}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--glass-strong);border:1px solid var(--b);color:var(--text);padding:10px 18px;border-radius:12px;font-size:14px;z-index:9;backdrop-filter:blur(12px)}
 @media(max-width:899px){
@@ -248,9 +267,11 @@ class CasaPanel extends HTMLElement {
       l.href = "https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400;500;600;700&family=Instrument+Serif&display=swap";
       document.head.appendChild(l);
     }
+    this._esc = (e) => { if (e.key === "Escape" && this._hist) this._closeHist(); };
+    document.addEventListener("keydown", this._esc);
     this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
   }
-  disconnectedCallback() { clearInterval(this._clk); }
+  disconnectedCallback() { clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
   _wide() { return (this.getBoundingClientRect().width || window.innerWidth) >= 900; }
   _clock() { return new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }); }
   set hass(h) {
@@ -390,7 +411,7 @@ class CasaPanel extends HTMLElement {
     }).join("~");
   }
   _maybeRender() {
-    if (!this._cfg || this._busy) return;
+    if (!this._cfg || this._busy || this._hist) return;
     const s = this._signature();
     if (s === null || s === this._sig) return;
     this._render();
@@ -433,9 +454,155 @@ class CasaPanel extends HTMLElement {
         <div class="bar">${this.hasAttribute("narrow") ? `<button class="iconbtn" data-act="menu" aria-label="Menú de Home Assistant">${ico("home")}</button>` : ""}
           <button class="iconbtn" data-act="side" aria-label="Menú">${ico("menu")}</button><span class="clock">${this._clock()}</span><span class="sp"></span><span class="who">${esc(this._hass.user?.name || "")}</span></div>
         ${hero}${this._error ? `<p class="warn">${esc(this._error)}</p>` : ""}${body}</div></div>
-      ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>`;
+      ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
+      ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}`;
+    this._bindHist();
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
+  }
+
+
+  /* ---------- histórico (gráficas de un termostato) ---------- */
+  _histIds(id) {
+    if (!id.startsWith("group:")) return [id];
+    const g = (this._cfg.groups || []).find((x) => "group:" + x.id === id);
+    return g ? g.members.filter((m) => this._hass.states[m]) : [];
+  }
+  _openHist(id) {
+    const e = this._all().find((x) => x.id === id);
+    this._hist = { id, name: e ? e.name : id, range: "6h", from: "", to: "", loading: true, err: null, model: null, seq: 0 };
+    this._render(); this._loadHist();
+  }
+  _closeHist() { this._hist = null; this._render(); }
+  async _loadHist() {
+    const H = this._hist; if (!H) return;
+    let start, end = Date.now();
+    if (H.range === "custom") {
+      start = new Date(H.from).getTime(); end = new Date(H.to).getTime();
+      if (!(start < end)) { H.err = "Rango de fechas no válido"; H.loading = false; this._refreshHist(); return; }
+    } else {
+      start = end - HRANGES[H.range][1];
+      const loc = (t) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+      H.from = loc(start); H.to = loc(end);
+    }
+    const seq = ++H.seq;
+    H.loading = true; H.err = null; this._refreshHist();
+    const ids = this._histIds(H.id);
+    try {
+      const r = await this._hass.callWS({ type: "history/history_during_period", start_time: new Date(start).toISOString(), end_time: new Date(end).toISOString(),
+        entity_ids: ids, include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: false });
+      if (this._hist !== H || seq !== H.seq) return;
+      H.model = this._histModel(r, ids, start, end);
+    } catch (e) {
+      if (this._hist !== H || seq !== H.seq) return;
+      H.err = `No se pudo cargar el histórico: ${e.message || e.code || "error"}`;
+    }
+    H.loading = false; this._refreshHist();
+  }
+  _histModel(res, ids, start, end) {
+    const series = (key, label) => ids.map((id, i) => {
+      const pts = [];
+      for (const r of res[id] || []) {
+        const v = r.a ? parseFloat(r.a[key]) : NaN;
+        if (!Number.isFinite(v)) continue;
+        const t = Math.max(((r.lu ?? r.lc) || 0) * 1000 || start, start);
+        pts.push([t, v]);
+      }
+      const st = this._hass.states[id];
+      return { label: (st && st.attributes.friendly_name) || id, pts, color: i };
+    }).filter((x) => x.pts.length);
+    const temp = series("current_temperature");
+    const set = ids.length === 1 ? series("temperature").map((x) => ({ ...x, label: "Consigna", dashed: true })) : [];
+    return { start, end, temp, set, hum: series("current_humidity") };
+  }
+  _fmtT(t, span) {
+    const d = new Date(t), hm = d.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+    return span <= 36 * 3600e3 ? hm : `${d.toLocaleDateString("es", { day: "2-digit", month: "2-digit" })} ${hm}`;
+  }
+  _twMean(pts, end) {
+    let acc = 0, w = 0;
+    for (let i = 0; i < pts.length; i++) { const d = (i + 1 < pts.length ? pts[i + 1][0] : end) - pts[i][0]; acc += pts[i][1] * d; w += d; }
+    return w > 0 ? acc / w : pts.length ? pts[pts.length - 1][1] : NaN;
+  }
+  _chart(key, all, m, unit, dec) {
+    const W = 720, Ht = 230, L = 46, R = 14, T = 10, B = 26;
+    const vals = all.flatMap((x) => x.pts.map((p) => p[1]));
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    const pad = Math.max((hi - lo) * 0.08, dec ? 0.2 : 1); lo -= pad; hi += pad;
+    const X = (t) => L + ((t - m.start) / (m.end - m.start)) * (W - L - R), Y = (v) => T + (1 - (v - lo) / (hi - lo)) * (Ht - T - B);
+    const colors = ["var(--c)", "var(--green)", "var(--warm)", "var(--heat)", "#b28dff", "#ff8fb1"];
+    let g = "";
+    for (let i = 0; i <= 4; i++) { const v = lo + ((hi - lo) * i) / 4, y = Y(v); g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="rgba(255,255,255,.08)"/><text x="${L - 6}" y="${y + 3}" text-anchor="end" fill="rgba(247,248,250,.5)" font-size="10">${v.toFixed(dec)}</text>`; }
+    const span = m.end - m.start;
+    for (let i = 0; i <= 4; i++) { const t = m.start + (span * i) / 4, x = X(t); g += `<line x1="${x}" x2="${x}" y1="${T}" y2="${Ht - B}" stroke="rgba(255,255,255,.05)"/><text x="${i === 0 ? x : i === 4 ? x : x}" y="${Ht - 8}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}" fill="rgba(247,248,250,.5)" font-size="10">${this._fmtT(t, span)}</text>`; }
+    const path = (pts) => pts.map((p, i) => (i ? `H${X(p[0]).toFixed(1)}V${Y(p[1]).toFixed(1)}` : `M${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`)).join("") + `H${X(m.end).toFixed(1)}`;
+    all.forEach((x, i) => {
+      const c = x.dashed ? "rgba(247,248,250,.6)" : colors[x.color % colors.length];
+      if (i === 0 && !x.dashed) g += `<path d="${path(x.pts)}V${Ht - B}H${X(x.pts[0][0]).toFixed(1)}Z" fill="${c}" opacity=".08"/>`;
+      g += `<path d="${path(x.pts)}" fill="none" stroke="${c}" stroke-width="1.6" ${x.dashed ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round"/>`;
+    });
+    g += `<line class="cur" x1="0" x2="0" y1="${T}" y2="${Ht - B}" stroke="rgba(247,248,250,.5)" style="display:none"/>`;
+    m.charts ||= {};
+    m.charts[key] = { all, W, L, R, unit, dec, colors, span };
+    return `<div class="chartwrap" data-ch="${key}"><svg viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Gráfica">${g}</svg><div class="tip"></div></div>`;
+  }
+  _histInner() {
+    const H = this._hist, m = H.model, f = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d).replace(".", ",") : "—");
+    const ranges = Object.entries(HRANGES).map(([k, [l]]) => `<button class="btn sm ${H.range === k ? "on" : ""}" data-act="hrange" data-k="${k}">${l}</button>`).join("");
+    let body = "";
+    if (H.loading) body = `<p class="muted">Cargando…</p>`;
+    else if (H.err) body = `<p class="warn">${esc(H.err)}</p>`;
+    else if (m) {
+      if (!m.temp.length) body = `<p class="muted">Sin datos de temperatura en este periodo.</p>`;
+      else {
+        m.charts = {};
+        const all = [...m.temp, ...m.set];
+        const vals = m.temp.flatMap((x) => x.pts.map((p) => p[1]));
+        const mean = m.temp.reduce((a, x) => a + this._twMean(x.pts, m.end), 0) / m.temp.length;
+        const cur = m.temp.reduce((a, x) => a + x.pts[x.pts.length - 1][1], 0) / m.temp.length;
+        const colors = ["var(--c)", "var(--green)", "var(--warm)", "var(--heat)", "#b28dff", "#ff8fb1"];
+        const leg = (m.temp.length > 1 || m.set.length) ? `<div class="hleg">${all.map((x) => `<span><i style="background:${x.dashed ? "rgba(247,248,250,.6)" : colors[x.color % colors.length]}"></i>${esc(x.label)}</span>`).join("")}</div>` : "";
+        body = `<div class="hsec">Temperatura</div>${this._chart("temp", all, m, "°C", 1)}${leg}
+          <div class="hstats"><div><div class="l">Mín</div><div class="v">${f(Math.min(...vals))} °C</div></div><div><div class="l">Máx</div><div class="v">${f(Math.max(...vals))} °C</div></div>
+          <div><div class="l">Media</div><div class="v">${f(mean)} °C</div></div><div><div class="l">Actual</div><div class="v c">${f(cur)} °C</div></div></div>`;
+        if (m.hum.length) body += `<div class="hsec">Humedad</div>${this._chart("hum", m.hum, m, "%", 0)}`;
+      }
+    }
+    const n = m ? m.temp.reduce((a, x) => a + x.pts.length, 0) : 0;
+    return `<div class="hmodal" role="dialog" aria-label="Histórico">
+      <div class="hhead"><h3>Histórico · ${esc(H.name)}</h3><button class="iconbtn" data-act="hclose" aria-label="Cerrar">${ico("x")}</button></div>
+      <div class="hranges">${ranges}</div>
+      <div class="hdates"><label>Desde <input type="datetime-local" data-act="hfrom" value="${esc(H.from)}"></label><span>→</span>
+        <label>Hasta <input type="datetime-local" data-act="hto" value="${esc(H.to)}"></label><button class="btn sm" data-act="happly">Aplicar</button></div>
+      <p class="muted" style="margin:0">Toca la línea para ver el valor exacto en ese momento${m && !H.loading ? ` · ${n} puntos` : ""}</p>${body}</div>`;
+  }
+  _refreshHist() {
+    const el = this.shadowRoot.querySelector(".hback"); if (!el || !this._hist) return;
+    const sc = el.scrollTop; el.innerHTML = this._histInner(); el.scrollTop = sc; this._bindHist();
+  }
+  _bindHist() {
+    const H = this._hist; if (!H || !H.model || !H.model.charts) return;
+    this.shadowRoot.querySelectorAll(".chartwrap").forEach((w) => {
+      const c = H.model.charts[w.dataset.ch]; if (!c) return;
+      const svg = w.querySelector("svg"), cur = svg.querySelector(".cur"), tip = w.querySelector(".tip");
+      const show = (ev) => {
+        const r = svg.getBoundingClientRect(); if (!r.width) return;
+        const vx = Math.min(Math.max(((ev.clientX - r.left) / r.width) * c.W, c.L), c.W - c.R);
+        const t = H.model.start + ((vx - c.L) / (c.W - c.L - c.R)) * (H.model.end - H.model.start);
+        const rows = c.all.map((x) => {
+          let v = null; for (const p of x.pts) { if (p[0] <= t) v = p[1]; else break; }
+          const col = x.dashed ? "rgba(247,248,250,.6)" : c.colors[x.color % c.colors.length];
+          return `<div><i style="background:${col}"></i>${esc(x.label)}: <b>${v === null ? "—" : v.toFixed(c.dec).replace(".", ",") + " " + c.unit}</b></div>`;
+        }).join("");
+        cur.setAttribute("x1", vx); cur.setAttribute("x2", vx); cur.style.display = "";
+        tip.innerHTML = `<div style="color:var(--sec)">${new Date(t).toLocaleString("es", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div>${rows}`;
+        tip.style.display = "block";
+        const left = (vx / c.W) * r.width, tw = tip.offsetWidth / 2;
+        tip.style.left = `${Math.min(Math.max(left, tw + 4), r.width - tw - 4)}px`;
+      };
+      svg.addEventListener("pointermove", show); svg.addEventListener("pointerdown", show);
+      svg.addEventListener("pointerleave", () => { cur.style.display = "none"; tip.style.display = "none"; });
+    });
   }
 
   /* ---------- inicio ---------- */
@@ -572,6 +739,7 @@ class CasaPanel extends HTMLElement {
       if ((dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
         body += `<div class="chips" style="justify-content:center">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
       }
+      body += `<button class="btn chartbtn" data-act="hist" data-id="${esc(id)}">${ico("chart")}Ver gráficas</button>`;
       const info = [dom === "climate_group" ? `${a.members} termostato${a.members > 1 ? "s" : ""}${a.members_on < a.members ? ` (${a.members - a.members_on} sin conexión)` : ""}${st.state === "mixed" ? " · modos distintos" : ""}` : ""].filter(Boolean);
       if (info.length) body += `<div class="muted" style="margin-top:10px;text-align:center">${info.join(" · ")}</div>`;
     } else if (dom === "sensor") {
@@ -845,6 +1013,11 @@ class CasaPanel extends HTMLElement {
         this._setVisibleMany(ids, t.dataset.v === "1"); this._dirty = true; this._render(); break;
       }
       case "itab": this._itab = t.dataset.v; this._render(); { const m = this.shadowRoot.querySelector(".main"); if (m) m.scrollTop = 0; } break;
+      case "hist": this._openHist(id); break;
+      case "hclose": this._closeHist(); break;
+      case "hbg": if (e.target === t) this._closeHist(); break;
+      case "hrange": this._hist.range = t.dataset.k; this._loadHist(); break;
+      case "happly": this._hist.range = "custom"; this._loadHist(); break;
       case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
@@ -899,6 +1072,8 @@ class CasaPanel extends HTMLElement {
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);
+    else if (act === "hfrom" && this._hist) this._hist.from = t.value;
+    else if (act === "hto" && this._hist) this._hist.to = t.value;
     else if (act === "ticon") { const ty = this._draft.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } }
     else if (act === "tf") { this._tf = t.value; this._render(); }
     else if (act === "ct") { if (t.value) this._draft.cats[id] = t.value; else delete this._draft.cats[id]; this._markDirty(); }

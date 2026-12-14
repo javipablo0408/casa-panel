@@ -46,6 +46,16 @@ const mk = () => ({
   callWS: async (m) => {
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
     if (m.type === "casa_panel/set_config") { stored = JSON.parse(JSON.stringify(m.config)); window.__saved = stored; return { config: stored }; }
+    if (m.type === "history/history_during_period") {
+      window.__hist = m; const t0 = Date.parse(m.start_time), t1 = Date.parse(m.end_time), out = {};
+      m.entity_ids.forEach((id, k) => {
+        let v = 19 + k * 1.2, rows = [];
+        for (let i = 0; i < 40; i++) { v += (Math.sin(i / 3 + k) * 0.25); const t = t0 + ((t1 - t0) * i) / 40;
+          rows.push({ s: "heat", a: { current_temperature: Math.round(v * 10) / 10, temperature: 21, current_humidity: k === 0 ? 40 + (i % 7) : undefined }, lu: t / 1000 }); }
+        out[id] = rows;
+      });
+      return out;
+    }
     if (m.type === "casa_panel/upload_bg") { window.__bgup = { room: m.room, bytes: m.data.length * 0.75 }; return { url: "data:image/jpeg;base64," + m.data }; }
     if (m.type === "casa_panel/delete_bg") { window.__bgdel = m.room; return {}; }
     if (m.type === "config/area_registry/create") {
