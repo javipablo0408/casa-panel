@@ -5,7 +5,12 @@ guarda el backend es lo que el instalador personaliza (visibilidad, nombres, est
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import logging
+import re
+import time
 from pathlib import Path
 
 import voluptuous as vol
@@ -19,6 +24,9 @@ from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
 from .const import (
+    BG_DIR,
+    BG_MAX_BYTES,
+    BG_URL,
     DEFAULT_CONFIG,
     DOMAIN,
     PANEL_URL,
@@ -30,6 +38,12 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 _OPT_STR = vol.Any(str, None)
+_BG_URL_RE = re.compile(r"^/casa_panel_bg/[0-9a-f]{12}\.jpg(\?v=\d{1,12})?$")
+
+
+def _bg_name(room: str) -> str:
+    """Nombre de archivo estable y seguro para una estancia (nunca se usa el texto del usuario como ruta)."""
+    return hashlib.sha1(room.strip().casefold().encode("utf-8")).hexdigest()[:12] + ".jpg"
 CONFIG_SCHEMA_WS = vol.Schema(
     {
         vol.Optional("title"): vol.All(str, vol.Length(max=60)),
@@ -52,6 +66,7 @@ CONFIG_SCHEMA_WS = vol.Schema(
             vol.Length(max=50),
         ),
         vol.Optional("cats"): {str: vol.All(str, vol.Length(max=40))},
+        vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
         vol.Optional("groups"): vol.All(
             [
                 vol.Schema(
@@ -74,6 +89,8 @@ CONFIG_SCHEMA_WS = vol.Schema(
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_set_config)
+    websocket_api.async_register_command(hass, ws_upload_bg)
+    websocket_api.async_register_command(hass, ws_delete_bg)
     return True
 
 
@@ -87,6 +104,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "frontend"), False)]
         )
         hass.data[f"{DOMAIN}_static"] = True
+
+    bg_dir = Path(hass.config.path(BG_DIR))
+    await hass.async_add_executor_job(lambda: bg_dir.mkdir(parents=True, exist_ok=True))
+    if not hass.data.get(f"{DOMAIN}_bg_static"):
+        await hass.http.async_register_static_paths([StaticPathConfig(BG_URL, str(bg_dir), False)])
+        hass.data[f"{DOMAIN}_bg_static"] = True
 
     version = (await async_get_integration(hass, DOMAIN)).version
     await panel_custom.async_register_panel(
@@ -138,3 +161,42 @@ async def ws_set_config(hass, connection, msg):
     data["config"] = {**DEFAULT_CONFIG, **clean}
     await data["store"].async_save(data["config"])
     connection.send_result(msg["id"], {"config": data["config"]})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/upload_bg",
+        vol.Required("room"): vol.All(str, vol.Length(min=1, max=80)),
+        vol.Required("data"): vol.All(str, vol.Length(max=BG_MAX_BYTES * 4 // 3 + 16)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_upload_bg(hass, connection, msg):
+    """Guarda el fondo de una estancia (JPEG en base64, ya reducido por el panel)."""
+    try:
+        raw = base64.b64decode(msg["data"], validate=True)
+    except (binascii.Error, ValueError):
+        connection.send_error(msg["id"], "invalid_image", "La imagen no es válida")
+        return
+    if len(raw) > BG_MAX_BYTES:
+        connection.send_error(msg["id"], "too_large", "La imagen es demasiado grande")
+        return
+    if not raw.startswith(b"\xff\xd8\xff"):
+        connection.send_error(msg["id"], "invalid_image", "Solo se admiten imágenes JPEG")
+        return
+    name = _bg_name(msg["room"])
+    path = Path(hass.config.path(BG_DIR)) / name
+    await hass.async_add_executor_job(path.write_bytes, raw)
+    connection.send_result(msg["id"], {"url": f"{BG_URL}/{name}?v={int(time.time())}"})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/delete_bg", vol.Required("room"): vol.All(str, vol.Length(min=1, max=80))}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_delete_bg(hass, connection, msg):
+    path = Path(hass.config.path(BG_DIR)) / _bg_name(msg["room"])
+    await hass.async_add_executor_job(lambda: path.unlink(missing_ok=True))
+    connection.send_result(msg["id"], {})

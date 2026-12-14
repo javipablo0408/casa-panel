@@ -43,6 +43,9 @@ const ICONS = {
 /** Iconos que puede elegir el instalador para un tipo propio (clave -> nombre visible). */
 const PICKABLE = { grid: "General", flame: "Calefacción", snow: "Frío", drop: "Agua", fan: "Ventilación", bulb: "Luz", bolt: "Energía", plug: "Enchufe",
   door: "Acceso", sun: "Exterior", music: "Audio", car: "Vehículo", camera: "Cámara", wifi: "Red", sensor: "Sensor", temp: "Temperatura", blind: "Persiana", lock: "Seguridad" };
+/** Solo se pintan fondos servidos por la propia integración (o una vista previa local): nada de URLs arbitrarias. */
+const BG_OK = /^(\/casa_panel_bg\/[0-9a-f]{12}\.jpg(\?v=\d{1,12})?|data:image\/jpeg;base64,[A-Za-z0-9+\/=]+)$/;
+const safeBg = (u) => (typeof u === "string" && BG_OK.test(u) ? u : null);
 const ico = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
 const CATS = {
   inicio: { label: "Inicio", icon: "home" },
@@ -68,7 +71,7 @@ const HVAC = {
   dry: "Seco", fan_only: "Ventilar",
 };
 const ACTION = { heating: "Calentando", cooling: "Enfriando", idle: "En reposo", drying: "Secando", fan: "Ventilando", off: "" };
-const DEFAULT_CFG = { title: "Casa", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null }, groups: [], types: [], cats: {} };
+const DEFAULT_CFG = { title: "Casa", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null }, groups: [], types: [], cats: {}, bg: {} };
 const isClimate = (e) => e.dom === "climate" || e.dom === "climate_group";
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const nums = (a) => a.map(Number).filter((n) => Number.isFinite(n));
@@ -96,6 +99,12 @@ const CSS = `
 .ent .ico .i{width:18px;height:18px;color:var(--dim)}
 .round .i,.btn.sm .i{width:18px;height:18px}
 button,input,select,textarea{font-family:inherit}
+.bg.photo{background:linear-gradient(rgba(10,12,16,.55),rgba(10,12,16,.9)),var(--bgimg) center/cover no-repeat!important}
+.room.has-bg{background:linear-gradient(rgba(10,12,16,.45),rgba(10,12,16,.78)),var(--bgimg) center/cover no-repeat}
+.rrow{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--b)}.rrow:first-child{border-top:0}
+.rrow .thumb{width:72px;height:44px;flex:0 0 auto;border-radius:10px;border:1px solid var(--b);background:rgba(255,255,255,.05) center/cover no-repeat}
+.rrow .rn{flex:1;min-width:0;font-size:14px}.rrow .rn small{display:block;color:var(--sec);font-size:12px}
+label.btn{display:inline-block}
 .bg{position:absolute;inset:0;z-index:0;pointer-events:none;background:
   radial-gradient(ellipse 90% 60% at 15% 10%,rgba(94,180,255,.14),transparent 50%),
   radial-gradient(ellipse 70% 50% at 85% 80%,rgba(79,209,139,.10),transparent 45%),
@@ -376,8 +385,7 @@ class CasaPanel extends HTMLElement {
     const cats = this._catOrder().filter((k) => all.some((e) => e.cat === k));
     if (this._view !== "inicio" && this._view !== "instalador" && !cats.includes(this._view)) this._view = "inicio";
     this._navOpen ??= this._wide();
-    const byRoom = (n) => (n === "Sin asignar" ? 1 : 0);
-    const roomNames = [...new Set(all.map((e) => e.area || "Sin asignar"))].sort((x, y) => byRoom(x) - byRoom(y) || x.localeCompare(y, "es"));
+    const roomNames = [...new Set(all.filter((e) => e.area).map((e) => e.area))].sort((x, y) => x.localeCompare(y, "es"));
     const item = (act, attrs, icon, label, on) => `<button class="ni ${on ? "on" : ""}" data-act="${act}" ${attrs}>${icon ? `<span class="ic">${ico(icon)}</span>` : ""}${label}</button>`;
     const side = item("nav", 'data-v="inicio"', "home", "Inicio", this._view === "inicio" && this._room === null) +
       cats.map((k) => item("nav", `data-v="${k}"`, defs[k].icon, esc(defs[k].label), this._view === k)).join("") +
@@ -398,7 +406,8 @@ class CasaPanel extends HTMLElement {
       body = this._renderCategory(all.filter((e) => e.cat === this._view));
       hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>${esc(defs[this._view].label)}</h1><p>Todas las estancias</p></div>`;
     }
-    this.shadowRoot.innerHTML = `<style>${CSS}</style><div class="bg"></div><div class="root">
+    const roomBg = this._view === "inicio" && this._room !== null ? safeBg(this._cfg.bg?.[this._room]) : null;
+    this.shadowRoot.innerHTML = `<style>${CSS}</style><div class="bg ${roomBg ? "photo" : ""}" ${roomBg ? `style="--bgimg:url('${esc(roomBg)}')"` : ""}></div><div class="root">
       <aside class="${this._navOpen ? "" : "closed"}"><div class="top"><button class="iconbtn" data-act="side" aria-label="Cerrar menú">${ico("x")}</button></div>${side}</aside>
       <div class="main"><div class="wrap">
         <div class="bar">${this.hasAttribute("narrow") ? `<button class="iconbtn" data-act="menu" aria-label="Menú de Home Assistant">${ico("home")}</button>` : ""}
@@ -448,8 +457,8 @@ class CasaPanel extends HTMLElement {
       if (es.length) tiles.push(this._tile(t.icon, String(es.length), t.name, t.id));
     }
     const rooms = {};
-    all.forEach((e) => (rooms[e.area || "Sin asignar"] ||= []).push(e));
-    const names = Object.keys(rooms).sort((a, b) => (a === "Sin asignar") - (b === "Sin asignar") || a.localeCompare(b, "es"));
+    all.filter((e) => e.area).forEach((e) => (rooms[e.area] ||= []).push(e));
+    const names = Object.keys(rooms).sort((a, b) => a.localeCompare(b, "es"));
     return `<h2>Resumen</h2><div class="tiles">${tiles.join("")}</div>
       <h2>Estancias</h2><div class="grid">${names.map((n) => this._roomCard(n, rooms[n])).join("")}</div>`;
   }
@@ -470,7 +479,8 @@ class CasaPanel extends HTMLElement {
     const real = cl ? f1(cl.st.attributes.current_temperature) : sn ? f1(sn.st.state) : null;
     const cons = cl ? f1(cl.st.attributes.temperature) : null;
     const rl = real ? `<div class="rl">Real <b>${real}</b>${cons ? `Consigna <b class="w">${cons}</b>` : ""}</div>` : "";
-    return `<div class="card tile room" data-act="room" data-r="${esc(name)}"><h3>${esc(name)}</h3>${rl}<div class="chipsr">${chips.join("<span>·</span>") || (rl ? "" : `<span>${ents.length} dispositivos</span>`)}</div></div>`;
+    const bg = safeBg(this._cfg.bg?.[name]);
+    return `<div class="card tile room ${bg ? "has-bg" : ""}" ${bg ? `style="--bgimg:url('${esc(bg)}')"` : ""} data-act="room" data-r="${esc(name)}"><h3>${esc(name)}</h3>${rl}<div class="chipsr">${chips.join("<span>·</span>") || (rl ? "" : `<span>${ents.length} dispositivos</span>`)}</div></div>`;
   }
   _isOpen(e) {
     const s = e.st.state;
@@ -485,9 +495,11 @@ class CasaPanel extends HTMLElement {
   _renderCategory(ents) {
     if (!ents.length) return `<div class="empty">Nada que mostrar aquí.</div>`;
     const rooms = {};
-    ents.forEach((e) => (rooms[e.area || "Sin asignar"] ||= []).push(e));
-    const names = Object.keys(rooms).sort((a, b) => (a === "Sin asignar") - (b === "Sin asignar") || a.localeCompare(b, "es"));
-    return names.map((n) => `<h2>${esc(n)}</h2><div class="grid">${rooms[n].map((e) => this._entity(e)).join("")}</div>`).join("");
+    ents.filter((e) => e.area).forEach((e) => (rooms[e.area] ||= []).push(e));
+    const names = Object.keys(rooms).sort((x, y) => x.localeCompare(y, "es"));
+    const loose = ents.filter((e) => !e.area);
+    return names.map((n) => `<h2>${esc(n)}</h2><div class="grid">${rooms[n].map((e) => this._entity(e)).join("")}</div>`).join("") +
+      (loose.length ? `${names.length ? "<h2>Otros dispositivos</h2>" : ""}<div class="grid">${loose.map((e) => this._entity(e)).join("")}</div>` : "");
   }
 
   /* ---------- controles por tipo ---------- */
@@ -589,8 +601,11 @@ class CasaPanel extends HTMLElement {
         ${all.some((e) => e.visible && !e.area) ? `<p class="muted">Hay dispositivos visibles sin estancia: asígnalos abajo o en Ajustes › Áreas de HA.</p>` : ""}</div>
       <h2>Estancias</h2>
       <div class="card">
-        <div class="chips" style="margin:0 0 12px">${areas.length ? areas.map(([id, n]) => `<span class="pill" style="font-size:13px;padding:3px 10px">${esc(n)} · ${all.filter((e) => (d.rooms[e.id] || "") === id || (!d.rooms[e.id] && e.area === n)).length}</span>`).join("") : `<span class="muted">Aún no hay estancias.</span>`}</div>
-        <div class="row" style="margin:0"><input data-act="newroom" placeholder="Nueva estancia (p. ej. Salón, Cocina…)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+        ${areas.length ? areas.map(([id, n]) => { const u = safeBg(d.bg[n]); const cnt = all.filter((e) => (d.rooms[e.id] || "") === id || (!d.rooms[e.id] && e.area === n)).length;
+          return `<div class="rrow"><div class="thumb" ${u ? `style="background-image:url('${esc(u)}')"` : ""}></div><div class="rn">${esc(n)}<small>${cnt} dispositivo${cnt === 1 ? "" : "s"}</small></div>
+            <label class="btn sm">${u ? "Cambiar fondo" : "Añadir fondo"}<input type="file" accept="image/*" hidden data-act="bgfile" data-room="${esc(n)}"></label>
+            ${u ? `<button class="btn sm" data-act="bgdel" data-room="${esc(n)}">Quitar</button>` : ""}</div>`; }).join("") : `<span class="muted">Aún no hay estancias.</span>`}
+        <div class="row" style="margin:12px 0 0"><input data-act="newroom" placeholder="Nueva estancia (p. ej. Salón, Cocina…)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="addroom">Crear</button></div>
         <p class="muted" style="margin:10px 0 0">Se crean como áreas de Home Assistant, así que también las verás en sus ajustes. Después asigna dispositivos abajo, uno a uno o en bloque.</p></div>
       <h2>Tipos de dispositivo (paneles)</h2>
@@ -646,6 +661,37 @@ class CasaPanel extends HTMLElement {
     return all.filter((e) => !e.virtual &&
       (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
       (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf)));
+  }
+  /** Reduce la foto en el navegador (máx. 1920 px, JPEG) para que pese poco y se vea nítida. */
+  async _toJpeg(file) {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    for (const q of [0.82, 0.7, 0.55, 0.4]) {
+      const b64 = c.toDataURL("image/jpeg", q).split(",")[1];
+      if (b64.length * 0.75 < 2_300_000) return b64;
+    }
+    throw new Error("La imagen es demasiado grande");
+  }
+  async _uploadBg(input) {
+    const file = input.files && input.files[0], room = input.dataset.room;
+    if (!file || !room) return;
+    this._flash("Subiendo fondo…");
+    try {
+      const data = await this._toJpeg(file);
+      const r = await this._hass.callWS({ type: "casa_panel/upload_bg", room, data });
+      this._draft.bg = { ...(this._draft.bg || {}), [room]: r.url };
+      this._markDirty(); this._flash("Fondo subido: pulsa Guardar cambios"); this._render();
+    } catch (e) { this._flash(`No se pudo subir: ${e.message || e.code || "error"}`); }
+  }
+  async _delBg(room) {
+    try {
+      await this._hass.callWS({ type: "casa_panel/delete_bg", room });
+      const bg = { ...(this._draft.bg || {}) }; delete bg[room]; this._draft.bg = bg;
+      this._markDirty(); this._render();
+    } catch (e) { this._flash(`No se pudo quitar: ${e.message || e.code || "error"}`); }
   }
   async _addRoom(name) {
     name = (name || "").trim();
@@ -757,6 +803,7 @@ class CasaPanel extends HTMLElement {
         if (ids.length > 20 && !confirm(`¿${t.dataset.v === "1" ? "Mostrar" : "Ocultar"} ${ids.length} dispositivos?`)) break;
         this._setVisibleMany(ids, t.dataset.v === "1"); this._dirty = true; this._render(); break;
       }
+      case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
         this._addRoom(i && i.value).then(() => { const j = this.shadowRoot.querySelector('[data-act="newroom"]'); if (j) j.value = ""; });
@@ -809,6 +856,7 @@ class CasaPanel extends HTMLElement {
     const t = e.target, act = t.dataset.act, id = t.dataset.id;
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
+    else if (act === "bgfile") this._uploadBg(t);
     else if (act === "ticon") { const ty = this._draft.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } }
     else if (act === "tf") { this._tf = t.value; this._render(); }
     else if (act === "ct") { if (t.value) this._draft.cats[id] = t.value; else delete this._draft.cats[id]; this._markDirty(); }

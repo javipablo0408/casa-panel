@@ -2,6 +2,9 @@
 DOMAIN = "casa_panel"
 PANEL_URL = "casa"
 STATIC_URL = "/casa_panel_static"
+BG_DIR = "casa_panel_bg"          # carpeta dentro de /config con los fondos de estancia
+BG_URL = "/casa_panel_bg"
+BG_MAX_BYTES = 2_500_000
 STORAGE_KEY = "casa_panel.config"
 STORAGE_VERSION = 1
 
@@ -20,4 +23,6 @@ DEFAULT_CONFIG = {
     # types: [{"id": "t_x", "name": "Radiadores", "icon": "🔥"}]   cats: {entity_id: id_de_tipo}
     "types": [],
     "cats": {},
+    # Fondo de pantalla por estancia: {nombre_estancia: "/casa_panel_bg/<id>.jpg?v=<ts>"}
+    "bg": {},
 }
