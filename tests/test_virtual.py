@@ -191,6 +191,34 @@ def test_list_reports_live_state():
     assert rows[0]["state"] == "heat" and rows[0]["name"] == "Radiador salón"
 
 
+def test_panel_config_gets_name_and_room_and_cleans_up():
+    """El termostato se muestra con el nombre y la estancia elegidos, y al borrarlo no quedan restos."""
+    import custom_components.casa_panel as cp
+
+    saved = []
+
+    class St:
+        async def async_save(self, cfg):
+            saved.append(cfg)
+
+    hass = types.SimpleNamespace(data={cp.DOMAIN: {"store": St(), "config": {"names": {"otro": "Otro"}, "rooms": {"otro": "salon"}, "title": "Casa"}}})
+    cfg = asyncio.run(cp._vt_config(hass, "climate.luz_techo_javier", name="javier", room="cocina"))
+    assert cfg["names"] == {"otro": "Otro", "climate.luz_techo_javier": "javier"}
+    assert cfg["rooms"] == {"otro": "salon", "climate.luz_techo_javier": "cocina"} and cfg["title"] == "Casa"
+    assert saved[-1] == cfg and hass.data[cp.DOMAIN]["config"] == cfg
+    # sin estancia no se inventa una
+    cfg = asyncio.run(cp._vt_config(hass, "climate.x", name="x"))
+    assert "climate.x" not in cfg["rooms"] and cfg["names"]["climate.x"] == "x"
+    # al borrar se retira solo lo suyo
+    cfg = asyncio.run(cp._vt_config(hass, "climate.luz_techo_javier"))
+    assert "climate.luz_techo_javier" not in cfg["names"] and "climate.luz_techo_javier" not in cfg["rooms"]
+    assert cfg["names"]["otro"] == "Otro" and cfg["rooms"]["otro"] == "salon"
+    # lo guardado sigue siendo válido para set_config (nombres y estancias dentro de los límites)
+    cp.CONFIG_SCHEMA_WS({"names": cfg["names"], "rooms": cfg["rooms"]})
+    # sin Casa Panel cargado no falla
+    assert asyncio.run(cp._vt_config(types.SimpleNamespace(data={}), "climate.x", name="x")) is None
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

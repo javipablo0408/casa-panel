@@ -256,13 +256,14 @@ async def ws_vt_list(hass, connection, msg):
         vol.Optional("cold_tolerance", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         vol.Optional("hot_tolerance", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         vol.Optional("min_cycle_s"): vol.All(int, vol.Range(min=0, max=3600)),
+        vol.Optional("room"): vol.All(str, vol.Length(max=80)),
     }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_vt_create(hass, connection, msg):
     """Crea un termostato virtual (calentador + sondas) con los componentes oficiales de HA."""
-    spec = {k: v for k, v in msg.items() if k not in ("id", "type")}
+    spec = {k: v for k, v in msg.items() if k not in ("id", "type", "room")}
     try:
         item = await virtual.async_create(hass, spec)
     except virtual.VirtualError as err:
@@ -272,7 +273,10 @@ async def ws_vt_create(hass, connection, msg):
         _LOGGER.warning("No se pudo crear el termostato virtual: %s", err)
         connection.send_error(msg["id"], "vt_error", str(err) or type(err).__name__)
         return
-    connection.send_result(msg["id"], item)
+    # HA cuelga el termostato del dispositivo del interruptor y le antepone su nombre
+    # («luz_techo javier»): el panel lo muestra con el nombre elegido y en la estancia elegida.
+    cfg = await _vt_config(hass, item["climate"], name=item["name"], room=msg.get("room"))
+    connection.send_result(msg["id"], {**item, "config": cfg})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/vt_delete", vol.Required("id"): vol.Match(r"^[0-9a-f]{8}$")})
@@ -280,4 +284,25 @@ async def ws_vt_create(hass, connection, msg):
 @websocket_api.async_response
 async def ws_vt_delete(hass, connection, msg):
     """Borra un termostato virtual creado por Casa Panel."""
-    connection.send_result(msg["id"], {"deleted": await virtual.async_delete(hass, msg["id"])})
+    item = next((i for i in await virtual.async_list(hass) if i["id"] == msg["id"]), None)
+    deleted = await virtual.async_delete(hass, msg["id"])
+    cfg = await _vt_config(hass, item["climate"]) if deleted and item else None
+    connection.send_result(msg["id"], {"deleted": deleted, "config": cfg})
+
+
+async def _vt_config(hass, climate, name=None, room=None):
+    """Pone (o, sin nombre, quita) el nombre y la estancia de un termostato virtual en la configuración del panel."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        return None
+    cfg = {**data["config"], "names": dict(data["config"].get("names", {})), "rooms": dict(data["config"].get("rooms", {}))}
+    if name is None:
+        cfg["names"].pop(climate, None)
+        cfg["rooms"].pop(climate, None)
+    else:
+        cfg["names"][climate] = name[:80]
+        if room:
+            cfg["rooms"][climate] = room
+    data["config"] = cfg
+    await data["store"].async_save(cfg)
+    return cfg
