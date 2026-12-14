@@ -55,6 +55,7 @@ const INSTALL_TABS = {
   tipos: { label: "Tipos", desc: "Crea tus propios paneles y clasifica en ellos los dispositivos" },
   termostatos: { label: "Termostatos", desc: "Une varios termostatos en uno solo" },
   zigbee: { label: "Zigbee", desc: "Red Zigbee2MQTT: emparejar, renombrar, asignar estancia y quitar dispositivos" },
+  servicios: { label: "Servicios", desc: "Instala Mosquitto, Zigbee2MQTT y Tailscale en esta casa" },
   ajustes: { label: "Ajustes", desc: "Nombre del panel y sensores de energía" },
   copia: { label: "Copia", desc: "Copia esta configuración a otra instalación" },
 };
@@ -281,7 +282,7 @@ class CasaPanel extends HTMLElement {
     document.addEventListener("keydown", this._esc);
     this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
   }
-  disconnectedCallback() { this._z2mStop(); clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
+  disconnectedCallback() { this._z2mStop(); this._svcStop(); clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
   _wide() { return (this.getBoundingClientRect().width || window.innerWidth) >= 900; }
   _clock() { return new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }); }
   set hass(h) {
@@ -467,7 +468,7 @@ class CasaPanel extends HTMLElement {
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
       ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}`;
     this._bindHist();
-    this._z2mSync();
+    this._z2mSync(); this._svcSync();
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
   }
@@ -617,6 +618,88 @@ class CasaPanel extends HTMLElement {
   }
 
 
+
+  /* ---------- Servicios (Mosquitto, Zigbee2MQTT, Tailscale) ---------- */
+  _svcSync() {
+    const want = this._admin && this._view === "instalador" && this._itab === "servicios";
+    if (want && !this._svc) this._svcStart();
+    else if (!want && this._svc) this._svcStop();
+  }
+  _svcStart() {
+    const S = (this._svc = { st: null, err: null, sel: null, port: "", frame: null, timer: null, busy: false });
+    this._svcLoad(S);
+  }
+  _svcStop() { const S = this._svc; if (!S) return; this._svc = null; clearTimeout(S.timer); }
+  async _svcLoad(S) {
+    try {
+      S.st = await this._hass.callWS({ type: "casa_panel/services_status" }); S.err = null;
+      if (!S.sel) { S.sel = {}; for (const [k, v] of Object.entries(S.st.services)) S.sel[k] = !v.installed; }
+      if (!S.port && S.st.serial.length) S.port = S.st.serial[0].path;
+    } catch (e) { S.err = "No se pudo consultar Supervisor: " + (e.message || e.code || "error"); }
+    if (this._svc !== S) return;
+    this._svcRefresh(true);
+    clearTimeout(S.timer);
+    if (S.st && S.st.job && S.st.job.running) S.timer = setTimeout(() => this._svcLoad(S), 3000);
+  }
+  _svcRefresh(force = false) {
+    const S = this._svc; if (!S) return;
+    const ae = this.shadowRoot.activeElement;
+    if (!force && ae && ae.closest && ae.closest(".svc") && (ae.tagName === "INPUT" || ae.tagName === "SELECT")) return;
+    const el = this.shadowRoot.querySelector(".svc"); if (el) el.innerHTML = this._svcHtml();
+  }
+  async _svcInstall(keys, port) {
+    const S = this._svc; if (!S || !keys.length) return;
+    try {
+      const msg = { type: "casa_panel/services_install", services: keys };
+      if (port) msg.zigbee_port = port;
+      const r = await this._hass.callWS(msg);
+      if (!r.started) this._flash("Ya hay una instalación en curso");
+      await this._svcLoad(S);
+    } catch (e) { this._flash("No se pudo iniciar la instalación: " + (e.message || e.code || "error")); }
+  }
+  async _svcFrame() {
+    const S = this._svc; if (!S) return;
+    if (S.frame) { S.frame = null; this._svcRefresh(true); return; }
+    const p = Object.values(this._hass.panels || {}).find((x) => x.component_name === "app" && /tailscale/i.test((x.config && x.config.addon) || ""));
+    const slug = p ? p.config.addon : "a0d7b954_tailscale";
+    try { S.frame = await this._ingressUrl(slug); this._svcRefresh(true); }
+    catch (e) { this._flash("No se pudo abrir Tailscale: " + (e.message || e.code || "error")); }
+  }
+  _svcHtml() {
+    const S = this._svc;
+    if (!S || !S.st) return S && S.err ? `<p class="warn">${esc(S.err)}</p>` : `<p class="muted">Consultando Supervisor…</p>`;
+    const st = S.st, job = st.job || { steps: [] };
+    if (!st.supervisor) return `<div class="card"><p style="margin:0">Esta instalación no tiene Supervisor (solo Home Assistant OS o Supervised lo incluyen), así que Mosquitto, Zigbee2MQTT y Tailscale deben instalarse a mano.</p></div>`;
+    const stateLabel = (v) => !v.installed ? ["todo", "No instalado"] : v.state === "started" ? ["ok", "En marcha"] : v.state === "error" ? ["todo", "Con errores"] : ["opt", "Detenido"];
+    const missing = Object.entries(st.services).filter(([, v]) => !v.installed).map(([k]) => k);
+    const picked = missing.filter((k) => S.sel[k]);
+    const multiSerial = st.serial.length > 1;
+    const rows = Object.entries(st.services).map(([k, v]) => {
+      const [dot, label] = stateLabel(v);
+      let right = "";
+      if (!v.installed) right = `<label class="pill" style="cursor:pointer"><input type="checkbox" data-act="svcsel" data-k="${esc(k)}" ${S.sel[k] ? "checked" : ""} ${job.running ? "disabled" : ""}> Instalar</label>`;
+      else if (k === "zigbee2mqtt" && v.needs_adapter && st.serial.length)
+        right = `<select data-act="svcport" aria-label="Adaptador">${st.serial.map((d) => `<option value="${esc(d.path)}" ${d.path === S.port ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select>
+          <button class="btn sm pri" data-act="svcapply" ${job.running ? "disabled" : ""}>Aplicar y arrancar</button>`;
+      else if (k === "tailscale") right = `<button class="btn sm" data-act="svcframe">${S.frame ? "Ocultar Tailscale" : "Abrir Tailscale"}</button>`;
+      const sub = [v.version ? `Versión ${v.version}` : "", k === "zigbee2mqtt" && v.installed && v.needs_adapter ? (st.serial.length ? "Falta elegir el adaptador Zigbee" : "No se detecta ningún adaptador Zigbee USB") : ""].filter(Boolean).join(" · ");
+      return `<div class="rrow"><span class="dot ${dot}"></span><div class="rn">${esc(v.name)} <span class="pill">${label}</span><small>${esc(sub)}</small></div>${right}</div>`;
+    }).join("");
+    const mark = { done: "ok", running: "todo", pending: "opt", error: "todo", skipped: "opt", attention: "todo" };
+    const lab = { done: "Listo", running: "En curso", pending: "En espera", error: "Error", skipped: "Omitido", attention: "Requiere tu atención" };
+    const steps = job.steps.map((x) => `<div class="rrow"><span class="dot ${mark[x.state] || "opt"}"></span><div class="rn">${esc(x.name)}<small>${lab[x.state] || x.state}${x.detail ? " · " + esc(x.detail) : ""}</small></div></div>`).join("");
+    return `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
+      <h2>Servicios de la casa</h2>
+      <div class="card">${rows}
+        ${missing.length ? `<div class="row" style="margin-top:14px;flex-wrap:wrap">
+          ${picked.includes("zigbee2mqtt") && multiSerial ? `<label class="muted">Adaptador Zigbee <select data-act="svcport" style="width:auto">${st.serial.map((d) => `<option value="${esc(d.path)}" ${d.path === S.port ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></label>` : ""}
+          <button class="btn pri" data-act="svcinstall" ${job.running || !picked.length ? "disabled" : ""}>Instalar los seleccionados</button>
+          <span class="muted">${job.running ? "Instalando…" : picked.length ? `${picked.length} seleccionado${picked.length > 1 ? "s" : ""}` : "Nada seleccionado"}</span></div>` : `<p class="ok" style="margin:12px 0 0">Todos los servicios están instalados.</p>`}</div>
+      ${steps ? `<h2>${job.running ? "Instalación en curso" : "Última instalación"}</h2><div class="card">${steps}</div>` : ""}
+      ${S.frame ? `<h2>Tailscale</h2><p class="muted" style="margin:0 0 10px">Inicia sesión aquí para unir esta casa a tu red Tailscale.</p><iframe class="zframe" src="${esc(S.frame)}" title="Tailscale"></iframe>` : ""}
+      <p class="muted">Se instala en segundo plano y es seguro repetirlo: lo que ya está instalado no se toca ni se reinicia, y nunca se sobrescribe la configuración existente de Zigbee2MQTT. Mosquitto se conecta solo a Home Assistant; Zigbee2MQTT recibe sus credenciales MQTT automáticamente. Tailscale necesita que inicies sesión tú.</p>`;
+  }
+
   /* ---------- Zigbee2MQTT (dentro del instalador) ---------- */
   _hasZ2m() {
     const h = this._hass;
@@ -705,18 +788,21 @@ class CasaPanel extends HTMLElement {
     ents.forEach((id) => { if (area) d.rooms[id] = area; else delete d.rooms[id]; });
     this._markDirty();
   }
+  /** Dirección del panel integrado (ingress) de un complemento, abriendo antes la sesión de ingress. */
+  async _ingressUrl(slug) {
+    const sess = await this._hass.callWS({ type: "supervisor/api", endpoint: "/ingress/session", method: "post" });
+    document.cookie = `ingress_session=${sess.session};path=/api/hassio_ingress/;SameSite=Strict${location.protocol === "https:" ? ";Secure" : ""}`;
+    const info = await this._hass.callWS({ type: "supervisor/api", endpoint: `/addons/${slug}/info`, method: "get" });
+    if (!info.ingress_url) throw new Error("el complemento no tiene panel integrado");
+    return info.ingress_url;
+  }
   async _z2mFrame() {
     const Z = this._z2m; if (!Z) return;
     if (Z.frame) { Z.frame = null; this._z2mRefresh(true); return; }
     const slug = this._z2mAddon();
     if (!slug) { this._flash("No se encuentra el complemento Zigbee2MQTT"); return; }
-    try {
-      const sess = await this._hass.callWS({ type: "supervisor/api", endpoint: "/ingress/session", method: "post" });
-      document.cookie = `ingress_session=${sess.session};path=/api/hassio_ingress/;SameSite=Strict${location.protocol === "https:" ? ";Secure" : ""}`;
-      const info = await this._hass.callWS({ type: "supervisor/api", endpoint: `/addons/${slug}/info`, method: "get" });
-      if (!info.ingress_url) throw new Error("el complemento no tiene panel integrado");
-      Z.frame = info.ingress_url; this._z2mRefresh(true);
-    } catch (e) { this._flash("No se pudo abrir Zigbee2MQTT: " + (e.message || e.code || "error")); }
+    try { Z.frame = await this._ingressUrl(slug); this._z2mRefresh(true); }
+    catch (e) { this._flash("No se pudo abrir Zigbee2MQTT: " + (e.message || e.code || "error")); }
   }
   _z2mHtml() {
     const Z = this._z2m, h = this._hass, d = this._draft;
@@ -1015,6 +1101,7 @@ class CasaPanel extends HTMLElement {
         <textarea data-act="json" placeholder="Pega aquí una configuración exportada…"></textarea>
         <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div>`;
     P.zigbee = `<div class="z2m">${this._z2mHtml()}</div>`;
+    P.servicios = `<div class="svc">${this._svcHtml()}</div>`;
     const tabs = Object.entries(INSTALL_TABS).filter(([k]) => k !== "zigbee" || this._hasZ2m()).map(([k, m]) => {
       const n = { estancias: areas.length, dispositivos: all.length, tipos: d.types.length, termostatos: d.groups.length }[k];
       return `<button class="itab ${this._itab === k ? "on" : ""}" data-act="itab" data-v="${k}">${m.label}${n ? ` <small>${n}</small>` : ""}${k === "resumen" && na.length ? ` <small class="w">${na.length}</small>` : ""}</button>`;
@@ -1193,6 +1280,9 @@ class CasaPanel extends HTMLElement {
           this._z2mPublish("bridge/request/device/remove", { id: t.dataset.n, force: false }, "device/remove");
         break;
       case "zframe": this._z2mFrame(); break;
+      case "svcinstall": this._svcInstall(Object.keys(this._svc.sel).filter((k) => this._svc.sel[k] && this._svc.st.services[k] && !this._svc.st.services[k].installed), this._svc.port); break;
+      case "svcapply": this._svcInstall(["zigbee2mqtt"], this._svc.port); break;
+      case "svcframe": this._svcFrame(); break;
       case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
@@ -1249,6 +1339,8 @@ class CasaPanel extends HTMLElement {
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);
     else if (act === "zroom") this._z2mRoom(t.dataset.dev, t.value);
+    else if (act === "svcsel" && this._svc) { this._svc.sel[t.dataset.k] = t.checked; this._svcRefresh(true); }
+    else if (act === "svcport" && this._svc) this._svc.port = t.value;
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;
     else if (act === "hto" && this._hist) this._hist.to = t.value;
     else if (act === "ticon") { const ty = this._draft.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } }

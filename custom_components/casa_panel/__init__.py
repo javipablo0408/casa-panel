@@ -23,6 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
+from . import services
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -91,6 +92,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_set_config)
     websocket_api.async_register_command(hass, ws_upload_bg)
     websocket_api.async_register_command(hass, ws_delete_bg)
+    websocket_api.async_register_command(hass, ws_services_status)
+    websocket_api.async_register_command(hass, ws_services_install)
     return True
 
 
@@ -200,3 +203,33 @@ async def ws_delete_bg(hass, connection, msg):
     path = Path(hass.config.path(BG_DIR)) / _bg_name(msg["room"])
     await hass.async_add_executor_job(lambda: path.unlink(missing_ok=True))
     connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/services_status"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_services_status(hass, connection, msg):
+    """Estado de Mosquitto, Zigbee2MQTT y Tailscale (solo con Supervisor)."""
+    try:
+        connection.send_result(msg["id"], await services.async_status(hass))
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("No se pudo consultar Supervisor: %s", err)
+        connection.send_error(msg["id"], "supervisor_error", str(err) or type(err).__name__)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/services_install",
+        vol.Required("services"): vol.All([vol.In(list(services.SERVICES))], vol.Length(min=1, max=3)),
+        vol.Optional("zigbee_port"): vol.All(str, vol.Match(r"^/dev/serial/by-id/[\w:+\-][\w.:+\-]*$")),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_services_install(hass, connection, msg):
+    """Instala (en segundo plano) los servicios pedidos. El progreso se consulta con services_status."""
+    if not services.is_hassio(hass):
+        connection.send_error(msg["id"], "no_supervisor", "Esta instalación no tiene Supervisor")
+        return
+    started = services.async_start_install(hass, msg["services"], msg.get("zigbee_port"))
+    connection.send_result(msg["id"], {"started": started})

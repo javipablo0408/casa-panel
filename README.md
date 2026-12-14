@@ -18,8 +18,12 @@ Un solo código para todas las casas. Lo que cambia entre instalaciones se resue
 | Qué dispositivos hay | **Autodescubrimiento**: lee entidades y áreas de HA. La navegación solo muestra las categorías que existen (una casa sin persianas no ve «Persianas»). |
 | Cómo se llaman / dónde están | Usa las **áreas** de HA. El instalador puede renombrar y reasignar estancia por dispositivo. |
 | Qué se enseña | El instalador marca/desmarca cada dispositivo. Sensores técnicos y entidades de diagnóstico quedan ocultos por defecto. |
-| Sensor de consumo / solar | Se elige en la pestaña Instalador. |
-| Copiar una casa a otra | **Descargar JSON / Aplicar JSON** en la pestaña Instalador. Lo que no exista allí se ignora. |
+| Sensor de consumo / solar | Se elige en la pestaña Ajustes del Instalador. |
+| Tipos de dispositivo y paneles | El instalador crea sus propios **tipos** (con icono) y clasifica los dispositivos; cada tipo aparece como panel en el menú. |
+| Termostatos mixtos | **Grupos**: dos o más termostatos se muestran como uno solo (p. ej. los dos radiadores de una estancia). |
+| Fondo de cada estancia | Una foto por estancia, subida desde el Instalador. |
+| Mosquitto, Zigbee2MQTT, Tailscale | Se instalan desde la integración o la pestaña **Servicios** (solo con Supervisor). |
+| Copiar una casa a otra | **Descargar JSON / Aplicar JSON** en la pestaña Copia. Lo que no exista allí se ignora. |
 
 Actualizar todas las casas = publicar una versión nueva en GitHub; HACS avisa (o actualiza) en cada instalación. Su configuración se conserva porque vive en el almacenamiento de HA, no en el código.
 
@@ -27,8 +31,22 @@ Actualizar todas las casas = publicar una versión nueva en GitHub; HACS avisa (
 
 1. En HACS: *Repositorios personalizados* → añade `https://github.com/javipablo0408/casa-panel` (categoría *Integración*) → instalar.
 2. Reinicia Home Assistant.
-3. *Ajustes › Dispositivos y servicios › Añadir integración › Casa Panel*.
+3. *Ajustes › Dispositivos y servicios › Añadir integración › Casa Panel*. En Home Assistant OS ofrece instalar **Mosquitto, Zigbee2MQTT y Tailscale** (casillas marcadas por defecto; solo salen los que falten).
 4. Aparece **Casa** en la barra lateral. Entra como administrador → pestaña **Instalador**.
+
+### Instalación de servicios
+
+Necesita Supervisor (Home Assistant OS o Supervised). Se hace en segundo plano y se sigue en **Instalador › Servicios**:
+
+- **Mosquitto**: se instala, arranca y se conecta solo a Home Assistant (acepta el descubrimiento MQTT).
+- **Zigbee2MQTT**: se instala y recibe las credenciales MQTT de Mosquitto. Si hay un único adaptador USB-serie se usa solo; si hay varios, eliges; si no hay ninguno, queda instalado sin arrancar hasta que lo elijas en Servicios.
+- **Tailscale**: se instala y arranca; el inicio de sesión lo haces tú en el panel de Servicios.
+- **Es seguro repetirlo**: lo que ya está instalado no se reinstala ni se reinicia, y nunca se sobrescribe la configuración existente de Zigbee2MQTT.
+- En instalaciones sin Supervisor (Docker puro) la pestaña lo indica y no hace nada.
+
+## El Instalador
+
+Pestañas: **Resumen** (puesta en marcha y avisos), **Estancias** (crear y poner fondo), **Dispositivos** (filtrar, ocultar, renombrar, asignar estancia en bloque), **Tipos**, **Termostatos** (grupos), **Zigbee** (si hay Zigbee2MQTT: emparejar, renombrar, quitar, estancia), **Servicios**, **Ajustes** y **Copia**. Los termostatos tienen histórico («Ver gráficas») con rangos de 1 hora a 1 mes.
 
 ## Qué sabe manejar
 
@@ -42,13 +60,14 @@ La pestaña Instalador solo se muestra a administradores, y **además** el backe
 
 ```
 custom_components/casa_panel/   integración (backend Python + frontend en frontend/casa-panel.js)
-dev/index.html                  simulador de HA para ver el panel sin HA (?admin=0, ?dark=1, ?vacio=1)
+dev/index.html                  simulador de HA para ver el panel sin HA (?admin=0, ?dark=1, ?vacio=1, ?z2m=1, ?svc=1|2|nosup, ?serial=2)
 tests/                          pruebas del backend contra HA real
 ```
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
 - Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
-- Estado de verificación: el frontend se probó en navegador con el simulador; el backend se comprobó importándolo contra HA 2026.12.2 (APIs y firmas válidas). **Las pruebas automáticas del backend aún no se han ejecutado** (ni en Windows ni con 2026.12, porque el plugin oficial va por detrás de HA).
+- `tests/test_services.py` no necesita el plugin de HA: `python tests/test_services.py` (con `homeassistant` instalado) corre 9 pruebas de la instalación de servicios contra un Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan.
+- Estado de verificación: el frontend se probó en navegador con el simulador y con una instalación real (solo lectura). Las pruebas de `tests/test_casa_panel.py` **aún no se han ejecutado** (necesitan Linux y el plugin oficial, que va por detrás de HA). **La instalación de servicios no se ha probado contra un Supervisor real**: solo contra el simulador.
 
 ## Limitaciones actuales
 

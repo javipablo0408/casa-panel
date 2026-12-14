@@ -1,6 +1,29 @@
 {
   "config": {
-    "step": { "user": { "title": "Casa Panel", "description": "Añade el panel «Casa» a la barra lateral. No necesita más datos." } },
-    "abort": { "single_instance_allowed": "Casa Panel ya está configurado." }
+    "step": {
+      "user": {
+        "title": "Casa Panel",
+        "description": "Añade el panel «Casa» a la barra lateral. No necesita más datos."
+      },
+      "servicios": {
+        "title": "Home services",
+        "description": "Choose what to install now. It installs in the background; follow it in Installer › Services. Only services not yet installed are listed.",
+        "data": {
+          "mosquitto": "Mosquitto broker (MQTT)",
+          "zigbee2mqtt": "Zigbee2MQTT",
+          "tailscale": "Tailscale (remote access)"
+        }
+      },
+      "adaptador": {
+        "title": "Zigbee adapter",
+        "description": "Several USB adapters were detected. Pick the Zigbee one.",
+        "data": {
+          "port": "Adapter"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Casa Panel ya está configurado."
+    }
   }
 }

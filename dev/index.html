@@ -39,6 +39,15 @@ const entities = {
   "binary_sensor.ventana_cocina": ent("cocina"), "scene.cine": ent("salon"), "switch.enchufe_cafetera": ent("cocina"),
 };
 let stored = { title: "Casa Demo", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null } };
+// --- Supervisor simulado (?svc=1 nada instalado · ?svc=2 mosquitto+z2m sin adaptador · ?svc=nosup sin Supervisor; ?serial=2 dos adaptadores) ---
+const Sv = q.get("svc") ? (() => {
+  const n = (x) => ({ name: x, installed: false, state: null, version: null });
+  const services = { mosquitto: n("Mosquitto broker"), zigbee2mqtt: n("Zigbee2MQTT"), tailscale: n("Tailscale") };
+  if (q.get("svc") === "2") { services.mosquitto = { name: "Mosquitto broker", installed: true, state: "started", version: "7.1.3" }; services.zigbee2mqtt = { name: "Zigbee2MQTT", installed: true, state: "stopped", version: "2.14.4-1", needs_adapter: true }; }
+  const serial = [{ path: "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0", name: "usb-1a86_USB_Serial-if00-port0" }];
+  if (q.get("serial") === "2") serial.push({ path: "/dev/serial/by-id/usb-ITead_Sonoff_Zigbee-if00", name: "usb-ITead_Sonoff_Zigbee-if00" });
+  return { supervisor: q.get("svc") !== "nosup", services, serial, job: { running: false, finished: null, steps: [] } };
+})() : null;
 // --- Zigbee2MQTT simulado (?z2m=1) ---
 const Z = q.get("z2m") ? (() => {
   const dev = (n, ieee, type, ps, extra = {}) => ({ friendly_name: n, ieee_address: ieee, type, power_source: ps, supported: true, interview_completed: true, interviewing: false, disabled: false,
@@ -86,6 +95,25 @@ const mk = () => ({
         out[id] = rows;
       });
       return out;
+    }
+    if (m.type === "casa_panel/services_status") return JSON.parse(JSON.stringify(Sv));
+    if (m.type === "casa_panel/services_install") {
+      window.__inst = m;
+      if (Sv.job.running) return { started: false };
+      const order = ["mosquitto", "zigbee2mqtt", "tailscale"].filter((k) => m.services.includes(k));
+      Sv.job = { running: true, finished: null, steps: order.map((k) => ({ key: k, name: Sv.services[k].name, state: "pending", detail: "" })) };
+      order.forEach((k, i) => {
+        setTimeout(() => { Sv.job.steps[i].state = "running"; Sv.job.steps[i].detail = "Instalando (puede tardar unos minutos)"; }, 700 * (2 * i + 1));
+        setTimeout(() => {
+          const s = Sv.services[k]; s.installed = true; s.state = "started"; s.version = "1.0";
+          const st = Sv.job.steps[i]; st.state = k === "tailscale" ? "attention" : "done";
+          st.detail = k === "tailscale" ? "Instalado. Falta iniciar sesión en Tailscale" : "Instalado y en marcha";
+          if (k === "zigbee2mqtt" && !m.zigbee_port) { s.state = "stopped"; s.needs_adapter = true; st.state = "attention"; st.detail = "Instalado. Falta elegir el adaptador Zigbee y arrancarlo"; }
+          if (k === "zigbee2mqtt" && m.zigbee_port) s.needs_adapter = false;
+          if (i === order.length - 1) { Sv.job.running = false; Sv.job.finished = Date.now() / 1000; }
+        }, 700 * (2 * i + 2));
+      });
+      return { started: true };
     }
     if (m.type === "supervisor/api") return m.endpoint === "/ingress/session" ? { session: "abc" } : { ingress_url: "about:blank", state: "started" };
     if (m.type === "casa_panel/upload_bg") { window.__bgup = { room: m.room, bytes: m.data.length * 0.75 }; return { url: "data:image/jpeg;base64," + m.data }; }
