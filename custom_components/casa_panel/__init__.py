@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import services
+from . import services, virtual
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -94,6 +94,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_delete_bg)
     websocket_api.async_register_command(hass, ws_services_status)
     websocket_api.async_register_command(hass, ws_services_install)
+    websocket_api.async_register_command(hass, ws_vt_list)
+    websocket_api.async_register_command(hass, ws_vt_create)
+    websocket_api.async_register_command(hass, ws_vt_delete)
     return True
 
 
@@ -233,3 +236,48 @@ async def ws_services_install(hass, connection, msg):
         return
     started = services.async_start_install(hass, msg["services"], msg.get("zigbee_port"))
     connection.send_result(msg["id"], {"started": started})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/vt_list"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_vt_list(hass, connection, msg):
+    """Termostatos virtuales creados por Casa Panel."""
+    connection.send_result(msg["id"], await virtual.async_list(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/vt_create",
+        vol.Required("name"): vol.All(str, vol.Length(min=1, max=60)),
+        vol.Required("heater"): vol.Match(r"^(switch|fan)\.[a-z0-9_]+$"),
+        vol.Required("sensors"): vol.All([vol.Match(r"^sensor\.[a-z0-9_]+$")], vol.Length(min=1, max=6)),
+        vol.Optional("ac_mode", default=False): bool,
+        vol.Optional("cold_tolerance", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
+        vol.Optional("hot_tolerance", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
+        vol.Optional("min_cycle_s"): vol.All(int, vol.Range(min=0, max=3600)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_vt_create(hass, connection, msg):
+    """Crea un termostato virtual (calentador + sondas) con los componentes oficiales de HA."""
+    spec = {k: v for k, v in msg.items() if k not in ("id", "type")}
+    try:
+        item = await virtual.async_create(hass, spec)
+    except virtual.VirtualError as err:
+        connection.send_error(msg["id"], "vt_error", str(err))
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("No se pudo crear el termostato virtual: %s", err)
+        connection.send_error(msg["id"], "vt_error", str(err) or type(err).__name__)
+        return
+    connection.send_result(msg["id"], item)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/vt_delete", vol.Required("id"): vol.Match(r"^[0-9a-f]{8}$")})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_vt_delete(hass, connection, msg):
+    """Borra un termostato virtual creado por Casa Panel."""
+    connection.send_result(msg["id"], {"deleted": await virtual.async_delete(hass, msg["id"])})

@@ -26,6 +26,9 @@ let states = q.get("vacio") ? {} : Object.fromEntries([
   S("sensor.solar", "1200", { friendly_name: "Solar", device_class: "power", unit_of_measurement: "W" }),
   S("sensor.bateria_mando", "unavailable", { friendly_name: "Mando bateria", device_class: "battery" }),
   S("switch.enchufe_cafetera", "off", { friendly_name: "Enchufe cafetera" }),
+  S("sensor.sonda_salon_suelo", "20.8", { friendly_name: "Sonda salón suelo", device_class: "temperature", unit_of_measurement: "°C" }),
+  S("sensor.sonda_salon_techo", "22.1", { friendly_name: "Sonda salón techo", device_class: "temperature", unit_of_measurement: "°C" }),
+  S("switch.rele_radiador_salon", "off", { friendly_name: "Relé radiador salón" }),
   S("switch.bomba_circuladora", "unavailable", { friendly_name: "Bomba circuladora" }),
   S("scene.cine", "scening", { friendly_name: "Cine" }),
   S("sensor.cpu_interno", "34", { friendly_name: "CPU interna", unit_of_measurement: "%" }),
@@ -39,6 +42,7 @@ const entities = {
   "binary_sensor.ventana_cocina": ent("cocina"), "scene.cine": ent("salon"), "switch.enchufe_cafetera": ent("cocina"),
 };
 let stored = { title: "Casa Demo", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null } };
+window.__vts = [];
 // --- Supervisor simulado (?svc=1 nada instalado · ?svc=2 mosquitto+z2m sin adaptador · ?svc=nosup sin Supervisor; ?serial=2 dos adaptadores) ---
 const Sv = q.get("svc") ? (() => {
   const n = (x) => ({ name: x, installed: false, state: null, version: null });
@@ -96,6 +100,16 @@ const mk = () => ({
       });
       return out;
     }
+    if (m.type === "casa_panel/vt_list") return JSON.parse(JSON.stringify(window.__vts));
+    if (m.type === "casa_panel/vt_create") {
+      window.__vtmsg = m;
+      if (new URLSearchParams(location.search).get("vterr")) throw { code: "vt_error", message: "Home Assistant no ha aceptado la configuración (base: min_max_temp)" };
+      if (window.__vts.some((x) => x.name.toLowerCase() === m.name.toLowerCase())) throw { code: "vt_error", message: "Ya existe un termostato virtual con ese nombre" };
+      const id = Math.random().toString(16).slice(2, 10).padEnd(8, "0");
+      const it = { id, name: m.name, climate: "climate.vt_" + id, entry_id: "e" + id, helper_entry_id: m.sensors.length > 1 ? "h" + id : null, heater: m.heater, sensors: m.sensors, ac_mode: !!m.ac_mode, state: "off" };
+      window.__vts.push(it); return it;
+    }
+    if (m.type === "casa_panel/vt_delete") { const n = window.__vts.length; window.__vts = window.__vts.filter((x) => x.id !== m.id); return { deleted: window.__vts.length < n }; }
     if (m.type === "casa_panel/services_status") return JSON.parse(JSON.stringify(Sv));
     if (m.type === "casa_panel/services_install") {
       window.__inst = m;

@@ -468,7 +468,7 @@ class CasaPanel extends HTMLElement {
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
       ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}`;
     this._bindHist();
-    this._z2mSync(); this._svcSync();
+    this._z2mSync(); this._svcSync(); this._vtSync();
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
   }
@@ -618,6 +618,92 @@ class CasaPanel extends HTMLElement {
   }
 
 
+
+  /* ---------- Termostatos virtuales (calentador + sondas) ---------- */
+  _vtState() {
+    return (this._vt = this._vt || { list: [], loaded: false, loading: false, err: null, busy: false, f: { name: "", heater: "", sensors: [], ac: false, cold: 0.3, hot: 0.3, cycle: 0, room: "", q: "", qh: "" } });
+  }
+  _vtSync() {
+    const V = this._vtState();
+    if (this._admin && this._view === "instalador" && this._itab === "termostatos" && !V.loaded && !V.loading) this._vtLoad();
+  }
+  async _vtLoad() {
+    const V = this._vtState(); V.loading = true;
+    try { V.list = await this._hass.callWS({ type: "casa_panel/vt_list" }); V.err = null; }
+    catch (e) { V.err = "No se pudo leer la lista: " + (e.message || e.code || "error"); }
+    V.loading = false; V.loaded = true; this._vtRefresh();
+  }
+  _vtRefresh() {
+    const el = this.shadowRoot.querySelector(".vt"); if (!el) return;
+    const ae = this.shadowRoot.activeElement, act = ae && ae.dataset && ae.dataset.act, pos = ae && ae.selectionStart;
+    el.innerHTML = this._vtHtml();
+    if (act) { const n = el.querySelector(`[data-act="${act}"]`); if (n) { n.focus(); if (pos != null && n.setSelectionRange) try { n.setSelectionRange(pos, pos); } catch (_) {} } }
+  }
+  _vtHtml() {
+    const V = this._vtState(), f = V.f, h = this._hass, st = h.states || {};
+    const nm = (id) => (st[id] && st[id].attributes && st[id].attributes.friendly_name) || id;
+    const areas = Object.entries(h.areas || {}).map(([id, a]) => [id, a.name]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const heaters = Object.keys(st).filter((id) => /^(switch|fan)\./.test(id)).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const probes = Object.keys(st).filter((id) => id.startsWith("sensor.") && st[id].attributes.device_class === "temperature").map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const norm = (x) => x.toLowerCase();
+    const hq = norm(f.qh), pq = norm(f.q);
+    const hShow = heaters.filter(([id, n]) => id === f.heater || !hq || norm(n + id).includes(hq)).slice(0, 80);
+    const pShow = probes.filter(([id, n]) => f.sensors.includes(id) || !pq || norm(n + id).includes(pq)).slice(0, 80);
+    const fld = "font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
+    const list = V.list.map((v) => {
+      const on = v.state !== "unavailable";
+      return `<div class="rrow"><span class="dot ${on ? "ok" : "todo"}"></span><div class="rn">${esc(v.name)} <span class="pill">${v.ac_mode ? "Frío" : "Calefacción"}</span>
+        <small>${esc(nm(v.heater))} · ${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${on ? "" : " · no disponible"}</small></div>
+        <button class="btn sm" data-act="vtdel" data-id="${esc(v.id)}">Eliminar</button></div>`;
+    }).join("");
+    return `<p class="muted" style="margin:0 0 10px">Un calentador (interruptor o ventilador) que se enciende y apaga según una o varias sondas de temperatura. Se monta con el termostato genérico de Home Assistant; con varias sondas se usa su media. Se crea al instante y <b>nace apagado</b>: no activa nada hasta que lo pongas en marcha.</p>
+      ${V.err ? `<p class="warn">${esc(V.err)}</p>` : ""}
+      ${list ? `<div class="card" style="margin-bottom:12px">${list}</div>` : (V.loaded ? `<p class="muted">Todavía no hay termostatos virtuales.</p>` : `<p class="muted">Cargando…</p>`)}
+      <div class="card"><div style="font-weight:600;margin-bottom:10px">Nuevo termostato virtual</div>
+        <label class="fld">Nombre<input data-act="vtname" value="${esc(f.name)}" maxlength="60" placeholder="p. ej. Radiador salón" style="${fld}"></label>
+        <label class="fld">Calentador (lo que se enciende y apaga)
+          <input data-act="vtqh" value="${esc(f.qh)}" placeholder="Buscar interruptor o ventilador… (${heaters.length})" style="${fld}">
+          <select data-act="vtheater" style="${fld}"><option value="">Elige uno…</option>${hShow.map(([id, n]) => `<option value="${esc(id)}" ${id === f.heater ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+        <div class="fld">Sondas de temperatura (${f.sensors.length} elegida${f.sensors.length === 1 ? "" : "s"}${f.sensors.length > 1 ? " · se usará la media" : ""})
+          <input data-act="vtq" value="${esc(f.q)}" placeholder="Buscar sonda… (${probes.length})" style="${fld}">
+          <div style="max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--b);border-radius:8px;padding:6px 8px">
+            ${pShow.length ? pShow.map(([id, n]) => `<label style="display:flex;gap:8px;align-items:center;justify-content:flex-start;font-size:14px;letter-spacing:0;text-transform:none;color:inherit;cursor:pointer;margin:0"><input type="checkbox" data-act="vtsensor" data-id="${esc(id)}" ${f.sensors.includes(id) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${esc(n)} <small style="opacity:.6">${st[id] ? esc(st[id].state) + " " + esc(st[id].attributes.unit_of_measurement || "") : ""}</small></label>`).join("") : `<span class="muted">Ninguna sonda coincide</span>`}</div></div>
+        <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px">
+          <label class="fld" style="margin:0">Modo<select data-act="vtac" style="${fld}"><option value="heat" ${f.ac ? "" : "selected"}>Calefacción</option><option value="ac" ${f.ac ? "selected" : ""}>Frío</option></select></label>
+          <label class="fld" style="margin:0">Tolerancia al frío (°)<input type="number" data-act="vtcold" value="${f.cold}" min="0" max="5" step="0.1" style="${fld};width:90px"></label>
+          <label class="fld" style="margin:0">Tolerancia al calor (°)<input type="number" data-act="vthot" value="${f.hot}" min="0" max="5" step="0.1" style="${fld};width:90px"></label>
+          <label class="fld" style="margin:0">Ciclo mínimo<select data-act="vtcycle" style="${fld}">${[[0, "Sin límite"], [60, "1 min"], [180, "3 min"], [300, "5 min"], [600, "10 min"]].map(([v, l]) => `<option value="${v}" ${f.cycle === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+          <label class="fld" style="margin:0">Estancia<select data-act="vtroom" style="${fld}">${`<option value="">Automática</option>` + areas.map(([v, l]) => `<option value="${esc(v)}" ${v === f.room ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label></div>
+        <div class="row" style="margin-top:14px"><button class="btn pri" data-act="vtcreate" ${V.busy ? "disabled" : ""}>${V.busy ? "Creando…" : "Crear termostato virtual"}</button></div></div>`;
+  }
+  async _vtCreate() {
+    const V = this._vtState(), f = V.f;
+    if (V.busy) return;
+    if (!f.name.trim()) { this._flash("Ponle un nombre"); return; }
+    if (!f.heater) { this._flash("Elige el calentador"); return; }
+    if (!f.sensors.length) { this._flash("Elige al menos una sonda"); return; }
+    V.busy = true; this._vtRefresh();
+    try {
+      const msg = { type: "casa_panel/vt_create", name: f.name.trim(), heater: f.heater, sensors: f.sensors, ac_mode: f.ac, cold_tolerance: Number(f.cold), hot_tolerance: Number(f.hot) };
+      if (f.cycle) msg.min_cycle_s = f.cycle;
+      const r = await this._hass.callWS(msg);
+      if (f.room && this._draft) { this._draft.rooms[r.climate] = f.room; this._markDirty(); }
+      this._flash(`«${r.name}» creado. Está apagado: actívalo cuando quieras.`);
+      V.f = { ...V.f, name: "", heater: "", sensors: [], q: "", qh: "" };
+      V.loaded = false;
+    } catch (e) { this._flash("No se pudo crear: " + (e.message || e.code || "error")); }
+    V.busy = false; await this._vtLoad();
+  }
+  async _vtDelete(id) {
+    const V = this._vtState(), v = V.list.find((x) => x.id === id); if (!v) return;
+    if (!confirm(`¿Eliminar el termostato virtual «${v.name}»?${v.helper_entry_id ? " También se elimina su media de sondas." : ""}`)) return;
+    try {
+      await this._hass.callWS({ type: "casa_panel/vt_delete", id });
+      if (this._draft && this._draft.rooms[v.climate]) { delete this._draft.rooms[v.climate]; this._markDirty(); }
+      this._flash(`«${v.name}» eliminado`);
+    } catch (e) { this._flash("No se pudo eliminar: " + (e.message || e.code || "error")); }
+    V.loaded = false; await this._vtLoad();
+  }
 
   /* ---------- Servicios (Mosquitto, Zigbee2MQTT, Tailscale) ---------- */
   _svcSync() {
@@ -1078,7 +1164,9 @@ class CasaPanel extends HTMLElement {
         <div class="muted" style="margin-bottom:6px">Termostatos que lo forman (${g.members.length}):</div>
         <div class="chips" style="margin:0">${all.filter((e) => e.dom === "climate").map((c) => `<label class="pill" style="font-size:13px;padding:4px 10px;cursor:pointer;${g.members.includes(c.id) ? "background:var(--c);color:#fff" : ""}"><input type="checkbox" data-act="gmem" data-gid="${esc(g.id)}" data-id="${esc(c.id)}" ${g.members.includes(c.id) ? "checked" : ""} style="display:none">${esc(c.name)}${c.area ? ` · ${esc(c.area)}` : ""}</label>`).join("") || `<span class="muted">No hay termostatos.</span>`}</div>
       </div>`).join("")}
-      <button class="btn" data-act="gnew">＋ Nuevo termostato agrupado</button>`;
+      <button class="btn" data-act="gnew">＋ Nuevo termostato agrupado</button>
+      <h2>Termostatos virtuales</h2>
+      <div class="vt">${this._vtHtml()}</div>`;
     P.dispositivos = `<h2>Dispositivos</h2>
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
       <div class="row" style="flex-wrap:wrap;margin:0 0 10px">
@@ -1283,6 +1371,8 @@ class CasaPanel extends HTMLElement {
       case "svcinstall": this._svcInstall(Object.keys(this._svc.sel).filter((k) => this._svc.sel[k] && this._svc.st.services[k] && !this._svc.st.services[k].installed), this._svc.port); break;
       case "svcapply": this._svcInstall(["zigbee2mqtt"], this._svc.port); break;
       case "svcframe": this._svcFrame(); break;
+      case "vtcreate": this._vtCreate(); break;
+      case "vtdel": this._vtDelete(t.dataset.id); break;
       case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
@@ -1329,6 +1419,9 @@ class CasaPanel extends HTMLElement {
       case "q": this._q = t.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this._render(); const i = this.shadowRoot.querySelector('[data-act="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); break;
       case "nm": if (t.value.trim()) d.names[t.dataset.id] = t.value.trim(); else delete d.names[t.dataset.id]; this._markDirty(); break;
       case "title": d.title = t.value; this._markDirty(); break;
+      case "vtname": this._vtState().f.name = t.value; break;
+      case "vtqh": this._vtState().f.qh = t.value; clearTimeout(this._vtT); this._vtT = setTimeout(() => this._vtRefresh(), 180); break;
+      case "vtq": this._vtState().f.q = t.value; clearTimeout(this._vtT); this._vtT = setTimeout(() => this._vtRefresh(), 180); break;
       case "tname": { const ty = d.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.name = t.value; this._markDirty(); } break; }
       case "gname": { const g = d.groups.find((x) => x.id === t.dataset.gid); if (g) { g.name = t.value; this._markDirty(); } break; }
     }
@@ -1339,6 +1432,13 @@ class CasaPanel extends HTMLElement {
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);
     else if (act === "zroom") this._z2mRoom(t.dataset.dev, t.value);
+    else if (act === "vtheater") this._vtState().f.heater = t.value;
+    else if (act === "vtsensor") { const f = this._vtState().f; f.sensors = t.checked ? [...new Set([...f.sensors, id])].slice(0, 6) : f.sensors.filter((x) => x !== id); this._vtRefresh(); }
+    else if (act === "vtac") this._vtState().f.ac = t.value === "ac";
+    else if (act === "vtcold") this._vtState().f.cold = Math.min(5, Math.max(0, parseFloat(t.value) || 0));
+    else if (act === "vthot") this._vtState().f.hot = Math.min(5, Math.max(0, parseFloat(t.value) || 0));
+    else if (act === "vtcycle") this._vtState().f.cycle = parseInt(t.value, 10) || 0;
+    else if (act === "vtroom") this._vtState().f.room = t.value;
     else if (act === "svcsel" && this._svc) { this._svc.sel[t.dataset.k] = t.checked; this._svcRefresh(true); }
     else if (act === "svcport" && this._svc) this._svc.port = t.value;
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;

@@ -1,0 +1,203 @@
+"""Pruebas de los termostatos virtuales con un Home Assistant simulado.
+
+Se ejecutan con `python tests/test_virtual.py` (hace falta `homeassistant` instalado) o con pytest.
+"""
+from __future__ import annotations
+
+import asyncio
+import types
+from unittest.mock import patch
+
+from custom_components.casa_panel import virtual
+
+_real_sleep = asyncio.sleep
+
+
+async def _fast_sleep(_d):
+    await _real_sleep(0)
+
+
+class Entry:
+    def __init__(self, domain, n):
+        self.domain, self.entry_id = domain, f"{domain}-{n}"
+
+
+class FakeFlows:
+    """Imita el flujo de configuración de HA: cada integración crea una entrada con su dominio."""
+
+    def __init__(self, hass, reject=None):
+        self.hass, self.reject, self.calls, self.aborted, self.pending = hass, reject, [], [], {}
+
+    async def async_init(self, domain, context=None):
+        fid = f"f{len(self.pending) + len(self.calls)}"
+        self.pending[fid] = {"domain": domain, "step": "user"}
+        return {"type": "form", "flow_id": fid, "step_id": "user", "errors": None}
+
+    async def async_configure(self, fid, data):
+        f = self.pending[fid]
+        self.calls.append((f["domain"], f["step"], dict(data)))
+        if self.reject == f["domain"]:
+            return {"type": "form", "flow_id": fid, "step_id": f["step"], "errors": {"base": "min_max_temp"}}
+        if f["domain"] == "generic_thermostat" and f["step"] == "user":
+            f["step"] = "presets"
+            return {"type": "form", "flow_id": fid, "step_id": "presets", "errors": None}
+        del self.pending[fid]
+        entry = Entry(f["domain"], sum(1 for c in self.calls if c[0] == f["domain"] and c[1] == "user"))
+        self.hass.config_entries.entries[entry.entry_id] = entry
+        domain = "climate" if f["domain"] == "generic_thermostat" else "sensor"
+        self.hass.registry.append(types.SimpleNamespace(entry_id=entry.entry_id, domain=domain, entity_id=f"{domain}.{f['domain']}_{len(self.hass.registry)}"))
+        return {"type": "create_entry", "flow_id": fid, "result": entry}
+
+    def async_abort(self, fid):
+        self.aborted.append(fid)
+        self.pending.pop(fid, None)
+
+
+def make_hass(reject=None, states=None):
+    h = types.SimpleNamespace(data={}, registry=[], removed=[], saved={})
+    h.config_entries = types.SimpleNamespace(entries={}, flow=FakeFlows(h, reject))
+    h.config_entries.async_get_entry = lambda eid: h.config_entries.entries.get(eid)
+
+    async def remove(eid):
+        h.removed.append(eid)
+        h.config_entries.entries.pop(eid, None)
+
+    h.config_entries.async_remove = remove
+    st = states if states is not None else {
+        "switch.caldera": {}, "sensor.sonda_a": {"device_class": "temperature"}, "sensor.sonda_b": {"device_class": "temperature"},
+        "sensor.humedad": {"device_class": "humidity"}, "fan.ventilador": {},
+    }
+    h.states = types.SimpleNamespace(get=lambda eid: types.SimpleNamespace(state="off", attributes=st[eid]) if eid in st else None)
+    return h
+
+
+class FakeStore:
+    def __init__(self, hass, *_a, **_k):
+        self.hass = hass
+
+    async def async_load(self):
+        return self.hass.saved.get("data")
+
+    async def async_save(self, data):
+        self.hass.saved["data"] = data
+
+
+def run(hass, coro_fn, *args):
+    reg = types.SimpleNamespace()
+    patches = [
+        patch.object(virtual, "Store", FakeStore),
+        patch.object(virtual.er, "async_get", lambda h: reg),
+        patch.object(virtual.er, "async_entries_for_config_entry", lambda r, eid: [e for e in hass.registry if e.entry_id == eid]),
+        patch("asyncio.sleep", _fast_sleep),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        return asyncio.run(coro_fn(hass, *args))
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+
+SPEC = {"name": "Radiador salón", "heater": "switch.caldera", "sensors": ["sensor.sonda_a"], "ac_mode": False}
+
+
+def test_one_probe_creates_only_the_thermostat():
+    hass = make_hass()
+    item = run(hass, virtual.async_create, SPEC)
+    domains = [c[0] for c in hass.config_entries.flow.calls]
+    assert "min_max" not in domains and domains.count("generic_thermostat") == 2  # user + presets
+    conf = next(c[2] for c in hass.config_entries.flow.calls if c[1] == "user")
+    assert conf["target_sensor"] == "sensor.sonda_a" and conf["heater"] == "switch.caldera"
+    assert conf["cold_tolerance"] == 0.3 and conf["hot_tolerance"] == 0.3 and conf["ac_mode"] is False
+    assert "min_cycle_duration" not in conf
+    assert item["climate"].startswith("climate.") and item["helper_entry_id"] is None
+    assert hass.saved["data"]["items"][0]["id"] == item["id"]
+
+
+def test_several_probes_create_a_mean_helper_used_as_probe():
+    hass = make_hass()
+    spec = {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"], "min_cycle_s": 330, "cold_tolerance": 0.5}
+    item = run(hass, virtual.async_create, spec)
+    helper = next(c[2] for c in hass.config_entries.flow.calls if c[0] == "min_max")
+    assert helper["entity_ids"] == ["sensor.sonda_a", "sensor.sonda_b"] and helper["type"] == "mean"
+    thermo = next(c[2] for c in hass.config_entries.flow.calls if c[0] == "generic_thermostat" and c[1] == "user")
+    assert thermo["target_sensor"].startswith("sensor.min_max_")  # la media, no una sonda suelta
+    assert thermo["min_cycle_duration"] == {"hours": 0, "minutes": 5, "seconds": 30} and thermo["cold_tolerance"] == 0.5
+    assert item["helper_entry_id"] == "min_max-1"
+
+
+def test_rejected_by_ha_cleans_up_the_helper():
+    hass = make_hass(reject="generic_thermostat")
+    try:
+        run(hass, virtual.async_create, {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"]})
+        raise AssertionError("debía fallar")
+    except virtual.VirtualError as e:
+        assert "no ha aceptado" in str(e) and "min_max_temp" in str(e)
+    assert hass.removed == ["min_max-1"]          # no queda el auxiliar de media huérfano
+    assert hass.saved == {}                        # y no se guarda nada
+    assert hass.config_entries.flow.aborted        # el flujo pendiente se cierra
+
+
+def test_validation_errors():
+    for spec, text in (
+        ({**SPEC, "sensors": ["sensor.no_existe"]}, "No existe"),
+        ({**SPEC, "sensors": ["sensor.humedad"]}, "no es una sonda de temperatura"),
+        ({**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_a"]}, "repetidas"),
+        ({**SPEC, "heater": "switch.no_existe"}, "No existe"),
+    ):
+        hass = make_hass()
+        try:
+            run(hass, virtual.async_create, spec)
+            raise AssertionError("debía fallar: " + text)
+        except virtual.VirtualError as e:
+            assert text in str(e), (text, str(e))
+        assert hass.config_entries.flow.calls == [] and hass.saved == {}
+
+
+def test_duplicate_name_is_refused_case_insensitive():
+    hass = make_hass()
+    run(hass, virtual.async_create, SPEC)
+    try:
+        run(hass, virtual.async_create, {**SPEC, "name": "  RADIADOR SALÓN".replace("Ó", "ó")})
+        raise AssertionError("debía fallar")
+    except virtual.VirtualError as e:
+        assert "Ya existe" in str(e)
+
+
+def test_delete_removes_only_what_it_created():
+    hass = make_hass()
+    item = run(hass, virtual.async_create, {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"]})
+    # una entrada ajena con el mismo id que el auxiliar NO se toca si el dominio no coincide
+    hass.config_entries.entries[item["helper_entry_id"]].domain = "otra_cosa"
+    assert run(hass, virtual.async_delete, item["id"]) is True
+    assert hass.removed == [item["entry_id"]]
+    assert hass.saved["data"]["items"] == []
+
+
+def test_delete_both_pieces_and_unknown_id():
+    hass = make_hass()
+    item = run(hass, virtual.async_create, {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"]})
+    assert run(hass, virtual.async_delete, item["id"]) is True
+    assert sorted(hass.removed) == sorted([item["entry_id"], item["helper_entry_id"]])
+    assert run(hass, virtual.async_delete, "deadbeef") is False
+
+
+def test_list_reports_live_state():
+    hass = make_hass()
+    item = run(hass, virtual.async_create, SPEC)
+    hass.states = types.SimpleNamespace(get=lambda eid: types.SimpleNamespace(state="heat", attributes={}) if eid == item["climate"] else None)
+    rows = run(hass, virtual.async_list)
+    assert rows[0]["state"] == "heat" and rows[0]["name"] == "Radiador salón"
+
+
+if __name__ == "__main__":
+    import sys
+    fails = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn(); print("OK   ", name)
+            except Exception as e:  # noqa: BLE001
+                fails += 1; print("FALLA", name, "->", type(e).__name__, e)
+    sys.exit(1 if fails else 0)
