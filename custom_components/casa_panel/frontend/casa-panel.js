@@ -6,14 +6,52 @@ const SUPPORTED = new Set([
   "light", "climate", "water_heater", "cover", "lock", "switch", "fan", "input_boolean",
   "scene", "script", "sensor", "binary_sensor", "media_player",
 ]);
+const ICONS = {
+  home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
+  temp: '<path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/>',
+  bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>',
+  blind: '<rect x="4" y="3" width="16" height="18" rx="1"/><path d="M4 8h16M4 12h16M4 16h16"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/>',
+  bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  plug: '<path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>',
+  grid: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
+  flame: '<path d="M12 22c4 0 7-2.8 7-7 0-3-2-5-3.5-7-.5 2-1.5 3-3 3 0-3-1-6-3.5-8C8 6 5 9 5 15c0 4.2 3 7 7 7z"/>',
+  drop: '<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
+  fan: '<circle cx="12" cy="12" r="1.5"/><path d="M12 10.5C12 6 10 3 8 3s-2 3 2 6.5M13.5 12c4.5 0 7.5-2 7.5-4s-3-2-6.5 2M12 13.5c0 4.5 2 7.5 4 7.5s2-3-2-6.5M10.5 12C6 12 3 14 3 16s3 2 6.5-2"/>',
+  music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  play: '<path d="M7 4l13 8-13 8z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  sensor: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  door: '<path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M4 21h16"/><circle cx="15" cy="12" r=".8"/>',
+  tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.6-.6-.6-2.6z"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1"/>',
+  scene: '<path d="M12 3l2.5 6 6.5.5-5 4.3 1.6 6.4L12 16.8 6.4 20.2 8 13.8 3 9.5 9.5 9z"/>',
+  power: '<path d="M12 3v9"/><path d="M6.3 7a8 8 0 1 0 11.4 0"/>',
+  snow: '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  car: '<path d="M5 16V11l2-5h10l2 5v5"/><path d="M3 16h18v3H3z"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  wifi: '<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r=".8"/>',
+};
+/** Iconos que puede elegir el instalador para un tipo propio (clave -> nombre visible). */
+const PICKABLE = { grid: "General", flame: "Calefacción", snow: "Frío", drop: "Agua", fan: "Ventilación", bulb: "Luz", bolt: "Energía", plug: "Enchufe",
+  door: "Acceso", sun: "Exterior", music: "Audio", car: "Vehículo", camera: "Cámara", wifi: "Red", sensor: "Sensor", temp: "Temperatura", blind: "Persiana", lock: "Seguridad" };
+const ico = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
 const CATS = {
-  inicio: { label: "Inicio", icon: "🏠" },
-  clima: { label: "Clima", icon: "🌡️" },
-  luces: { label: "Luces", icon: "💡" },
-  persianas: { label: "Persianas", icon: "🪟" },
-  accesos: { label: "Accesos", icon: "🔐" },
-  energia: { label: "Energía", icon: "⚡" },
-  otros: { label: "Otros", icon: "🔌" },
+  inicio: { label: "Inicio", icon: "home" },
+  clima: { label: "Clima", icon: "temp" },
+  luces: { label: "Luces", icon: "bulb" },
+  persianas: { label: "Persianas", icon: "blind" },
+  accesos: { label: "Accesos", icon: "lock" },
+  energia: { label: "Energía", icon: "bolt" },
+  otros: { label: "Otros", icon: "plug" },
 };
 const CAT_ORDER = ["clima", "luces", "persianas", "accesos", "energia", "otros"];
 const SENSOR_CLIMA = ["temperature", "humidity"];
@@ -51,6 +89,12 @@ const CSS = `
   --font:"Outfit",system-ui,sans-serif;--display:"Instrument Serif",Georgia,serif;
   font-family:var(--font);color:var(--text);background:#1a1c20;-webkit-font-smoothing:antialiased}
 *{box-sizing:border-box}
+.i{width:1.15em;height:1.15em;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto;vertical-align:-.2em}
+.ni .i{width:18px;height:18px}.iconbtn .i{width:20px;height:20px}
+.back .i{width:16px;height:16px;margin-right:4px;vertical-align:-.25em}
+.tile .ico .i{width:22px;height:22px;color:var(--dim)}
+.ent .ico .i{width:18px;height:18px;color:var(--dim)}
+.round .i,.btn.sm .i{width:18px;height:18px}
 button,input,select,textarea{font-family:inherit}
 .bg{position:absolute;inset:0;z-index:0;pointer-events:none;background:
   radial-gradient(ellipse 90% 60% at 15% 10%,rgba(94,180,255,.14),transparent 50%),
@@ -65,7 +109,7 @@ aside .top{display:flex;justify-content:flex-end;margin-bottom:6px}
   padding:10px 14px;border-radius:var(--rs);cursor:pointer}
 .ni:hover{background:rgba(255,255,255,.07);color:var(--text)}
 .ni.on{background:var(--text);color:#12151a}
-.ni .ic{width:22px;text-align:center;font-size:16px}
+.ni .ic{width:22px;display:grid;place-items:center}
 .sec{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--sec);padding:16px 14px 6px}
 .main{flex:1;min-width:0;overflow:auto;padding:14px 20px 28px}
 .wrap{max-width:1100px;margin:0 auto}
@@ -89,7 +133,7 @@ h2:first-child{margin-top:0}
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 12px 40px rgba(0,0,0,.28)}
 .tile{cursor:pointer;text-align:left;font:inherit;color:inherit;display:block;width:100%}
 .tile:hover{border-color:rgba(94,180,255,.6)}
-.tile .ico{font-size:20px;opacity:.9}
+.tile .ico{line-height:0}
 .tile .v{font-size:34px;font-weight:300;color:var(--c);margin-top:8px;line-height:1.05}
 .tile .l{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec);margin-top:6px}
 .tile .act{margin-top:12px}
@@ -98,7 +142,7 @@ h2:first-child{margin-top:0}
 .rl b{font-size:24px;font-weight:300;color:var(--c);margin-right:6px}.rl b.w{color:var(--text)}
 .room .chipsr{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;font-size:13px;color:var(--sec)}
 .ent .top{display:flex;align-items:center;gap:10px}
-.ent .ico{font-size:16px;width:22px;text-align:center;opacity:.85}
+.ent .ico{width:22px;display:grid;place-items:center;line-height:0}
 .ent .nm{flex:1;min-width:0;font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);line-height:1.3}
 .ent .nm small{display:block;font-size:11px;font-weight:400;letter-spacing:.04em;text-transform:none;color:var(--sec);margin-top:2px}
 .ent.na{opacity:.5}
@@ -235,7 +279,7 @@ class CasaPanel extends HTMLElement {
   /** Categorías = las de serie + los tipos creados por el instalador (cada una es un panel). */
   _catDefs(cfg = this._cfg) {
     const out = { ...CATS };
-    for (const t of cfg.types || []) out[t.id] = { label: t.name || "Sin nombre", icon: t.icon || "📦", custom: true };
+    for (const t of cfg.types || []) out[t.id] = { label: t.name || "Sin nombre", icon: ICONS[t.icon] ? t.icon : "grid", custom: true };
     return out;
   }
   _catOrder(cfg = this._cfg) { return [...CAT_ORDER, ...(cfg.types || []).map((t) => t.id)]; }
@@ -334,13 +378,13 @@ class CasaPanel extends HTMLElement {
     this._navOpen ??= this._wide();
     const byRoom = (n) => (n === "Sin asignar" ? 1 : 0);
     const roomNames = [...new Set(all.map((e) => e.area || "Sin asignar"))].sort((x, y) => byRoom(x) - byRoom(y) || x.localeCompare(y, "es"));
-    const item = (act, attrs, icon, label, on) => `<button class="ni ${on ? "on" : ""}" data-act="${act}" ${attrs}>${icon ? `<span class="ic">${icon}</span>` : ""}${label}</button>`;
-    const side = item("nav", 'data-v="inicio"', "🏠", "Inicio", this._view === "inicio" && this._room === null) +
+    const item = (act, attrs, icon, label, on) => `<button class="ni ${on ? "on" : ""}" data-act="${act}" ${attrs}>${icon ? `<span class="ic">${ico(icon)}</span>` : ""}${label}</button>`;
+    const side = item("nav", 'data-v="inicio"', "home", "Inicio", this._view === "inicio" && this._room === null) +
       cats.map((k) => item("nav", `data-v="${k}"`, defs[k].icon, esc(defs[k].label), this._view === k)).join("") +
       (roomNames.length ? `<div class="sec">Estancias</div>` + roomNames.map((n) => item("room", `data-r="${esc(n)}"`, "", esc(n), this._view === "inicio" && this._room === n)).join("") : "") +
-      (this._admin ? `<div class="sec">Ajustes</div>` + item("nav", 'data-v="instalador"', "🛠️", "Instalador", this._view === "instalador") : "");
+      (this._admin ? `<div class="sec">Ajustes</div>` + item("nav", 'data-v="instalador"', "tool", "Instalador", this._view === "instalador") : "");
     let body, hero;
-    const back = (act, attrs) => `<button class="back" data-act="${act}" ${attrs}>← Inicio</button>`;
+    const back = (act, attrs) => `<button class="back" data-act="${act}" ${attrs}>${ico("back")}Inicio</button>`;
     if (this._view === "instalador") {
       body = this._renderInstaller();
       hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>Instalador</h1><p>Configura qué se muestra y cómo</p></div>`;
@@ -355,10 +399,10 @@ class CasaPanel extends HTMLElement {
       hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>${esc(defs[this._view].label)}</h1><p>Todas las estancias</p></div>`;
     }
     this.shadowRoot.innerHTML = `<style>${CSS}</style><div class="bg"></div><div class="root">
-      <aside class="${this._navOpen ? "" : "closed"}"><div class="top"><button class="iconbtn" data-act="side" aria-label="Cerrar menú">✕</button></div>${side}</aside>
+      <aside class="${this._navOpen ? "" : "closed"}"><div class="top"><button class="iconbtn" data-act="side" aria-label="Cerrar menú">${ico("x")}</button></div>${side}</aside>
       <div class="main"><div class="wrap">
-        <div class="bar">${this.hasAttribute("narrow") ? `<button class="iconbtn" data-act="menu" aria-label="Menú de Home Assistant">⌂</button>` : ""}
-          <button class="iconbtn" data-act="side" aria-label="Menú">☰</button><span class="clock">${this._clock()}</span><span class="sp"></span><span class="who">${esc(this._hass.user?.name || "")}</span></div>
+        <div class="bar">${this.hasAttribute("narrow") ? `<button class="iconbtn" data-act="menu" aria-label="Menú de Home Assistant">${ico("home")}</button>` : ""}
+          <button class="iconbtn" data-act="side" aria-label="Menú">${ico("menu")}</button><span class="clock">${this._clock()}</span><span class="sp"></span><span class="who">${esc(this._hass.user?.name || "")}</span></div>
         ${hero}${this._error ? `<p class="warn">${esc(this._error)}</p>` : ""}${body}</div></div>
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>`;
     const m = this.shadowRoot.querySelector(".main");
@@ -374,34 +418,34 @@ class CasaPanel extends HTMLElement {
     const luces = by("luces");
     if (luces.length) {
       const on = luces.filter((e) => e.st.state === "on").length;
-      tiles.push(this._tile("💡", `${on} / ${luces.length}`, "luces encendidas", "luces",
+      tiles.push(this._tile("bulb", `${on} / ${luces.length}`, "luces encendidas", "luces",
         `<button class="btn sm" data-act="all" data-d="light" data-s="turn_off" data-ids="${esc(luces.map((e) => e.id).join(","))}">Apagar todas</button>`));
     }
     const clima = by("clima");
     if (clima.length) {
       const temps = clima.map((e) => (e.dom === "sensor" && e.st.attributes.device_class === "temperature" ? parseFloat(e.st.state) : isClimate(e) ? parseFloat(e.st.attributes.current_temperature) : NaN)).filter(Number.isFinite);
-      tiles.push(this._tile("🌡️", temps.length ? `${num(temps.reduce((a, b) => a + b, 0) / temps.length)}°` : "—", "temperatura media", "clima"));
+      tiles.push(this._tile("temp", temps.length ? `${num(temps.reduce((a, b) => a + b, 0) / temps.length)}°` : "—", "temperatura media", "clima"));
     }
     const per = by("persianas");
     if (per.length) {
       const ab = per.filter((e) => e.st.state === "open" || e.st.state === "opening").length;
-      tiles.push(this._tile("🪟", `${ab} / ${per.length}`, "persianas abiertas", "persianas",
+      tiles.push(this._tile("blind", `${ab} / ${per.length}`, "persianas abiertas", "persianas",
         `<button class="btn sm" data-act="all" data-d="cover" data-s="close_cover" data-ids="${esc(per.map((e) => e.id).join(","))}">Cerrar todas</button>`));
     }
     const acc = by("accesos");
     if (acc.length) {
       const ab = acc.filter((e) => this._isOpen(e)).length;
-      tiles.push(this._tile(ab ? "🔓" : "🔐", ab ? `${ab} abierto${ab > 1 ? "s" : ""}` : "Todo cerrado", "accesos", "accesos"));
+      tiles.push(this._tile(ab ? "unlock" : "lock", ab ? `${ab} abierto${ab > 1 ? "s" : ""}` : "Todo cerrado", "accesos", "accesos"));
     }
     if (by("energia").length) {
       const c = this._cfg.energy.consumo && this._hass.states[this._cfg.energy.consumo];
       const p = (c && Number.isFinite(parseFloat(c.state)) ? c : null) ||
         by("energia").find((e) => e.st.attributes.device_class === "power" && Number.isFinite(parseFloat(e.st.state)))?.st;
-      tiles.push(this._tile("⚡", p ? this._fmtPower(p) : "—", "consumo actual", "energia"));
+      tiles.push(this._tile("bolt", p ? this._fmtPower(p) : "—", "consumo actual", "energia"));
     }
     for (const t of this._cfg.types || []) {
       const es = by(t.id);
-      if (es.length) tiles.push(this._tile(t.icon || "📦", String(es.length), t.name, t.id));
+      if (es.length) tiles.push(this._tile(t.icon, String(es.length), t.name, t.id));
     }
     const rooms = {};
     all.forEach((e) => (rooms[e.area || "Sin asignar"] ||= []).push(e));
@@ -410,16 +454,16 @@ class CasaPanel extends HTMLElement {
       <h2>Estancias</h2><div class="grid">${names.map((n) => this._roomCard(n, rooms[n])).join("")}</div>`;
   }
   _tile(icon, value, label, view, extra = "") {
-    return `<div class="card tile" data-act="nav" data-v="${view}"><div class="ico">${icon}</div><div class="v">${value}</div><div class="l">${label}</div>${extra ? `<div class="act">${extra}</div>` : ""}</div>`;
+    return `<div class="card tile" data-act="nav" data-v="${view}"><div class="ico">${ico(icon)}</div><div class="v">${value}</div><div class="l">${label}</div>${extra ? `<div class="act">${extra}</div>` : ""}</div>`;
   }
   _roomCard(name, ents) {
     const chips = [];
     const l = ents.filter((e) => e.cat === "luces");
-    if (l.length) chips.push(`💡 ${l.filter((e) => e.st.state === "on").length}/${l.length}`);
+    if (l.length) chips.push(`Luces ${l.filter((e) => e.st.state === "on").length}/${l.length}`);
     const p = ents.filter((e) => e.cat === "persianas");
-    if (p.length) chips.push(`🪟 ${p.filter((e) => e.st.state === "open").length}/${p.length}`);
+    if (p.length) chips.push(`Persianas ${p.filter((e) => e.st.state === "open").length}/${p.length}`);
     const a = ents.filter((e) => e.cat === "accesos" && this._isOpen(e));
-    if (a.length) chips.push(`🔓 ${a.length}`);
+    if (a.length) chips.push(`${a.length} abierto${a.length > 1 ? "s" : ""}`);
     const f1 = (v) => (v !== null && v !== undefined && v !== "" && Number.isFinite(+v) ? (+v).toFixed(1).replace(".", ",") + "°" : null);
     const cl = ents.find((e) => isClimate(e) && e.st.attributes.current_temperature != null);
     const sn = ents.find((e) => !isClimate(e) && e.cat === "clima" && e.st.attributes.device_class === "temperature" && Number.isFinite(parseFloat(e.st.state)));
@@ -455,7 +499,7 @@ class CasaPanel extends HTMLElement {
   }
   _entity(e) {
     const { id, dom, st } = e, a = st.attributes, na = this._unavailable(e);
-    const icon = { light: "💡", climate: "🌡️", climate_group: "🌡️", water_heater: "🚿", cover: "🪟", lock: "🔐", switch: "🔌", fan: "🌀", input_boolean: "🔘", scene: "🎬", script: "▶️", media_player: "🎵", sensor: "📟", binary_sensor: "👁️" }[dom];
+    const icon = ico({ light: "bulb", climate: "temp", climate_group: "temp", water_heater: "drop", cover: "blind", lock: "lock", switch: "plug", fan: "fan", input_boolean: "power", scene: "scene", script: "play", media_player: "music", sensor: "sensor", binary_sensor: "eye" }[dom]);
     let right = "", body = "";
     const toggle = (on) => `<button class="sw ${on ? "on" : ""}" data-act="toggle" data-id="${esc(id)}" aria-label="Alternar"></button>`;
     if (na) right = `<span class="muted">No disponible</span>`;
@@ -468,7 +512,7 @@ class CasaPanel extends HTMLElement {
       }
     } else if (dom === "switch" || dom === "fan" || dom === "input_boolean") right = toggle(st.state === "on");
     else if (dom === "scene" || dom === "script") right = `<button class="btn sm pri" data-act="run" data-id="${esc(id)}">Activar</button>`;
-    else if (dom === "media_player") right = `<button class="btn sm" data-act="mp" data-id="${esc(id)}">${st.state === "playing" ? "⏸" : "▶"}</button>`;
+    else if (dom === "media_player") right = `<button class="btn sm" data-act="mp" data-id="${esc(id)}">${ico(st.state === "playing" ? "pause" : "play")}</button>`;
     else if (dom === "lock") {
       const lk = st.state === "locked";
       right = `<span class="${lk ? "ok" : "warn"}">${lk ? "Cerrada" : st.state === "unlocked" ? "Abierta" : esc(st.state)}</span>`;
@@ -476,9 +520,9 @@ class CasaPanel extends HTMLElement {
     } else if (dom === "cover") {
       const lab = { open: "Abierta", closed: "Cerrada", opening: "Abriendo…", closing: "Cerrando…" }[st.state] || st.state;
       right = `<span class="muted">${lab}${a.current_position != null ? ` · ${a.current_position}%` : ""}</span>`;
-      body = `<div class="row c"><button class="btn round" data-act="cover" data-s="open_cover" data-id="${esc(id)}" aria-label="Abrir">▲</button>
-        <button class="btn round" data-act="cover" data-s="stop_cover" data-id="${esc(id)}" aria-label="Parar">■</button>
-        <button class="btn round" data-act="cover" data-s="close_cover" data-id="${esc(id)}" aria-label="Cerrar">▼</button></div>` +
+      body = `<div class="row c"><button class="btn round" data-act="cover" data-s="open_cover" data-id="${esc(id)}" aria-label="Abrir">${ico("up")}</button>
+        <button class="btn round" data-act="cover" data-s="stop_cover" data-id="${esc(id)}" aria-label="Parar">${ico("stop")}</button>
+        <button class="btn round" data-act="cover" data-s="close_cover" data-id="${esc(id)}" aria-label="Cerrar">${ico("down")}</button></div>` +
         (a.current_position != null ? `<input type="range" min="0" max="100" value="${a.current_position}" data-act="pos" data-id="${esc(id)}" aria-label="Posición">` : "");
     } else if (dom === "climate" || dom === "climate_group" || dom === "water_heater") {
       const act = ACTION[a.hvac_action] ?? "";
@@ -529,7 +573,7 @@ class CasaPanel extends HTMLElement {
       <input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""} aria-label="Mostrar">
       <div class="nmcell"><input data-act="nm" data-id="${esc(e.id)}" value="${esc(d.names[e.id] || "")}" placeholder="${esc(e.st.attributes.friendly_name || e.id)}"><span class="id">${esc(e.id)}</span></div>
       <select data-act="rm" data-id="${esc(e.id)}">${opt(areas, d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>
-      <div><select data-act="ct" data-id="${esc(e.id)}"><option value="">Auto (${esc(defs[e.catAuto]?.label || "")})</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}" ${d.cats[e.id] === k ? "selected" : ""}>${esc(defs[k].icon)} ${esc(defs[k].label)}</option>`).join("")}</select>${this._unavailable(e) ? ` <span class="pill warn">sin datos</span>` : ""}</div>`).join("");
+      <div><select data-act="ct" data-id="${esc(e.id)}"><option value="">Auto (${esc(defs[e.catAuto]?.label || "")})</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}" ${d.cats[e.id] === k ? "selected" : ""}>${esc(defs[k].label)}</option>`).join("")}</select>${this._unavailable(e) ? ` <span class="pill warn">sin datos</span>` : ""}</div>`).join("");
     return `<div class="inst">
       <div class="bar"><button class="btn pri" data-act="save" ${this._dirty ? "" : "disabled"}>Guardar cambios</button>
         <button class="btn" data-act="discard" ${this._dirty ? "" : "disabled"}>Descartar</button>
@@ -552,14 +596,14 @@ class CasaPanel extends HTMLElement {
       <h2>Tipos de dispositivo (paneles)</h2>
       <p class="muted" style="margin:0 0 10px">Cada tipo es un panel del menú. Los de serie se detectan solos; crea los tuyos (p. ej. «Radiadores», «Aerotermia») y clasifica en ellos tus dispositivos en la lista de abajo, uno a uno o en bloque.</p>
       <div class="card">
-        <div class="chips" style="margin:0 0 12px">${CAT_ORDER.map((k) => `<span class="pill" style="font-size:13px;padding:3px 10px">${CATS[k].icon} ${CATS[k].label} · de serie</span>`).join("")}</div>
+        <div class="chips" style="margin:0 0 12px">${CAT_ORDER.map((k) => `<span class="pill" style="font-size:13px;padding:3px 10px">${CATS[k].label} · de serie</span>`).join("")}</div>
         ${d.types.map((t) => `<div class="row" style="margin:0 0 8px">
-          <input data-act="ticon" data-tid="${esc(t.id)}" value="${esc(t.icon || "")}" maxlength="4" aria-label="Icono" style="width:56px;text-align:center;font:inherit;font-size:18px;padding:6px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <select data-act="ticon" data-tid="${esc(t.id)}" aria-label="Icono" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">${Object.entries(PICKABLE).map(([k, n]) => `<option value="${k}" ${(ICONS[t.icon] ? t.icon : "grid") === k ? "selected" : ""}>${n}</option>`).join("")}</select>
           <input data-act="tname" data-tid="${esc(t.id)}" value="${esc(t.name)}" maxlength="40" aria-label="Nombre del tipo" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <span class="muted">${all.filter((e) => e.cat === t.id).length} disp.</span>
           <button class="btn sm" data-act="tdel" data-tid="${esc(t.id)}">Eliminar</button></div>`).join("")}
         <div class="row" style="margin:0">
-          <input data-act="newtypeicon" value="📦" maxlength="4" aria-label="Icono" style="width:56px;text-align:center;font:inherit;font-size:18px;padding:6px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <select data-act="newtypeicon" aria-label="Icono" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">${Object.entries(PICKABLE).map(([k, n]) => `<option value="${k}" ${"grid" === k ? "selected" : ""}>${n}</option>`).join("")}</select>
           <input data-act="newtypename" placeholder="Nuevo tipo (p. ej. Radiadores)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="typeadd">Crear tipo</button></div>
       </div>
@@ -569,7 +613,7 @@ class CasaPanel extends HTMLElement {
         <div class="row" style="margin:0 0 10px;flex-wrap:wrap">
           <input data-act="gname" data-gid="${esc(g.id)}" value="${esc(g.name)}" placeholder="Nombre (p. ej. Radiadores)" maxlength="60" style="flex:1;min-width:150px;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <select data-act="groom" data-gid="${esc(g.id)}" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">${opt(areas, g.room || "", "Estancia: automática")}</select>
-          <select data-act="gtype" data-gid="${esc(g.id)}" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit"><option value="">Tipo: Clima (auto)</option>${this._catOrder(d).filter((k) => k !== "clima").map((k) => `<option value="${esc(k)}" ${d.cats["group:" + g.id] === k ? "selected" : ""}>${esc(defs[k].icon)} ${esc(defs[k].label)}</option>`).join("")}</select>
+          <select data-act="gtype" data-gid="${esc(g.id)}" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit"><option value="">Tipo: Clima (auto)</option>${this._catOrder(d).filter((k) => k !== "clima").map((k) => `<option value="${esc(k)}" ${d.cats["group:" + g.id] === k ? "selected" : ""}>${esc(defs[k].label)}</option>`).join("")}</select>
           <button class="btn sm" data-act="gdel" data-gid="${esc(g.id)}">Eliminar</button></div>
         <div class="muted" style="margin-bottom:6px">Termostatos que lo forman (${g.members.length}):</div>
         <div class="chips" style="margin:0">${all.filter((e) => e.dom === "climate").map((c) => `<label class="pill" style="font-size:13px;padding:4px 10px;cursor:pointer;${g.members.includes(c.id) ? "background:var(--c);color:#fff" : ""}"><input type="checkbox" data-act="gmem" data-gid="${esc(g.id)}" data-id="${esc(c.id)}" ${g.members.includes(c.id) ? "checked" : ""} style="display:none">${esc(c.name)}${c.area ? ` · ${esc(c.area)}` : ""}</label>`).join("") || `<span class="muted">No hay termostatos.</span>`}</div>
@@ -588,7 +632,7 @@ class CasaPanel extends HTMLElement {
         <select data-act="bulkroom" ${filt.length ? "" : "disabled"} style="width:auto;font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <option value="">Mover los ${filt.length} a…</option>${areas.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("")}<option value="__none">Quitar estancia asignada</option></select>
         <select data-act="bulktype" ${filt.length ? "" : "disabled"} style="width:auto;font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
-          <option value="">Clasificar los ${filt.length} como…</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}">${esc(defs[k].icon)} ${esc(defs[k].label)}</option>`).join("")}<option value="__auto">Automático</option></select>
+          <option value="">Clasificar los ${filt.length} como…</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}">${esc(defs[k].label)}</option>`).join("")}<option value="__auto">Automático</option></select>
       </div>
       <div class="card"><div class="tbl"><div class="h">Ver</div><div class="h">Nombre</div><div class="h">Estancia</div><div class="h">Tipo</div>${rows}</div>
         ${filt.length > shown.length ? `<p class="muted">Mostrando ${shown.length} de ${filt.length}. Afina la búsqueda.</p>` : ""}</div>
@@ -658,7 +702,7 @@ class CasaPanel extends HTMLElement {
       d.names = Object.fromEntries(Object.entries(j.names || {}).filter(([k]) => ex(k)));
       d.rooms = Object.fromEntries(Object.entries(j.rooms || {}).filter(([k]) => ex(k)));
       d.energy = { consumo: ex(j.energy?.consumo) ? j.energy.consumo : null, solar: ex(j.energy?.solar) ? j.energy.solar : null };
-      d.types = (Array.isArray(j.types) ? j.types : []).filter((x) => x && x.id && x.name).map((x) => ({ id: String(x.id), name: String(x.name), icon: String(x.icon || "📦") }));
+      d.types = (Array.isArray(j.types) ? j.types : []).filter((x) => x && x.id && x.name).map((x) => ({ id: String(x.id), name: String(x.name), icon: ICONS[x.icon] ? x.icon : "grid" }));
       const okTypes = new Set([...CAT_ORDER, ...d.types.map((x) => x.id)]);
       d.cats = Object.fromEntries(Object.entries(j.cats || {}).filter(([k, v]) => (ex(k) || k.startsWith("group:")) && okTypes.has(v)));
       d.groups = (Array.isArray(j.groups) ? j.groups : [])
@@ -720,7 +764,7 @@ class CasaPanel extends HTMLElement {
       }
       case "typeadd": {
         const nm = this.shadowRoot.querySelector('[data-act="newtypename"]').value.trim();
-        const ic = this.shadowRoot.querySelector('[data-act="newtypeicon"]').value.trim() || "📦";
+        const ic = this.shadowRoot.querySelector('[data-act="newtypeicon"]').value || "grid";
         if (!nm) { this._flash("Escribe el nombre del tipo"); break; }
         if (this._catOrder(this._draft).some((k) => this._catDefs(this._draft)[k].label.toLowerCase() === nm.toLowerCase())) { this._flash(`Ya existe un tipo «${nm}»`); break; }
         this._draft.types.push({ id: "t_" + Date.now().toString(36), name: nm, icon: ic });
@@ -758,7 +802,6 @@ class CasaPanel extends HTMLElement {
       case "nm": if (t.value.trim()) d.names[t.dataset.id] = t.value.trim(); else delete d.names[t.dataset.id]; this._markDirty(); break;
       case "title": d.title = t.value; this._markDirty(); break;
       case "tname": { const ty = d.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.name = t.value; this._markDirty(); } break; }
-      case "ticon": { const ty = d.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } break; }
       case "gname": { const g = d.groups.find((x) => x.id === t.dataset.gid); if (g) { g.name = t.value; this._markDirty(); } break; }
     }
   }
@@ -766,6 +809,7 @@ class CasaPanel extends HTMLElement {
     const t = e.target, act = t.dataset.act, id = t.dataset.id;
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
+    else if (act === "ticon") { const ty = this._draft.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } }
     else if (act === "tf") { this._tf = t.value; this._render(); }
     else if (act === "ct") { if (t.value) this._draft.cats[id] = t.value; else delete this._draft.cats[id]; this._markDirty(); }
     else if (act === "gtype") { const k = "group:" + t.dataset.gid; if (t.value) this._draft.cats[k] = t.value; else delete this._draft.cats[k]; this._markDirty(); }
