@@ -25,7 +25,7 @@ Actualizar todas las casas = publicar una versión nueva en GitHub; HACS avisa (
 
 ## Instalación (por casa, ~2 min)
 
-1. En HACS: *Repositorios personalizados* → añade `https://github.com/TU_USUARIO/casa-panel` (categoría *Integración*) → instalar.
+1. En HACS: *Repositorios personalizados* → añade `https://github.com/javipablo0408/casa-panel` (categoría *Integración*) → instalar.
 2. Reinicia Home Assistant.
 3. *Ajustes › Dispositivos y servicios › Añadir integración › Casa Panel*.
 4. Aparece **Casa** en la barra lateral. Entra como administrador → pestaña **Instalador**.
