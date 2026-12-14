@@ -104,6 +104,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
     saved = await store.async_load() or {}
     hass.data[DOMAIN] = {"store": store, "config": {**DEFAULT_CONFIG, **saved}}
+    # La plataforma climate crea las entidades de los termostatos virtuales guardados.
+    await hass.config_entries.async_forward_entry_setups(entry, ["climate"])
 
     if not hass.data.get(f"{DOMAIN}_static"):
         await hass.http.async_register_static_paths(
@@ -133,8 +135,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_remove_panel(hass, PANEL_URL)
+    ok = await hass.config_entries.async_unload_platforms(entry, ["climate"])
+    hass.data.pop(f"{DOMAIN}_vt_add_entities", None)
     hass.data.pop(DOMAIN, None)
-    return True
+    return ok
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/get_config"})
@@ -250,14 +254,17 @@ async def ws_vt_list(hass, connection, msg):
     {
         vol.Required("type"): f"{DOMAIN}/vt_create",
         vol.Required("name"): vol.All(str, vol.Length(min=1, max=60)),
-        vol.Required("heater"): vol.Match(r"^(switch|fan)\.[a-z0-9_]+$"),
+        vol.Optional("heater"): vol.Any(None, vol.Match(r"^(switch|fan|input_boolean)\.[a-z0-9_]+$")),
+        vol.Optional("cooler"): vol.Any(None, vol.Match(r"^(switch|fan|input_boolean)\.[a-z0-9_]+$")),
+        vol.Optional("fan"): vol.Any(None, vol.Match(r"^(switch|fan|input_boolean)\.[a-z0-9_]+$")),
         vol.Required("sensors"): vol.All([vol.Match(r"^sensor\.[a-z0-9_]+$")], vol.Length(min=1, max=6)),
         vol.Optional("kind"): vol.In(list(virtual.KINDS)),
-        vol.Optional("ac_mode"): bool,
+        vol.Optional("modes"): vol.All([vol.In(list(virtual.ALL_MODES))], vol.Length(min=1, max=3)),
         vol.Optional("cold_tolerance"): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         vol.Optional("hot_tolerance"): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         vol.Optional("min_cycle_s"): vol.All(int, vol.Range(min=0, max=3600)),
-        vol.Optional("target"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+        vol.Optional("target_heat"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+        vol.Optional("target_cool"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
         vol.Optional("min_temp"): vol.All(vol.Coerce(float), vol.Range(min=0, max=40)),
         vol.Optional("max_temp"): vol.All(vol.Coerce(float), vol.Range(min=5, max=45)),
         vol.Optional("step"): vol.In(list(virtual.STEPS)),
@@ -267,7 +274,7 @@ async def ws_vt_list(hass, connection, msg):
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_vt_create(hass, connection, msg):
-    """Crea un termostato virtual (calentador + sondas) con los componentes oficiales de HA."""
+    """Crea un termostato virtual (salidas de calor, frío y ventilador + sondas) con el motor propio de Casa Panel."""
     spec = {k: v for k, v in msg.items() if k not in ("id", "type", "room")}
     try:
         item = await virtual.async_create(hass, spec)

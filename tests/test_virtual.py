@@ -9,8 +9,9 @@ import types
 from unittest.mock import patch
 
 import homeassistant  # noqa: F401  (instala `probatio` como `voluptuous`, como hace HA antes de cargar cualquier integración)
+from homeassistant.components.climate import HVACAction, HVACMode
 
-from custom_components.casa_panel import virtual
+from custom_components.casa_panel import climate, virtual
 
 _real_sleep = asyncio.sleep
 
@@ -19,65 +20,17 @@ async def _fast_sleep(_d):
     await _real_sleep(0)
 
 
-class Entry:
-    def __init__(self, domain, n):
-        self.domain, self.entry_id = domain, f"{domain}-{n}"
+# ----------------------------------------------------------------------------- utilidades
+class FakeRegistry:
+    def __init__(self):
+        self.ids, self.removed = {}, []
 
+    def async_get_entity_id(self, domain, platform, uid):
+        return self.ids.get((domain, platform, uid))
 
-class FakeFlows:
-    """Imita el flujo de configuración de HA: cada integración crea una entrada con su dominio."""
-
-    def __init__(self, hass, reject=None):
-        self.hass, self.reject, self.calls, self.aborted, self.pending = hass, reject, [], [], {}
-
-    async def async_init(self, domain, context=None):
-        fid = f"f{len(self.pending) + len(self.calls)}"
-        self.pending[fid] = {"domain": domain, "step": "user"}
-        return {"type": "form", "flow_id": fid, "step_id": "user", "errors": None}
-
-    async def async_configure(self, fid, data):
-        f = self.pending[fid]
-        self.calls.append((f["domain"], f["step"], dict(data)))
-        if self.reject == f["domain"]:
-            return {"type": "form", "flow_id": fid, "step_id": f["step"], "errors": {"base": "min_max_temp"}}
-        if f["domain"] == "generic_thermostat" and f["step"] == "user":
-            f["step"] = "presets"
-            return {"type": "form", "flow_id": fid, "step_id": "presets", "errors": None}
-        del self.pending[fid]
-        entry = Entry(f["domain"], sum(1 for c in self.calls if c[0] == f["domain"] and c[1] == "user"))
-        self.hass.config_entries.entries[entry.entry_id] = entry
-        domain = "climate" if f["domain"] == "generic_thermostat" else "sensor"
-        self.hass.registry.append(types.SimpleNamespace(entry_id=entry.entry_id, domain=domain, entity_id=f"{domain}.{f['domain']}_{len(self.hass.registry)}"))
-        return {"type": "create_entry", "flow_id": fid, "result": entry}
-
-    def async_abort(self, fid):
-        self.aborted.append(fid)
-        self.pending.pop(fid, None)
-
-
-def make_hass(reject=None, states=None):
-    h = types.SimpleNamespace(data={}, registry=[], removed=[], saved={}, service_calls=[], service_fail=False)
-    h.config_entries = types.SimpleNamespace(entries={}, flow=FakeFlows(h, reject))
-    h.config_entries.async_get_entry = lambda eid: h.config_entries.entries.get(eid)
-
-    async def call(domain, service, data, blocking=False):
-        if h.service_fail:
-            raise RuntimeError("fallo simulado del servicio")
-        h.service_calls.append((domain, service, dict(data)))
-
-    h.services = types.SimpleNamespace(async_call=call)
-
-    async def remove(eid):
-        h.removed.append(eid)
-        h.config_entries.entries.pop(eid, None)
-
-    h.config_entries.async_remove = remove
-    st = states if states is not None else {
-        "switch.caldera": {}, "sensor.sonda_a": {"device_class": "temperature"}, "sensor.sonda_b": {"device_class": "temperature"},
-        "sensor.humedad": {"device_class": "humidity"}, "fan.ventilador": {},
-    }
-    h.states = types.SimpleNamespace(get=lambda eid: types.SimpleNamespace(state="off", attributes=st[eid]) if eid in st else None)
-    return h
+    def async_remove(self, eid):
+        self.removed.append(eid)
+        self.ids = {k: v for k, v in self.ids.items() if v != eid}
 
 
 class FakeStore:
@@ -91,12 +44,43 @@ class FakeStore:
         self.hass.saved["data"] = data
 
 
+def make_hass(temps=("20.0",), extra=None):
+    """Home Assistant mínimo: estados editables y servicios que de verdad encienden y apagan."""
+    h = types.SimpleNamespace(data={}, saved={}, service_calls=[], added=[], reg=FakeRegistry())
+    h.config = types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°C"))
+    st = {
+        "switch.caldera": ("off", {}), "switch.frio": ("off", {}), "switch.valvula": ("off", {}), "fan.ventilador": ("off", {}),
+        "sensor.humedad": ("50", {"device_class": "humidity"}),
+    }
+    for i, t in enumerate(temps):
+        st[f"sensor.sonda_{'ab'[i]}"] = (t, {"device_class": "temperature"})
+    st.update(extra or {})
+    h.st = st
+    h.states = types.SimpleNamespace(get=lambda eid: types.SimpleNamespace(state=h.st[eid][0], attributes=h.st[eid][1]) if eid in h.st else None)
+
+    async def call(domain, service, data, blocking=False):
+        h.service_calls.append((domain, service, data["entity_id"]))
+        if service in ("turn_on", "turn_off") and data["entity_id"] in h.st:
+            h.st[data["entity_id"]] = ("on" if service == "turn_on" else "off", h.st[data["entity_id"]][1])
+
+    h.services = types.SimpleNamespace(async_call=call)
+
+    def add(entities):
+        for e in entities:
+            e.hass = h
+            e.entity_id = f"climate.{e.name.lower().replace(' ', '_')}"
+            e.async_write_ha_state = lambda: None
+            h.added.append(e)
+            h.reg.ids[("climate", virtual.DOMAIN, e.unique_id)] = e.entity_id
+
+    h.data[f"{virtual.DOMAIN}_vt_add_entities"] = add
+    return h
+
+
 def run(hass, coro_fn, *args):
-    reg = types.SimpleNamespace()
     patches = [
         patch.object(virtual, "Store", FakeStore),
-        patch.object(virtual.er, "async_get", lambda h: reg),
-        patch.object(virtual.er, "async_entries_for_config_entry", lambda r, eid: [e for e in hass.registry if e.entry_id == eid]),
+        patch.object(virtual.er, "async_get", lambda h: hass.reg),
         patch("asyncio.sleep", _fast_sleep),
     ]
     for p in patches:
@@ -108,172 +92,356 @@ def run(hass, coro_fn, *args):
             p.stop()
 
 
-SPEC = {"name": "Radiador salón", "heater": "switch.caldera", "sensors": ["sensor.sonda_a"], "ac_mode": False}
+def thermostat(hass, **kw):
+    """Crea la entidad con un reloj controlable; devuelve (entidad, reloj)."""
+    clock = [1000.0]
+    item = {"id": "abcd1234", "name": "Prueba", "sensors": ["sensor.sonda_a"], "heater": "switch.caldera", "cold_tolerance": 0.5, "hot_tolerance": 0.5, "min_cycle_s": 0, **kw}
+    ent = climate.VirtualThermostat(hass, item)
+    ent.hass, ent.entity_id, ent.async_write_ha_state = hass, "climate.prueba", lambda: None
+    ent._last_change = None  # sin «recién arrancado»; los tests de ciclo lo fijan a propósito
+    return ent, clock
 
 
-def test_one_probe_creates_only_the_thermostat():
-    hass = make_hass()
-    item = run(hass, virtual.async_create, SPEC)
-    domains = [c[0] for c in hass.config_entries.flow.calls]
-    assert "min_max" not in domains and domains.count("generic_thermostat") == 2  # user + presets
-    conf = next(c[2] for c in hass.config_entries.flow.calls if c[1] == "user")
-    assert conf["target_sensor"] == "sensor.sonda_a" and conf["heater"] == "switch.caldera"
-    assert conf["cold_tolerance"] == 0.3 and conf["hot_tolerance"] == 0.3 and conf["ac_mode"] is False
-    # sin indicar tipo se aplica «radiador»: ciclo mínimo de 3 min, rango 7-30°, paso de 0,5° (no el 0,1° de HA)
-    assert conf["min_cycle_duration"] == {"hours": 0, "minutes": 3, "seconds": 0}
-    assert (conf["min_temp"], conf["max_temp"], conf["target_temp_step"]) == (7.0, 30.0, "0.5")
-    assert item["climate"].startswith("climate.") and item["helper_entry_id"] is None and item["kind"] == "radiator"
-    # consigna inicial fijada con el termostato apagado (HA lo crea en el mínimo)
-    assert hass.service_calls == [("climate", "set_temperature", {"entity_id": item["climate"], "temperature": 21.0})]
-    assert hass.saved["data"]["items"][0]["id"] == item["id"]
+def drive(ent, clock, coro):
+    async def go():
+        with patch.object(climate, "time", types.SimpleNamespace(monotonic=lambda: clock[0])):
+            return await coro
+
+    return asyncio.run(go())
 
 
-def test_several_probes_create_a_mean_helper_used_as_probe():
-    hass = make_hass()
-    spec = {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"], "min_cycle_s": 330, "cold_tolerance": 0.5}
-    item = run(hass, virtual.async_create, spec)
-    helper = next(c[2] for c in hass.config_entries.flow.calls if c[0] == "min_max")
-    assert helper["entity_ids"] == ["sensor.sonda_a", "sensor.sonda_b"] and helper["type"] == "mean"
-    thermo = next(c[2] for c in hass.config_entries.flow.calls if c[0] == "generic_thermostat" and c[1] == "user")
-    assert thermo["target_sensor"].startswith("sensor.min_max_")  # la media, no una sonda suelta
-    assert thermo["min_cycle_duration"] == {"hours": 0, "minutes": 5, "seconds": 30} and thermo["cold_tolerance"] == 0.5
-    assert item["helper_entry_id"] == "min_max-1"
+def mode(ent, clock, m):
+    return drive(ent, clock, ent.async_set_hvac_mode(m))
 
 
-def test_rejected_by_ha_cleans_up_the_helper():
-    hass = make_hass(reject="generic_thermostat")
-    try:
-        run(hass, virtual.async_create, {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"]})
-        raise AssertionError("debía fallar")
-    except virtual.VirtualError as e:
-        assert "no ha aceptado" in str(e) and "min_max_temp" in str(e)
-    assert hass.removed == ["min_max-1"]          # no queda el auxiliar de media huérfano
-    assert hass.saved == {}                        # y no se guarda nada
-    assert hass.config_entries.flow.aborted        # el flujo pendiente se cierra
+def control(ent, clock):
+    return drive(ent, clock, ent._async_control())
 
 
-def test_validation_errors():
-    for spec, text in (
-        ({**SPEC, "sensors": ["sensor.no_existe"]}, "No existe"),
-        ({**SPEC, "sensors": ["sensor.humedad"]}, "no es una sonda de temperatura"),
-        ({**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_a"]}, "repetidas"),
-        ({**SPEC, "heater": "switch.no_existe"}, "No existe"),
-    ):
-        hass = make_hass()
+# ----------------------------------------------------------------------------- tipos de instalación
+def test_every_kind_has_exactly_its_modes():
+    assert virtual.KINDS["radiator"]["modes"] == ["heat"]
+    assert virtual.KINDS["floor"]["modes"] == ["heat", "cool"]
+    assert virtual.KINDS["fancoil"]["modes"] == ["heat", "cool", "fan_only"]
+    assert virtual.KINDS["ac"]["modes"] == ["heat", "cool"]
+
+
+def test_resolve_applies_kind_defaults():
+    r = virtual._resolve({"kind": "floor", "heater": "switch.caldera", "cooler": "switch.frio"})
+    assert r["modes"] == ["heat", "cool"] and r["cold_tolerance"] == 0.5 and r["min_cycle_s"] == 600 and r["min_temp"] == 10 and r["target_heat"] == 21.0 and r["target_cool"] == 24.0
+    r = virtual._resolve({"kind": "radiator", "heater": "switch.caldera"})
+    assert r["modes"] == ["heat"] and r["cold_tolerance"] == 0.3 and r["min_cycle_s"] == 180
+    r = virtual._resolve({"kind": "fancoil", "heater": "switch.valvula", "fan": "fan.ventilador", "modes": ["heat", "fan_only"]})
+    assert r["modes"] == ["heat", "fan_only"] and r["fan"] == "fan.ventilador"
+
+
+def test_a_kind_cannot_have_modes_it_does_not_offer():
+    for kind, bad in (("radiator", "cool"), ("radiator", "fan_only"), ("floor", "fan_only"), ("ac", "fan_only")):
         try:
-            run(hass, virtual.async_create, spec)
-            raise AssertionError("debía fallar: " + text)
+            virtual._resolve({"kind": kind, "modes": ["heat", bad], "heater": "switch.caldera", "cooler": "switch.frio", "fan": "fan.ventilador"})
+            raise AssertionError(f"{kind} aceptó {bad}")
         except virtual.VirtualError as e:
-            assert text in str(e), (text, str(e))
-        assert hass.config_entries.flow.calls == [] and hass.saved == {}
+            assert "no admite" in str(e), e
+
+
+def test_outputs_must_match_the_modes():
+    cases = [
+        ({"kind": "radiator"}, "salida de calefacción"),
+        ({"kind": "fancoil", "modes": ["fan_only"]}, "salida del ventilador"),
+        ({"kind": "fancoil", "modes": ["heat"], "heater": "switch.caldera", "fan": "fan.ventilador"}, "pero no el modo ventilador"),
+        ({"kind": "radiator", "heater": "switch.caldera", "cooler": "switch.frio"}, "pero no el modo refrigeración"),
+        ({"kind": "fancoil", "heater": "switch.valvula", "fan": "switch.valvula"}, "distinta"),
+        ({"kind": "floor", "modes": ["cool"]}, "refrigeración"),
+    ]
+    for spec, msg in cases:
+        try:
+            virtual._resolve(spec)
+            raise AssertionError(f"debía fallar: {spec}")
+        except virtual.VirtualError as e:
+            assert msg in str(e), (spec, str(e))
+    # una sola salida sirve para calor y frío (aire con un único relé)
+    r = virtual._resolve({"kind": "ac", "heater": "switch.caldera"})
+    assert r["heater"] == "switch.caldera" and r["cooler"] is None
+
+
+def test_invalid_ranges_are_refused():
+    base = {"kind": "radiator", "heater": "switch.caldera"}
+    for extra, msg in (({"min_temp": 25, "max_temp": 20}, "mínima"), ({"target_heat": 40}, "consigna inicial"), ({"step": "0.3"}, "Paso"), ({"kind": "chimenea"}, "desconocido")):
+        try:
+            virtual._resolve({**base, **extra})
+            raise AssertionError(f"debía fallar: {extra}")
+        except virtual.VirtualError as e:
+            assert msg in str(e), (extra, str(e))
+
+
+# ----------------------------------------------------------------------------- entidad: calefacción
+def test_new_thermostat_starts_off_and_touches_nothing():
+    h = make_hass(("15.0",))
+    ent, clock = thermostat(h)
+    assert ent.hvac_mode == HVACMode.OFF and ent.hvac_modes == [HVACMode.HEAT, HVACMode.OFF]
+    control(ent, clock)
+    assert h.service_calls == [] and h.st["switch.caldera"][0] == "off"
+    assert ent.hvac_action == HVACAction.OFF
+
+
+def test_radiator_heats_when_cold_and_stops_when_reached():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h)
+    mode(ent, clock, HVACMode.HEAT)
+    assert h.st["switch.caldera"][0] == "on" and ent.hvac_action == HVACAction.HEATING
+    h.st["sensor.sonda_a"] = ("21.2", {"device_class": "temperature"})
+    control(ent, clock)
+    assert h.st["switch.caldera"][0] == "on"       # 21,2° aún está dentro de la banda (consigna 21° ± 0,5): no para
+    h.st["sensor.sonda_a"] = ("21.6", {"device_class": "temperature"})
+    control(ent, clock)
+    assert h.st["switch.caldera"][0] == "off" and ent.hvac_action == HVACAction.IDLE
+    assert ent.native_current_temperature == 21.6
+
+
+def test_radiator_cannot_cool_or_fan():
+    h = make_hass()
+    ent, clock = thermostat(h)
+    for m in (HVACMode.COOL, HVACMode.FAN_ONLY):
+        try:
+            mode(ent, clock, m)
+            raise AssertionError(f"aceptó {m}")
+        except ValueError:
+            pass
+
+
+def test_setpoint_is_clamped_and_kept_per_mode():
+    h = make_hass(("20.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool"], cooler="switch.frio", min_temp=10, max_temp=30)
+    drive(ent, clock, ent.async_set_temperature(temperature=99))
+    assert ent.native_target_temperature == 30
+    drive(ent, clock, ent.async_set_temperature(temperature=1))
+    assert ent.native_target_temperature == 10
+    mode(ent, clock, HVACMode.COOL)
+    drive(ent, clock, ent.async_set_temperature(temperature=25))
+    mode(ent, clock, HVACMode.HEAT)
+    assert ent.native_target_temperature == 10          # cada modo conserva su consigna
+    mode(ent, clock, HVACMode.COOL)
+    assert ent.native_target_temperature == 25
+
+
+# ----------------------------------------------------------------------------- entidad: frío
+def test_floor_cools_with_its_own_output_and_never_heats_at_the_same_time():
+    h = make_hass(("27.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool"], cooler="switch.frio", target_heat=21, target_cool=24)
+    assert ent.hvac_modes == [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
+    mode(ent, clock, HVACMode.COOL)
+    assert h.st["switch.frio"][0] == "on" and h.st["switch.caldera"][0] == "off" and ent.hvac_action == HVACAction.COOLING
+    h.st["sensor.sonda_a"] = ("23.0", {"device_class": "temperature"})
+    control(ent, clock)
+    assert h.st["switch.frio"][0] == "off" and ent.hvac_action == HVACAction.IDLE
+
+
+def test_switching_modes_turns_the_previous_output_off():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool"], cooler="switch.frio")
+    mode(ent, clock, HVACMode.HEAT)
+    assert h.st["switch.caldera"][0] == "on"
+    h.st["sensor.sonda_a"] = ("30.0", {"device_class": "temperature"})
+    mode(ent, clock, HVACMode.COOL)
+    assert h.st["switch.caldera"][0] == "off"     # el calor se apaga al pasar a frío
+    mode(ent, clock, HVACMode.OFF)
+    assert h.st["switch.caldera"][0] == "off" and h.st["switch.frio"][0] == "off"
+
+
+def test_air_conditioner_with_one_relay_uses_it_for_both_modes():
+    h = make_hass(("30.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool"], cooler=None)
+    mode(ent, clock, HVACMode.COOL)
+    assert h.st["switch.caldera"][0] == "on" and ent.hvac_action == HVACAction.COOLING
+    h.st["sensor.sonda_a"] = ("15.0", {"device_class": "temperature"})
+    mode(ent, clock, HVACMode.HEAT)               # pasa de frío a calor sobre el mismo relé
+    assert h.st["switch.caldera"][0] == "on" and ent.hvac_action == HVACAction.HEATING
+
+
+# ----------------------------------------------------------------------------- entidad: fancoil / ventilador
+def test_fancoil_fan_only_runs_only_the_fan():
+    h = make_hass(("25.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool", "fan_only"], cooler="switch.frio", fan="fan.ventilador")
+    assert ent.hvac_modes == [HVACMode.HEAT, HVACMode.COOL, HVACMode.FAN_ONLY, HVACMode.OFF]
+    mode(ent, clock, HVACMode.FAN_ONLY)
+    assert h.st["fan.ventilador"][0] == "on" and h.st["switch.caldera"][0] == "off" and h.st["switch.frio"][0] == "off"
+    assert ent.hvac_action == HVACAction.FAN
+    mode(ent, clock, HVACMode.OFF)
+    assert h.st["fan.ventilador"][0] == "off"
+
+
+def test_fancoil_fan_follows_the_valve_in_heat_and_cool():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool", "fan_only"], cooler="switch.frio", fan="fan.ventilador")
+    mode(ent, clock, HVACMode.HEAT)
+    assert h.st["switch.caldera"][0] == "on" and h.st["fan.ventilador"][0] == "on"
+    h.st["sensor.sonda_a"] = ("22.0", {"device_class": "temperature"})   # alcanzada
+    control(ent, clock)
+    assert h.st["switch.caldera"][0] == "off" and h.st["fan.ventilador"][0] == "off"   # sin válvula, sin ventilador
+
+
+def test_fan_is_switched_off_when_leaving_fan_mode():
+    h = make_hass(("21.0",))
+    ent, clock = thermostat(h, modes=["heat", "fan_only"], fan="fan.ventilador")
+    mode(ent, clock, HVACMode.FAN_ONLY)
+    assert h.st["fan.ventilador"][0] == "on"
+    mode(ent, clock, HVACMode.HEAT)               # 21° con consigna 21°: no hace falta calor, así que el ventilador se apaga
+    assert h.st["fan.ventilador"][0] == "off" and h.st["switch.caldera"][0] == "off"
+    h.st["sensor.sonda_a"] = ("19.0", {"device_class": "temperature"})
+    control(ent, clock)                           # y cuando hace falta calor, el ventilador acompaña a la válvula
+    assert h.st["switch.caldera"][0] == "on" and h.st["fan.ventilador"][0] == "on"
+
+
+# ----------------------------------------------------------------------------- entidad: seguridad
+def test_sensor_without_data_switches_the_output_off():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h)
+    mode(ent, clock, HVACMode.HEAT)
+    assert h.st["switch.caldera"][0] == "on"
+    h.st["sensor.sonda_a"] = ("unavailable", {"device_class": "temperature"})
+    control(ent, clock)
+    assert h.st["switch.caldera"][0] == "off" and ent.native_current_temperature is None
+
+
+def test_several_probes_use_the_mean_and_ignore_a_dead_one():
+    h = make_hass(("18.0", "20.0"))
+    ent, clock = thermostat(h, sensors=["sensor.sonda_a", "sensor.sonda_b"])
+    mode(ent, clock, HVACMode.HEAT)
+    assert ent.native_current_temperature == 19.0 and h.st["switch.caldera"][0] == "on"
+    h.st["sensor.sonda_b"] = ("unavailable", {"device_class": "temperature"})
+    control(ent, clock)
+    assert ent.native_current_temperature == 18.0       # sigue funcionando con la sonda que queda
+
+
+def test_minimum_cycle_protects_a_compressor_at_startup_and_between_changes():
+    h = make_hass(("30.0",))
+    ent, clock = thermostat(h, modes=["heat", "cool"], cooler="switch.frio", min_cycle_s=300)
+    ent._last_change = clock[0]                   # recién arrancado
+    mode(ent, clock, HVACMode.COOL)               # cambiar de modo cuenta como cambio reciente
+    assert h.st["switch.frio"][0] == "off"        # hace calor, pero espera al ciclo mínimo
+    clock[0] += 301
+    control(ent, clock)
+    assert h.st["switch.frio"][0] == "on"
+    h.st["sensor.sonda_a"] = ("20.0", {"device_class": "temperature"})
+    clock[0] += 60
+    control(ent, clock)
+    assert h.st["switch.frio"][0] == "on"         # quiere parar pero no han pasado 300 s
+    clock[0] += 300
+    control(ent, clock)
+    assert h.st["switch.frio"][0] == "off"
+
+
+def test_turning_off_never_waits_for_the_cycle():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h, min_cycle_s=3600)
+    ent._last_change = clock[0]
+    mode(ent, clock, HVACMode.HEAT)               # dentro del ciclo → no enciende
+    h.st["switch.caldera"] = ("on", {})           # alguien la enciende a mano
+    mode(ent, clock, HVACMode.OFF)
+    assert h.st["switch.caldera"][0] == "off"
+
+
+# ----------------------------------------------------------------------------- alta, lista y baja
+SPEC = {"name": "Suelo salón", "kind": "floor", "heater": "switch.caldera", "cooler": "switch.frio", "sensors": ["sensor.sonda_a"]}
+
+
+def test_create_registers_the_entity_and_remembers_it():
+    h = make_hass()
+    item = run(h, virtual.async_create, SPEC)
+    assert item["climate"] == "climate.suelo_salón" and item["engine"] == "panel" and item["modes"] == ["heat", "cool"]
+    assert len(h.added) == 1 and h.added[0].hvac_modes == [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
+    assert h.added[0].hvac_mode == HVACMode.OFF                   # nace apagado
+    assert h.service_calls == []                                   # y sin tocar ninguna salida
+    listed = run(h, virtual.async_list)
+    assert [i["id"] for i in listed] == [item["id"]]
+
+
+def test_create_validation_errors_do_not_create_anything():
+    h = make_hass()
+    bad = [
+        ({**SPEC, "name": "  "}, "nombre"),
+        ({**SPEC, "heater": "switch.no_existe"}, "No existe"),
+        ({**SPEC, "sensors": ["sensor.humedad"]}, "temperatura"),
+        ({**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_a"]}, "repetidas"),
+        ({**SPEC, "kind": "radiator"}, "pero no el modo refrigeración"),
+    ]
+    for spec, msg in bad:
+        try:
+            run(h, virtual.async_create, spec)
+            raise AssertionError(f"debía fallar: {spec}")
+        except virtual.VirtualError as e:
+            assert msg in str(e), (msg, str(e))
+    assert h.added == [] and "data" not in h.saved
 
 
 def test_duplicate_name_is_refused_case_insensitive():
-    hass = make_hass()
-    run(hass, virtual.async_create, SPEC)
+    h = make_hass()
+    run(h, virtual.async_create, SPEC)
     try:
-        run(hass, virtual.async_create, {**SPEC, "name": "  RADIADOR SALÓN".replace("Ó", "ó")})
-        raise AssertionError("debía fallar")
+        run(h, virtual.async_create, {**SPEC, "name": "SUELO SALÓN"})
+        raise AssertionError("aceptó un nombre repetido")
     except virtual.VirtualError as e:
         assert "Ya existe" in str(e)
 
 
-def test_delete_removes_only_what_it_created():
-    hass = make_hass()
-    item = run(hass, virtual.async_create, {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"]})
-    # una entrada ajena con el mismo id que el auxiliar NO se toca si el dominio no coincide
-    hass.config_entries.entries[item["helper_entry_id"]].domain = "otra_cosa"
-    assert run(hass, virtual.async_delete, item["id"]) is True
-    assert hass.removed == [item["entry_id"]]
-    assert hass.saved["data"]["items"] == []
+def test_not_ready_without_the_climate_platform():
+    h = make_hass()
+    h.data.pop(f"{virtual.DOMAIN}_vt_add_entities")
+    try:
+        run(h, virtual.async_create, SPEC)
+        raise AssertionError("debía pedir reiniciar")
+    except virtual.VirtualError as e:
+        assert "reinicia" in str(e)
 
 
-def test_delete_both_pieces_and_unknown_id():
-    hass = make_hass()
-    item = run(hass, virtual.async_create, {**SPEC, "sensors": ["sensor.sonda_a", "sensor.sonda_b"]})
-    assert run(hass, virtual.async_delete, item["id"]) is True
-    assert sorted(hass.removed) == sorted([item["entry_id"], item["helper_entry_id"]])
-    assert run(hass, virtual.async_delete, "deadbeef") is False
+def test_delete_switches_the_outputs_off_and_removes_only_its_entity():
+    h = make_hass(("18.0",))
+    item = run(h, virtual.async_create, {**SPEC, "kind": "fancoil", "modes": ["heat", "fan_only"], "cooler": None, "heater": "switch.valvula", "fan": "fan.ventilador"})
+    h.st["switch.valvula"] = ("on", {})
+    h.st["fan.ventilador"] = ("on", {})
+    h.st["switch.caldera"] = ("on", {})               # ajena: no debe tocarse
+    assert run(h, virtual.async_delete, item["id"]) is True
+    assert h.st["switch.valvula"][0] == "off" and h.st["fan.ventilador"][0] == "off"
+    assert h.st["switch.caldera"][0] == "on"
+    assert h.reg.removed == [item["climate"]]
+    assert h.saved["data"]["items"] == []
+    assert run(h, virtual.async_delete, item["id"]) is False       # ya no existe
+    assert run(h, virtual.async_delete, "00000000") is False
 
 
-def test_list_reports_live_state():
-    hass = make_hass()
-    item = run(hass, virtual.async_create, SPEC)
-    hass.states = types.SimpleNamespace(get=lambda eid: types.SimpleNamespace(state="heat", attributes={}) if eid == item["climate"] else None)
-    rows = run(hass, virtual.async_list)
-    assert rows[0]["state"] == "heat" and rows[0]["name"] == "Radiador salón"
+def test_old_generic_thermostats_still_list_and_delete_safely():
+    h = make_hass()
+    entries = {"gt-1": types.SimpleNamespace(domain="generic_thermostat", entry_id="gt-1"), "mm-1": types.SimpleNamespace(domain="min_max", entry_id="mm-1"), "ajeno": types.SimpleNamespace(domain="otra", entry_id="ajeno")}
+    removed = []
+
+    async def remove(eid):
+        removed.append(eid)
+
+    h.config_entries = types.SimpleNamespace(async_get_entry=lambda e: entries.get(e), async_remove=remove)
+    h.saved["data"] = {"items": [
+        {"id": "a1a1a1a1", "name": "javier", "climate": "climate.x", "entry_id": "gt-1", "helper_entry_id": "mm-1"},
+        {"id": "b2b2b2b2", "name": "raro", "climate": "climate.y", "entry_id": "ajeno", "helper_entry_id": None},
+    ]}
+    assert [i["name"] for i in run(h, virtual.async_list)] == ["javier", "raro"]
+    assert run(h, virtual.async_delete, "a1a1a1a1") is True and removed == ["gt-1", "mm-1"]
+    assert run(h, virtual.async_delete, "b2b2b2b2") is True and removed == ["gt-1", "mm-1"]   # una entrada de otro dominio no se toca
+    assert h.saved["data"]["items"] == []
 
 
-def _conf(hass):
-    return next(c[2] for c in hass.config_entries.flow.calls if c[0] == "generic_thermostat" and c[1] == "user")
+def test_the_platform_only_builds_entities_for_the_panel_engine():
+    h = make_hass()
+    h.saved["data"] = {"items": [
+        {"id": "a1a1a1a1", "name": "antiguo", "climate": "climate.x", "entry_id": "gt-1"},
+        {"id": "b2b2b2b2", "name": "nuevo", "engine": "panel", "sensors": ["sensor.sonda_a"], "heater": "switch.caldera", "modes": ["heat"]},
+    ]}
+    added = []
+    with patch.object(virtual, "Store", FakeStore):
+        asyncio.run(climate.async_setup_entry(h, None, lambda ents: added.extend(ents)))
+    assert [e.name for e in added] == ["nuevo"]
+    assert h.data[climate.ADD_KEY] is not None
 
 
-def test_kinds_apply_their_own_defaults():
-    expected = {
-        # tipo: (ac_mode, tolerancia, ciclo_s, min, max, consigna_inicial)
-        "radiator": (False, 0.3, 180, 7.0, 30.0, 21.0),
-        "floor": (False, 0.5, 600, 10.0, 30.0, 21.0),       # inercia alta: ciclo de 10 min
-        "fancoil": (False, 0.5, 180, 16.0, 30.0, 22.0),
-        "ac": (True, 0.5, 300, 16.0, 30.0, 24.0),            # frío por defecto y 5 min de protección del compresor
-    }
-    assert set(expected) == set(virtual.KINDS)
-    for kind, (ac, tol, cycle, t_min, t_max, target) in expected.items():
-        hass = make_hass()
-        spec = {k: v for k, v in SPEC.items() if k != "ac_mode"}      # sin modo explícito manda el del tipo
-        item = run(hass, virtual.async_create, {**spec, "kind": kind})
-        c = _conf(hass)
-        assert c["ac_mode"] is ac, kind
-        assert c["cold_tolerance"] == tol and c["hot_tolerance"] == tol, kind
-        assert c["min_cycle_duration"] == {"hours": 0, "minutes": cycle // 60, "seconds": 0}, kind
-        assert (c["min_temp"], c["max_temp"]) == (t_min, t_max), kind
-        assert hass.service_calls[0][2]["temperature"] == target, kind
-        assert item["kind"] == kind and item["ac_mode"] is ac and item["target"] == target
-
-
-def test_explicit_values_override_the_kind_and_mode_changes_the_target():
-    hass = make_hass()
-    run(hass, virtual.async_create, {**SPEC, "kind": "floor", "cold_tolerance": 0.8, "min_cycle_s": 0, "target": 19.5, "min_temp": 12, "max_temp": 28, "step": "1"})
-    c = _conf(hass)
-    assert c["cold_tolerance"] == 0.8 and c["hot_tolerance"] == 0.5       # solo lo indicado se pisa
-    assert "min_cycle_duration" not in c                                  # 0 = sin ciclo mínimo, aunque el tipo tenga uno
-    assert (c["min_temp"], c["max_temp"], c["target_temp_step"]) == (12.0, 28.0, "1")
-    assert hass.service_calls[0][2]["temperature"] == 19.5
-    # un fancoil en modo frío arranca en la consigna de frío
-    hass = make_hass()
-    run(hass, virtual.async_create, {**SPEC, "kind": "fancoil", "ac_mode": True})
-    assert _conf(hass)["ac_mode"] is True and hass.service_calls[0][2]["temperature"] == 24.0
-    # y un aire acondicionado en modo calefacción, en la de calefacción
-    hass = make_hass()
-    run(hass, virtual.async_create, {**SPEC, "kind": "ac", "ac_mode": False})
-    assert _conf(hass)["ac_mode"] is False and hass.service_calls[0][2]["temperature"] == 21.0
-
-
-def test_invalid_ranges_are_refused_before_touching_ha():
-    for extra, text in (
-        ({"min_temp": 25, "max_temp": 20}, "mínima debe ser menor"),
-        ({"min_temp": 20, "max_temp": 20}, "mínima debe ser menor"),
-        ({"target": 40}, "consigna inicial"),
-        ({"target": 5}, "consigna inicial"),
-        ({"kind": "chimenea"}, "Tipo de instalación"),
-        ({"step": "0.25"}, "Paso"),
-    ):
-        hass = make_hass()
-        try:
-            run(hass, virtual.async_create, {**SPEC, **extra})
-            raise AssertionError("debía fallar: " + text)
-        except virtual.VirtualError as e:
-            assert text in str(e), (text, str(e))
-        assert hass.config_entries.flow.calls == [] and hass.saved == {}, extra
-
-
-def test_failing_to_set_the_initial_target_does_not_undo_the_thermostat():
-    hass = make_hass()
-    hass.service_fail = True
-    item = run(hass, virtual.async_create, SPEC)       # el termostato ya existe: es un detalle de comodidad
-    assert item["climate"].startswith("climate.") and hass.saved["data"]["items"][0]["id"] == item["id"]
-    assert hass.removed == []
-
-
+# ----------------------------------------------------------------------------- panel y websocket
 def test_panel_config_gets_name_and_room_and_cleans_up():
     """El termostato se muestra con el nombre y la estancia elegidos, y al borrarlo no quedan restos."""
     import custom_components.casa_panel as cp
@@ -285,20 +453,16 @@ def test_panel_config_gets_name_and_room_and_cleans_up():
             saved.append(cfg)
 
     hass = types.SimpleNamespace(data={cp.DOMAIN: {"store": St(), "config": {"names": {"otro": "Otro"}, "rooms": {"otro": "salon"}, "title": "Casa"}}})
-    cfg = asyncio.run(cp._vt_config(hass, "climate.luz_techo_javier", name="javier", room="cocina"))
-    assert cfg["names"] == {"otro": "Otro", "climate.luz_techo_javier": "javier"}
-    assert cfg["rooms"] == {"otro": "salon", "climate.luz_techo_javier": "cocina"} and cfg["title"] == "Casa"
+    cfg = asyncio.run(cp._vt_config(hass, "climate.suelo_salon", name="Suelo salón", room="cocina"))
+    assert cfg["names"] == {"otro": "Otro", "climate.suelo_salon": "Suelo salón"}
+    assert cfg["rooms"] == {"otro": "salon", "climate.suelo_salon": "cocina"} and cfg["title"] == "Casa"
     assert saved[-1] == cfg and hass.data[cp.DOMAIN]["config"] == cfg
-    # sin estancia no se inventa una
     cfg = asyncio.run(cp._vt_config(hass, "climate.x", name="x"))
     assert "climate.x" not in cfg["rooms"] and cfg["names"]["climate.x"] == "x"
-    # al borrar se retira solo lo suyo
-    cfg = asyncio.run(cp._vt_config(hass, "climate.luz_techo_javier"))
-    assert "climate.luz_techo_javier" not in cfg["names"] and "climate.luz_techo_javier" not in cfg["rooms"]
+    cfg = asyncio.run(cp._vt_config(hass, "climate.suelo_salon"))
+    assert "climate.suelo_salon" not in cfg["names"] and "climate.suelo_salon" not in cfg["rooms"]
     assert cfg["names"]["otro"] == "Otro" and cfg["rooms"]["otro"] == "salon"
-    # lo guardado sigue siendo válido para set_config (nombres y estancias dentro de los límites)
     cp.CONFIG_SCHEMA_WS({"names": cfg["names"], "rooms": cfg["rooms"]})
-    # sin Casa Panel cargado no falla
     assert asyncio.run(cp._vt_config(types.SimpleNamespace(data={}), "climate.x", name="x")) is None
 
 
@@ -310,6 +474,7 @@ def test_every_websocket_command_accepts_a_realistic_message():
     """
     import custom_components.casa_panel as cp
 
+    create = {"name": "Fancoil", "kind": "fancoil", "modes": ["heat", "cool", "fan_only"], "heater": "switch.a", "cooler": "switch.b", "fan": "fan.c", "sensors": ["sensor.d"], "room": "cocina", "min_cycle_s": 180, "target_heat": 22, "target_cool": 24, "min_temp": 16, "max_temp": 30, "step": "0.5", "cold_tolerance": 0.5, "hot_tolerance": 0.5}
     samples = {
         "get_config": {},
         "set_config": {"config": {"title": "Casa"}},
@@ -318,7 +483,7 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "services_status": {},
         "services_install": {"services": ["mosquitto"], "zigbee_port": "/dev/serial/by-id/usb-x"},
         "vt_list": {},
-        "vt_create": {"name": "javier", "kind": "floor", "heater": "switch.a", "sensors": ["sensor.b"], "room": "cocina", "min_cycle_s": 600, "target": 21, "min_temp": 10, "max_temp": 30, "step": "0.5", "ac_mode": False, "cold_tolerance": 0.5, "hot_tolerance": 0.5},
+        "vt_create": create,
         "vt_delete": {"vt_id": "a139fe0f"},
     }
     seen = set()
@@ -335,10 +500,19 @@ def test_every_websocket_command_accepts_a_realistic_message():
         schema({"id": 52, "type": f"casa_panel/{short}", **samples[short]})  # id numérico, como en el navegador
         seen.add(short)
     assert seen == set(samples), set(samples) ^ seen
+    # y el esquema rechaza lo que no debe
+    schema = cp.ws_vt_create._ws_schema
+    for bad in ({"modes": ["auto"]}, {"fan": "light.x"}, {"heater": "climate.x"}, {"kind": "chimenea"}, {"modes": []}):
+        try:
+            schema({"id": 1, "type": "casa_panel/vt_create", **{**create, **bad}})
+        except Exception:  # noqa: BLE001
+            continue
+        raise AssertionError(f"aceptó {bad}")
 
 
 if __name__ == "__main__":
     import sys
+
     fails = 0
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

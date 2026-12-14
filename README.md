@@ -21,7 +21,7 @@ Un solo código para todas las casas. Lo que cambia entre instalaciones se resue
 | Sensor de consumo / solar | Se elige en la pestaña Ajustes del Instalador. |
 | Tipos de dispositivo y paneles | El instalador crea sus propios **tipos** (con icono) y clasifica los dispositivos; cada tipo aparece como panel en el menú. |
 | Termostatos mixtos | **Grupos**: dos o más termostatos se muestran como uno solo (p. ej. los dos radiadores de una estancia). |
-| Termostatos virtuales | Un calentador (interruptor/ventilador) controlado por una o varias sondas, creado desde el Instalador sin tocar YAML. |
+| Termostatos virtuales | Radiadores, suelo radiante, fancoil y aire acondicionado con sus modos (calefacción, refrigeración, ventilador), una o varias sondas y sus salidas, creados desde el Instalador sin tocar YAML. |
 | Fondo de cada estancia | Una foto por estancia, subida desde el Instalador. |
 | Mosquitto, Zigbee2MQTT, Tailscale | Se instalan desde la integración o la pestaña **Servicios** (solo con Supervisor). |
 | Copiar una casa a otra | **Descargar JSON / Aplicar JSON** en la pestaña Copia. Lo que no exista allí se ignora. |
@@ -47,23 +47,32 @@ Necesita Supervisor (Home Assistant OS o Supervised). Se hace en segundo plano y
 
 ## Termostatos virtuales
 
-En **Instalador › Termostatos** eliges nombre, calentador y sondas, y se crea al instante con las piezas oficiales de HA: el *termostato genérico* y, si hay varias sondas, un auxiliar de *media* («Mín./máx.»). Se elige un **tipo de instalación**, que fija valores de partida pensados para ese caso (todos editables):
+En **Instalador › Termostatos** eliges un **tipo de instalación**, un nombre, las salidas y las sondas, y el termostato se crea al instante. Cada tipo ofrece **sus modos** y fija valores de partida pensados para ese caso (todos editables):
 
-| Tipo | Modo | Tolerancia | Ciclo mínimo | Rango | Consigna inicial |
+| Tipo | Modos | Tolerancia | Ciclo mínimo | Rango | Consigna calor / frío |
 |---|---|---|---|---|---|
 | Radiadores | Calefacción | 0,3° | 3 min | 7–30° | 21° |
-| Suelo radiante | Calefacción | 0,5° | 10 min | 10–30° | 21° |
-| Fancoil | Calefacción o frío | 0,5° | 3 min | 16–30° | 22° / 24° |
-| Aire acondicionado | Frío (o calefacción) | 0,5° | 5 min (protege el compresor) | 16–30° | 24° / 21° |
+| Suelo radiante | Calefacción, refrigeración | 0,5° | 10 min | 10–30° | 21° / 24° |
+| Fancoil | Calefacción, refrigeración, ventilador | 0,5° | 3 min | 16–30° | 22° / 24° |
+| Aire acondicionado | Calefacción, refrigeración | 0,5° | 5 min (protege el compresor) | 16–30° | 21° / 24° |
 
-Además: sondas (una o la media de varias), estancia, paso de consigna de 0,5° y consigna inicial (HA crearía el termostato en su mínimo y con paso de 0,1°).
+**Salidas.** Cada modo gobierna un interruptor, enchufe, ventilador o `input_boolean`: una salida de **calefacción**, otra de **refrigeración** (o la misma, para un aire con un único relé) y, en el fancoil, una de **ventilador**. El ventilador acompaña a la válvula en calor y frío y funciona solo en el modo ventilador. Con varias sondas se usa su **media**, ignorando las que no responden.
 
-**Límites del termostato genérico de HA** (está congelado y no los admite): un solo modo por termostato (calefacción *o* frío, no automático), el «calentador» ha de ser un interruptor o ventilador (no una entidad de clima), y no gestiona velocidades de ventilador. Un aire acondicionado o fancoil que ya sea una entidad de clima propia no se puede mandar con él.
+Es un termostato propio de Casa Panel (no el genérico de HA, que solo admite un modo): una entidad `climate` con los modos que tenga el tipo, una consigna por modo y la lógica de decisión aparte en `engine.py`, probada sin Home Assistant.
 
-- Nace **apagado**: no activa el calentador hasta que lo pongas en marcha.
-- Casa Panel solo recuerda y borra lo que él mismo creó (lo guarda en su propio almacén, que el navegador no puede escribir); «Eliminar» quita el termostato y su media de sondas.
-- Si HA rechaza algo a mitad de camino, no queda ningún auxiliar huérfano.
-- Para cambiar un termostato ya creado: eliminarlo y crearlo de nuevo.
+**Seguridad de las salidas**
+- Nace **apagado**: no activa nada hasta que lo pongas en marcha.
+- Sin lectura válida de ninguna sonda, **apaga las salidas** (un calentador sin vigilancia es peor que uno apagado).
+- Ciclo mínimo entre cambios para no abrir y cerrar válvulas ni forzar compresores; al arrancar Home Assistant cuenta como «recién cambiado», así que no enciende nada antes de ese tiempo. Apagar por modo o por falta de sondas no espera nunca.
+- Al cambiar de modo se apaga la salida del anterior, y calor y frío nunca están activos a la vez.
+- Al eliminarlo se apagan sus salidas, para no dejar una calefacción encendida sin termostato.
+- Casa Panel solo recuerda y borra lo que él mismo creó (lo guarda en su propio almacén, que el navegador no puede escribir).
+
+**Límites**
+- Maneja salidas de tipo interruptor, ventilador o `input_boolean`. Un aire o fancoil que **ya sea una entidad de clima** (por ejemplo un aire inteligente con su integración) no se puede mandar con él.
+- No gestiona velocidades de ventilador ni modo automático.
+- Los termostatos creados con la versión 0.5.x (termostato genérico de HA) siguen listándose y se pueden eliminar; los nuevos usan el motor propio.
+- Para cambiar uno ya creado: eliminarlo y crearlo de nuevo.
 
 ## El Instalador
 
@@ -87,7 +96,7 @@ tests/                          pruebas del backend contra HA real
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
 - Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
-- `tests/test_services.py` y `tests/test_virtual.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 8 de termostatos virtuales).
+- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 28 de termostatos virtuales, 9 del motor de decisión y 2 del frontend).
 - Estado de verificación: el frontend se probó en navegador con el simulador y con una instalación real (solo lectura). Las pruebas de `tests/test_casa_panel.py` **aún no se han ejecutado** (necesitan Linux y el plugin oficial, que va por detrás de HA). **La instalación de servicios y la creación de termostatos virtuales no se han probado de punta a punta contra un HA real**: solo contra simuladores, y los datos que envían sí se validaron contra los esquemas reales de los flujos de HA 2026.12.2.
 
 ## Limitaciones actuales

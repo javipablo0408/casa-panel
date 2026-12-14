@@ -48,16 +48,18 @@ const PICKABLE = { grid: "General", flame: "Calefacción", snow: "Frío", drop: 
 /** Solo se pintan fondos servidos por la propia integración (o una vista previa local): nada de URLs arbitrarias. */
 const BG_OK = /^(\/casa_panel_bg\/[0-9a-f]{12}\.jpg(\?v=\d{1,12})?|data:image\/jpeg;base64,[A-Za-z0-9+\/=]+)$/;
 const safeBg = (u) => (typeof u === "string" && BG_OK.test(u) ? u : null);
-/** Tipos de instalación de un termostato virtual: valores de partida (cold/hot: tolerancia °, cycle: ciclo mínimo s). */
+/** Modos de un termostato virtual y cómo se llaman. */
+const VT_MODES = { heat: "Calefacción", cool: "Refrigeración", fan_only: "Ventilador" };
+/** Tipos de instalación: modos que admiten y valores de partida (cold/hot: tolerancia °, cycle: ciclo mínimo s). */
 const VT_KINDS = {
-  radiator: { label: "Radiadores", modes: ["heat"], f: { ac: false, cold: 0.3, hot: 0.3, cycle: 180, min: 7, max: 30, target: 21 }, heat: 21, cool: 24,
-    note: "Respuesta rápida: tolerancia pequeña. Calentador = el relé, válvula o enchufe que enciende el radiador." },
-  floor: { label: "Suelo radiante", modes: ["heat"], f: { ac: false, cold: 0.5, hot: 0.5, cycle: 600, min: 10, max: 30, target: 21 }, heat: 21, cool: 24,
-    note: "Mucha inercia: tolerancia y ciclo mínimo grandes (10 min) para no abrir y cerrar la válvula o la bomba a cada rato. Calentador = el relé del colector o de la zona." },
-  fancoil: { label: "Fancoil", modes: ["heat", "ac"], f: { ac: false, cold: 0.5, hot: 0.5, cycle: 180, min: 16, max: 30, target: 22 }, heat: 22, cool: 24,
-    note: "Calefacción o frío con agua. Calentador = la válvula o el relé del ventilador. No gestiona velocidades del ventilador." },
-  ac: { label: "Aire acondicionado", modes: ["ac", "heat"], f: { ac: true, cold: 0.5, hot: 0.5, cycle: 300, min: 16, max: 30, target: 24 }, heat: 21, cool: 24,
-    note: "Ciclo mínimo de 5 min para proteger el compresor. Solo sirve si el aire se enciende con un interruptor, enchufe o relé; no puede mandar a un aparato que ya sea una entidad de clima." },
+  radiator: { label: "Radiadores", modes: ["heat"], f: { cold: 0.3, hot: 0.3, cycle: 180, min: 7, max: 30, theat: 21, tcool: 24 },
+    note: "Calefacción. Respuesta rápida: tolerancia pequeña. La salida es el relé, la válvula o el enchufe que enciende el radiador." },
+  floor: { label: "Suelo radiante", modes: ["heat", "cool"], f: { cold: 0.5, hot: 0.5, cycle: 600, min: 10, max: 30, theat: 21, tcool: 24 },
+    note: "Calefacción y refrigeración. Mucha inercia: tolerancia y ciclo mínimo grandes (10 min) para no abrir y cerrar la válvula a cada rato." },
+  fancoil: { label: "Fancoil", modes: ["heat", "cool", "fan_only"], f: { cold: 0.5, hot: 0.5, cycle: 180, min: 16, max: 30, theat: 22, tcool: 24 },
+    note: "Calefacción, refrigeración y ventilador. El ventilador tiene su propia salida: acompaña a la válvula en calor y frío, y funciona solo en el modo ventilador. No gestiona velocidades." },
+  ac: { label: "Aire acondicionado", modes: ["heat", "cool"], f: { cold: 0.5, hot: 0.5, cycle: 300, min: 16, max: 30, theat: 21, tcool: 24 },
+    note: "Calefacción y refrigeración. Ciclo mínimo de 5 min para proteger el compresor. Solo sirve si el aire se enciende con un interruptor, enchufe o relé; no puede mandar a un aparato que ya sea una entidad de clima." },
 };
 const INSTALL_TABS = {
   resumen: { label: "Resumen", desc: "Estado de la instalación y puesta en marcha" },
@@ -632,11 +634,13 @@ class CasaPanel extends HTMLElement {
 
   /* ---------- Termostatos virtuales (calentador + sondas) ---------- */
   _vtState() {
-    return (this._vt = this._vt || { list: [], loaded: false, loading: false, err: null, busy: false, f: { name: "", heater: "", sensors: [], room: "", q: "", qh: "", ...VT_KINDS.radiator.f, kind: "radiator" } });
+    return (this._vt = this._vt || { list: [], loaded: false, loading: false, err: null, busy: false, f: { name: "", heater: "", cooler: "", fan: "", sensors: [], room: "", q: "", qh: "", ...VT_KINDS.radiator.f, kind: "radiator", modes: [...VT_KINDS.radiator.modes] } });
   }
   _vtKind(k) {
     const f = this._vtState().f, d = VT_KINDS[k]; if (!d) return;
-    Object.assign(f, d.f, { kind: k });
+    Object.assign(f, d.f, { kind: k, modes: [...d.modes] });
+    if (!d.modes.includes("fan_only")) f.fan = "";
+    if (!d.modes.includes("cool")) f.cooler = "";
   }
   _vtSync() {
     const V = this._vtState();
@@ -662,43 +666,51 @@ class CasaPanel extends HTMLElement {
     const nm = (id) => (st[id] && st[id].attributes && st[id].attributes.friendly_name) || id;
     const areas = Object.entries(h.areas || {}).map(([id, a]) => [id, a.name]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const roomOf = (id) => { const e = (h.entities || {})[id]; const d = e && e.device_id && (h.devices || {})[e.device_id]; return (e && e.area_id) || (d && d.area_id) || ""; };
-    const heaters = Object.keys(st).filter((id) => /^(switch|fan)\./.test(id)).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const heaters = Object.keys(st).filter((id) => /^(switch|fan|input_boolean)\./.test(id)).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const probes = Object.keys(st).filter((id) => id.startsWith("sensor.") && st[id].attributes.device_class === "temperature").map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const norm = (x) => x.toLowerCase();
     const hq = norm(f.qh), pq = norm(f.q);
-    const hShow = heaters.filter(([id, n]) => id === f.heater || !hq || norm(n + id).includes(hq)).slice(0, 80);
+    const hShow = heaters.filter(([id, n]) => [f.heater, f.cooler, f.fan].includes(id) || !hq || norm(n + id).includes(hq)).slice(0, 80);
+    const kd = VT_KINDS[f.kind] || VT_KINDS.radiator, has = (m) => f.modes.includes(m);
+    const outSel = (act, val, first) => `<select data-act="${act}" style="${fld}"><option value="">${first}</option>${hShow.map(([id, n]) => `<option value="${esc(id)}" ${id === val ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>`;
+    const modesLabel = (v) => (v.modes || [v.ac_mode ? "cool" : "heat"]).map((m) => VT_MODES[m]).join(" · ");
+    const outsName = (v) => [v.heater && (v.modes ? "Calor: " : "") + nm(v.heater), v.cooler && "Frío: " + nm(v.cooler), v.fan && "Ventilador: " + nm(v.fan)].filter(Boolean).join(" · ");
     const pShow = probes.filter(([id, n]) => f.sensors.includes(id) || !pq || norm(n + id).includes(pq)).slice(0, 80);
     const fld = "font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
     const list = V.list.map((v) => {
       const on = v.state !== "unavailable";
-      return `<div class="rrow"><span class="dot ${on ? "ok" : "todo"}"></span><div class="rn">${esc(v.name)} <span class="pill">${esc((VT_KINDS[v.kind] || {}).label || (v.ac_mode ? "Frío" : "Calefacción"))}${v.kind ? " · " + (v.ac_mode ? "Frío" : "Calefacción") : ""}</span>
-        <small>${esc(nm(v.heater))} · ${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${on ? "" : " · no disponible"}</small></div>
+      return `<div class="rrow"><span class="dot ${on ? "ok" : "todo"}"></span><div class="rn">${esc(v.name)} <span class="pill">${esc((VT_KINDS[v.kind] || {}).label || "Termostato")} · ${esc(modesLabel(v))}</span>
+        <small>${esc(outsName(v))} · ${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${on ? "" : " · no disponible"}</small></div>
         <button class="btn sm" data-act="vtdel" data-id="${esc(v.id)}">Eliminar</button></div>`;
     }).join("");
-    return `<p class="muted" style="margin:0 0 10px">Un calentador (interruptor o ventilador) que se enciende y apaga según una o varias sondas de temperatura. Se monta con el termostato genérico de Home Assistant; con varias sondas se usa su media. Se crea al instante y <b>nace apagado</b>: no activa nada hasta que lo pongas en marcha.</p>
+    return `<p class="muted" style="margin:0 0 10px">Uno o varios interruptores (calefacción, refrigeración y ventilador) que se encienden y apagan según una o varias sondas de temperatura; con varias sondas se usa su media. Cada tipo de instalación ofrece sus modos. Se crea al instante y <b>nace apagado</b>: no activa nada hasta que lo pongas en marcha. Si falta lectura de las sondas, apaga las salidas.</p>
       ${V.err ? `<p class="warn">${esc(V.err)}</p>` : ""}
       ${list ? `<div class="card" style="margin-bottom:12px">${list}</div>` : (V.loaded ? `<p class="muted">Todavía no hay termostatos virtuales.</p>` : `<p class="muted">Cargando…</p>`)}
       <div class="card"><div style="font-weight:600;margin-bottom:10px">Nuevo termostato virtual</div>
         <label class="fld">Tipo de instalación
           <select data-act="vtkind" style="${fld}">${Object.entries(VT_KINDS).map(([k, d]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${d.label}</option>`).join("")}</select>
-          <span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.75">${esc((VT_KINDS[f.kind] || VT_KINDS.radiator).note)}</span></label>
+          <span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.75">${esc(kd.note)}</span></label>
+        ${kd.modes.length > 1 ? `<div class="fld">Modos que tendrá
+          <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:4px">${kd.modes.map((m) => `<label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;letter-spacing:0;text-transform:none;font-size:14px;color:inherit;margin:0;cursor:pointer"><input type="checkbox" data-act="vtmode" data-id="${m}" ${has(m) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${VT_MODES[m]}</label>`).join("")}</div></div>` : ""}
         <label class="fld">Nombre<input data-act="vtname" value="${esc(f.name)}" maxlength="60" placeholder="p. ej. Radiador salón" style="${fld}"></label>
-        <label class="fld">Calentador (lo que se enciende y apaga)
+        <div class="fld">Salidas (lo que se enciende y se apaga)
           <input data-act="vtqh" value="${esc(f.qh)}" placeholder="Buscar interruptor o ventilador… (${heaters.length})" style="${fld}">
-          <select data-act="vtheater" style="${fld}"><option value="">Elige uno…</option>${hShow.map(([id, n]) => `<option value="${esc(id)}" ${id === f.heater ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+          ${has("heat") ? `<span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8">${has("fan_only") ? "Válvula o relé de calefacción" : "Calefacción"}</span>${outSel("vtheater", f.heater, "Elige una…")}` : ""}
+          ${has("cool") ? `<span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8">${has("fan_only") ? "Válvula o relé de refrigeración" : "Refrigeración"}</span>${outSel("vtcooler", f.cooler, has("heat") ? "La misma que calefacción" : "Elige una…")}` : ""}
+          ${has("fan_only") ? `<span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8">Ventilador (distinto de las válvulas)</span>${outSel("vtfan", f.fan, "Elige una…")}` : ""}</div>
         <div class="fld">Sondas de temperatura (${f.sensors.length} elegida${f.sensors.length === 1 ? "" : "s"}${f.sensors.length > 1 ? " · se usará la media" : ""})
           <input data-act="vtq" value="${esc(f.q)}" placeholder="Buscar sonda… (${probes.length})" style="${fld}">
           <div style="max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--b);border-radius:8px;padding:6px 8px">
             ${pShow.length ? pShow.map(([id, n]) => `<label style="display:flex;gap:8px;align-items:center;justify-content:flex-start;font-size:14px;letter-spacing:0;text-transform:none;color:inherit;cursor:pointer;margin:0"><input type="checkbox" data-act="vtsensor" data-id="${esc(id)}" ${f.sensors.includes(id) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${esc(n)} <small style="opacity:.6">${st[id] ? esc(st[id].state) + " " + esc(st[id].attributes.unit_of_measurement || "") : ""}</small></label>`).join("") : `<span class="muted">Ninguna sonda coincide</span>`}</div></div>
         <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px">
-          <label class="fld" style="margin:0">Modo<select data-act="vtac" style="${fld}">${((VT_KINDS[f.kind] || VT_KINDS.radiator).modes).map((m) => `<option value="${m}" ${(m === "ac") === f.ac ? "selected" : ""}>${m === "ac" ? "Frío" : "Calefacción"}</option>`).join("")}</select></label>
-          <label class="fld" style="margin:0">Consigna inicial (°)<input type="number" data-act="vttarget" value="${f.target}" min="0" max="45" step="0.5" style="${fld};width:90px"></label>
+          ${has("heat") ? `<label class="fld" style="margin:0">Consigna calefacción (°)<input type="number" data-act="vttheat" value="${f.theat}" min="0" max="45" step="0.5" style="${fld};width:90px"></label>` : ""}
+          ${has("cool") ? `<label class="fld" style="margin:0">Consigna refrigeración (°)<input type="number" data-act="vttcool" value="${f.tcool}" min="0" max="45" step="0.5" style="${fld};width:90px"></label>` : ""}
           <label class="fld" style="margin:0">Mínima (°)<input type="number" data-act="vtmin" value="${f.min}" min="0" max="40" step="0.5" style="${fld};width:80px"></label>
           <label class="fld" style="margin:0">Máxima (°)<input type="number" data-act="vtmax" value="${f.max}" min="5" max="45" step="0.5" style="${fld};width:80px"></label>
           <label class="fld" style="margin:0">Tolerancia al frío (°)<input type="number" data-act="vtcold" value="${f.cold}" min="0" max="5" step="0.1" style="${fld};width:90px"></label>
           <label class="fld" style="margin:0">Tolerancia al calor (°)<input type="number" data-act="vthot" value="${f.hot}" min="0" max="5" step="0.1" style="${fld};width:90px"></label>
           <label class="fld" style="margin:0">Ciclo mínimo<select data-act="vtcycle" style="${fld}">${[[0, "Sin límite"], [60, "1 min"], [180, "3 min"], [300, "5 min"], [600, "10 min"], [900, "15 min"]].map(([v, l]) => `<option value="${v}" ${f.cycle === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-          <label class="fld" style="margin:0">Estancia<select data-act="vtroom" style="${fld}">${`<option value="">${f.heater && roomOf(f.heater) ? "La del calentador (" + esc(((h.areas || {})[roomOf(f.heater)] || {}).name || "") + ")" : "Sin estancia"}</option>` + areas.map(([v, l]) => `<option value="${esc(v)}" ${v === f.room ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label></div>
+          <label class="fld" style="margin:0">Estancia<select data-act="vtroom" style="${fld}">${`<option value="">${(f.heater || f.cooler || f.fan) && roomOf(f.heater || f.cooler || f.fan) ? "La de la salida (" + esc(((h.areas || {})[roomOf(f.heater || f.cooler || f.fan)] || {}).name || "") + ")" : "Sin estancia"}</option>` + areas.map(([v, l]) => `<option value="${esc(v)}" ${v === f.room ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label></div>
         <div class="row" style="margin-top:14px"><button class="btn pri" data-act="vtcreate" ${V.busy ? "disabled" : ""}>${V.busy ? "Creando…" : "Crear termostato virtual"}</button></div></div>`;
   }
   _vtRoomOf(id) {
@@ -718,15 +730,25 @@ class CasaPanel extends HTMLElement {
     const V = this._vtState(), f = V.f;
     if (V.busy) return;
     if (!f.name.trim()) { this._flash("Ponle un nombre"); return; }
-    if (!f.heater) { this._flash("Elige el calentador"); return; }
+    if (!f.modes.length) { this._flash("Elige al menos un modo"); return; }
+    if (f.modes.includes("heat") && !f.heater) { this._flash("Elige la salida de calefacción"); return; }
+    if (f.modes.includes("cool") && !f.cooler && !(f.modes.includes("heat") && f.heater)) { this._flash("Elige la salida de refrigeración"); return; }
+    if (f.modes.includes("fan_only") && !f.fan) { this._flash("Elige la salida del ventilador"); return; }
+    if (f.fan && [f.heater, f.cooler].includes(f.fan)) { this._flash("El ventilador debe ser una salida distinta de las válvulas"); return; }
     if (!f.sensors.length) { this._flash("Elige al menos una sonda"); return; }
     if (!(Number(f.min) < Number(f.max))) { this._flash("La mínima debe ser menor que la máxima"); return; }
-    if (!(Number(f.target) >= Number(f.min) && Number(f.target) <= Number(f.max))) { this._flash("La consigna inicial debe estar entre la mínima y la máxima"); return; }
+    for (const [m, v, n] of [["heat", f.theat, "calefacción"], ["cool", f.tcool, "refrigeración"]]) {
+      if (f.modes.includes(m) && !(Number(v) >= Number(f.min) && Number(v) <= Number(f.max))) { this._flash(`La consigna de ${n} debe estar entre la mínima y la máxima`); return; }
+    }
     V.busy = true; this._vtRefresh();
-    const room = f.room || this._vtRoomOf(f.heater);
+    const room = f.room || this._vtRoomOf(f.heater || f.cooler || f.fan);
     try {
-      const msg = { type: "casa_panel/vt_create", name: f.name.trim(), kind: f.kind, heater: f.heater, sensors: f.sensors, ac_mode: f.ac, cold_tolerance: Number(f.cold), hot_tolerance: Number(f.hot),
-        min_cycle_s: f.cycle, target: Number(f.target), min_temp: Number(f.min), max_temp: Number(f.max), step: "0.5" };
+      const msg = { type: "casa_panel/vt_create", name: f.name.trim(), kind: f.kind, modes: f.modes, sensors: f.sensors, cold_tolerance: Number(f.cold), hot_tolerance: Number(f.hot),
+        min_cycle_s: f.cycle, target_heat: Number(f.theat), target_cool: Number(f.tcool), min_temp: Number(f.min), max_temp: Number(f.max), step: "0.5" };
+      if (f.modes.includes("heat")) msg.heater = f.heater;
+      if (f.modes.includes("cool") && f.cooler) msg.cooler = f.cooler;
+      if (f.modes.includes("cool") && !f.modes.includes("heat")) msg.cooler = f.cooler;
+      if (f.modes.includes("fan_only")) msg.fan = f.fan;
       if (room) msg.room = room;
       const r = await this._hass.callWS(msg);
       this._vtApplyCfg(r.climate, r.name, room);
@@ -734,7 +756,7 @@ class CasaPanel extends HTMLElement {
       V.list = [...V.list.filter((x) => x.id !== r.id), { ...r, config: undefined }];
       const where = room ? ((this._hass.areas || {})[room] || {}).name || "su estancia" : "Otros dispositivos";
       this._flash(`«${r.name}» creado y apagado. Lo encuentras en Clima › ${where}.`);
-      V.f = { ...V.f, name: "", heater: "", sensors: [], q: "", qh: "" };  // se conserva el tipo y sus valores para crear otro igual
+      V.f = { ...V.f, name: "", heater: "", cooler: "", fan: "", sensors: [], q: "", qh: "" };  // se conserva el tipo y sus valores para crear otro igual
     } catch (e) { this._flash("No se pudo crear: " + (e.message || e.code || "error")); }
     V.busy = false; V.loaded = true; this._vtRefresh();
     this._vtLoad();
@@ -1487,8 +1509,18 @@ class CasaPanel extends HTMLElement {
     else if (act === "vtheater") { this._vtState().f.heater = t.value; this._vtRefresh(); }
     else if (act === "vtsensor") { const f = this._vtState().f; f.sensors = t.checked ? [...new Set([...f.sensors, id])].slice(0, 6) : f.sensors.filter((x) => x !== id); this._vtRefresh(); }
     else if (act === "vtkind") { this._vtKind(t.value); this._vtRefresh(); }
-    else if (act === "vtac") { const f = this._vtState().f, k = VT_KINDS[f.kind]; f.ac = t.value === "ac"; f.target = f.ac ? k.cool : k.heat; this._vtRefresh(); }
-    else if (act === "vttarget") this._vtState().f.target = parseFloat(t.value);
+    else if (act === "vtcooler") { this._vtState().f.cooler = t.value; this._vtRefresh(); }
+    else if (act === "vtfan") { this._vtState().f.fan = t.value; this._vtRefresh(); }
+    else if (act === "vtmode") {
+      const f = this._vtState().f, next = t.checked ? [...new Set([...f.modes, id])] : f.modes.filter((x) => x !== id);
+      if (!next.length) { this._flash("Tiene que haber al menos un modo"); this._vtRefresh(); return; }
+      f.modes = Object.keys(VT_MODES).filter((m) => next.includes(m));
+      if (!f.modes.includes("fan_only")) f.fan = "";
+      if (!f.modes.includes("cool")) f.cooler = "";
+      this._vtRefresh();
+    }
+    else if (act === "vttheat") this._vtState().f.theat = parseFloat(t.value);
+    else if (act === "vttcool") this._vtState().f.tcool = parseFloat(t.value);
     else if (act === "vtmin") this._vtState().f.min = parseFloat(t.value);
     else if (act === "vtmax") this._vtState().f.max = parseFloat(t.value);
     else if (act === "vtcold") this._vtState().f.cold = Math.min(5, Math.max(0, parseFloat(t.value) || 0));
