@@ -47,7 +47,8 @@ tests/                          pruebas del backend contra HA real
 ```
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
-- Pruebas (Python ≥ 3.14, requisito de HA 2026.12): `pip install pytest-homeassistant-custom-component && pytest`.
+- Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
+- Estado de verificación: el frontend se probó en navegador con el simulador; el backend se comprobó importándolo contra HA 2026.12.2 (APIs y firmas válidas). **Las pruebas automáticas del backend aún no se han ejecutado** (ni en Windows ni con 2026.12, porque el plugin oficial va por detrás de HA).
 
 ## Limitaciones actuales
 
