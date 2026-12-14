@@ -1,0 +1,6 @@
+{
+  "config": {
+    "step": { "user": { "title": "Casa Panel", "description": "Añade el panel «Casa» a la barra lateral. No necesita más datos." } },
+    "abort": { "single_instance_allowed": "Casa Panel ya está configurado." }
+  }
+}

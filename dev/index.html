@@ -1,0 +1,70 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Casa Panel · simulador</title>
+<style>html,body{margin:0;height:100%}body{--primary-color:#03a9f4}.dark{--primary-background-color:#111;--card-background-color:#1c1c1c;--primary-text-color:#e1e1e1;--secondary-text-color:#9b9b9b;--divider-color:#333}casa-panel{height:100vh}</style></head>
+<body><casa-panel id="p"></casa-panel>
+<script src="../custom_components/casa_panel/frontend/casa-panel.js"></script>
+<script>
+// Home Assistant simulado: ?admin=0 para usuario normal, ?dark=1, ?vacio=1 para instalación sin dispositivos
+const q = new URLSearchParams(location.search);
+if (q.get("dark")) document.body.classList.add("dark");
+const S = (id, state, attributes = {}) => ({ entity_id: id, state, attributes });
+let states = q.get("vacio") ? {} : Object.fromEntries([
+  S("light.salon_techo", "on", { friendly_name: "Salón techo", brightness: 180, supported_color_modes: ["brightness"] }),
+  S("light.salon_lampara", "off", { friendly_name: "Salón lámpara", supported_color_modes: ["onoff"] }),
+  S("light.cocina", "on", { friendly_name: "Cocina", brightness: 255, supported_color_modes: ["brightness"] }),
+  S("light.dormitorio", "off", { friendly_name: "Dormitorio", supported_color_modes: ["brightness"] }),
+  S("climate.salon", "heat", { friendly_name: "Termostato salón", current_temperature: 20.5, temperature: 21, hvac_modes: ["off", "heat", "cool", "auto"], hvac_action: "heating", target_temp_step: 0.5 }),
+  S("climate.dormitorio", "off", { friendly_name: "Termostato dormitorio", current_temperature: 18.2, temperature: 19, hvac_modes: ["off", "heat", "auto"], hvac_action: "off" }),
+  S("sensor.temp_cocina", "22.4", { friendly_name: "Temperatura cocina", device_class: "temperature", unit_of_measurement: "°C" }),
+  S("sensor.humedad_salon", "48", { friendly_name: "Humedad salón", device_class: "humidity", unit_of_measurement: "%" }),
+  S("cover.salon_persiana", "open", { friendly_name: "Persiana salón", current_position: 60, device_class: "shutter" }),
+  S("cover.dormitorio_persiana", "closed", { friendly_name: "Persiana dormitorio", current_position: 0, device_class: "shutter" }),
+  S("cover.garaje", "closed", { friendly_name: "Puerta garaje", device_class: "garage" }),
+  S("lock.entrada", "locked", { friendly_name: "Cerradura entrada" }),
+  S("binary_sensor.ventana_cocina", "on", { friendly_name: "Ventana cocina", device_class: "window" }),
+  S("sensor.consumo_casa", "2350", { friendly_name: "Consumo casa", device_class: "power", unit_of_measurement: "W" }),
+  S("sensor.solar", "1200", { friendly_name: "Solar", device_class: "power", unit_of_measurement: "W" }),
+  S("sensor.bateria_mando", "unavailable", { friendly_name: "Mando bateria", device_class: "battery" }),
+  S("switch.enchufe_cafetera", "off", { friendly_name: "Enchufe cafetera" }),
+  S("switch.bomba_circuladora", "unavailable", { friendly_name: "Bomba circuladora" }),
+  S("scene.cine", "scening", { friendly_name: "Cine" }),
+  S("sensor.cpu_interno", "34", { friendly_name: "CPU interna", unit_of_measurement: "%" }),
+].map((s) => [s.entity_id, s]));
+const areas = { salon: { name: "Salón" }, cocina: { name: "Cocina" }, dormitorio: { name: "Dormitorio" }, garaje: { name: "Garaje" } };
+const ent = (area, hidden) => ({ area_id: area, hidden });
+const entities = {
+  "light.salon_techo": ent("salon"), "light.salon_lampara": ent("salon"), "light.cocina": ent("cocina"), "light.dormitorio": ent("dormitorio"),
+  "climate.salon": ent("salon"), "climate.dormitorio": ent("dormitorio"), "sensor.temp_cocina": ent("cocina"), "sensor.humedad_salon": ent("salon"),
+  "cover.salon_persiana": ent("salon"), "cover.dormitorio_persiana": ent("dormitorio"), "cover.garaje": ent("garaje"),
+  "binary_sensor.ventana_cocina": ent("cocina"), "scene.cine": ent("salon"), "switch.enchufe_cafetera": ent("cocina"),
+};
+let stored = { title: "Casa Demo", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null } };
+const el = document.getElementById("p");
+const mk = () => ({
+  states: { ...states }, areas, entities, devices: {}, user: { name: "Javi", is_admin: q.get("admin") !== "0" },
+  config: { unit_system: { temperature: "°C" } },
+  callWS: async (m) => {
+    if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
+    if (m.type === "casa_panel/set_config") { stored = JSON.parse(JSON.stringify(m.config)); window.__saved = stored; return { config: stored }; }
+    throw new Error("ws? " + m.type);
+  },
+  callService: async (d, s, data) => {
+    window.__calls = (window.__calls || []).concat([[d, s, data]]);
+    for (const id of [].concat(data.entity_id)) {
+      const st = states[id]; if (!st) continue; const a = { ...st.attributes };
+      if (s === "toggle") st.state = st.state === "on" ? "off" : "on";
+      if (s === "turn_off") st.state = "off";
+      if (s === "turn_on" && d === "light") { st.state = "on"; if (data.brightness_pct) a.brightness = Math.round(data.brightness_pct * 2.55); }
+      if (s === "set_temperature") a.temperature = data.temperature;
+      if (s === "set_hvac_mode") st.state = data.hvac_mode;
+      if (s === "open_cover") { st.state = "open"; a.current_position = 100; }
+      if (s === "close_cover") { st.state = "closed"; a.current_position = 0; }
+      if (s === "set_cover_position") { a.current_position = data.position; st.state = data.position ? "open" : "closed"; }
+      if (s === "lock" || s === "unlock") st.state = s === "lock" ? "locked" : "unlocked";
+      st.attributes = a; states[id] = { ...st };
+    }
+    el.hass = mk();
+  },
+});
+el.hass = mk();
+</script></body></html>
