@@ -177,13 +177,23 @@ class CasaPanel extends HTMLElement {
   /** Lista todas las entidades soportadas con su visibilidad calculada. */
   _all() {
     const h = this._hass, c = this._cfg, out = [];
+    // Dispositivos que ya tienen termostato: su sensor de temperatura/humedad sería un duplicado.
+    const climateDevices = new Set();
+    for (const id in h.states) {
+      if (id.startsWith("climate.")) { const d = h.entities?.[id]?.device_id; if (d) climateDevices.add(d); }
+    }
     for (const id in h.states) {
       const dom = id.slice(0, id.indexOf("."));
       if (!SUPPORTED.has(dom)) continue;
       const st = h.states[id], dc = st.attributes.device_class, reg = h.entities?.[id];
       const cat = this._category(dom, dc);
-      const relevant = !((dom === "sensor" || dom === "binary_sensor") && cat === "otros");
-      const byDefault = !reg?.hidden && !reg?.entity_category && relevant;
+      const isSensor = dom === "sensor" || dom === "binary_sensor";
+      const relevant = !(isSensor && cat === "otros");
+      const noData = st.state === "unavailable" || st.state === "unknown";
+      const dup = dom === "sensor" && SENSOR_CLIMA.includes(dc) && climateDevices.has(reg?.device_id);
+      // Por defecto NO se muestran: ocultas, de diagnóstico/config, sensores sin datos o duplicados.
+      // (Luces, termostatos, persianas… sin conexión sí se muestran, como «No disponible».)
+      const byDefault = !reg?.hidden && !reg?.entity_category && relevant && !(isSensor && noData) && !dup;
       const visible = c.hidden.includes(id) ? false : c.shown.includes(id) ? true : byDefault;
       out.push({ id, dom, st, cat, byDefault, visible, name: this._name(id, st), area: this._area(id) });
     }
@@ -267,7 +277,8 @@ class CasaPanel extends HTMLElement {
     }
     if (by("energia").length) {
       const c = this._cfg.energy.consumo && this._hass.states[this._cfg.energy.consumo];
-      const p = c || by("energia").find((e) => e.st.attributes.device_class === "power")?.st;
+      const p = (c && Number.isFinite(parseFloat(c.state)) ? c : null) ||
+        by("energia").find((e) => e.st.attributes.device_class === "power" && Number.isFinite(parseFloat(e.st.state)))?.st;
       tiles.push(this._tile("⚡", p ? this._fmtPower(p) : "—", "consumo actual", "energia"));
     }
     const rooms = {};
@@ -284,7 +295,8 @@ class CasaPanel extends HTMLElement {
     const l = ents.filter((e) => e.cat === "luces");
     if (l.length) chips.push(`💡 ${l.filter((e) => e.st.state === "on").length}/${l.length}`);
     const t = ents.find((e) => e.cat === "clima" && (e.dom === "climate" ? e.st.attributes.current_temperature != null : e.st.attributes.device_class === "temperature"));
-    if (t) chips.push(`🌡️ ${num(t.dom === "climate" ? t.st.attributes.current_temperature : t.st.state)}°`);
+    const tv = t && num(t.dom === "climate" ? t.st.attributes.current_temperature : t.st.state);
+    if (tv !== null && tv !== undefined && tv !== false) chips.push(`🌡️ ${tv}°`);
     const p = ents.filter((e) => e.cat === "persianas");
     if (p.length) chips.push(`🪟 ${p.filter((e) => e.st.state === "open").length}/${p.length}`);
     const a = ents.filter((e) => e.cat === "accesos" && this._isOpen(e));
@@ -372,8 +384,13 @@ class CasaPanel extends HTMLElement {
     if (!this._draft) { this._draft = JSON.parse(JSON.stringify(this._cfg)); this._dirty = false; }
     const d = this._draft, all = this._allWith(d);
     const q = this._q.toLowerCase();
-    const filt = all.filter((e) => !q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q));
-    const na = all.filter((e) => this._unavailable(e));
+    const tf = this._tf || "";
+    const filt = all.filter((e) =>
+      (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
+      (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf)));
+    // Avisos: solo lo que el usuario vería (o dispositivos reales); los sensores técnicos ocultos sin datos van aparte.
+    const na = all.filter((e) => this._unavailable(e) && (e.visible || !(e.dom === "sensor" || e.dom === "binary_sensor")));
+    const naHidden = all.filter((e) => this._unavailable(e) && !na.includes(e)).length;
     const power = all.filter((e) => e.dom === "sensor" && ["power"].includes(e.st.attributes.device_class));
     const areas = Object.entries(this._hass.areas || {}).map(([id, a]) => [id, a.name]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const opt = (list, cur, empty) => `<option value="">${empty}</option>` + list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
@@ -393,10 +410,20 @@ class CasaPanel extends HTMLElement {
         <label class="fld">Sensor de producción solar (W)<select data-act="en" data-k="solar">${opt(power.map((e) => [e.id, e.name]), d.energy.solar || "", "Ninguno")}</select></label></div>
       <h2>Estado de la instalación</h2>
       <div class="card"><p style="margin:0">${all.length} entidades detectadas · ${all.filter((e) => e.visible).length} visibles · ${areas.length} estancias definidas en HA.</p>
-        ${na.length ? `<p class="warn">${na.length} sin datos (desconectadas o sin batería): ${na.slice(0, 8).map((e) => esc(e.name)).join(", ")}${na.length > 8 ? "…" : ""}</p>` : `<p class="ok">Todos los dispositivos responden.</p>`}
+        ${na.length ? `<p class="warn">${na.length} dispositivo${na.length > 1 ? "s" : ""} sin conexión: ${na.slice(0, 8).map((e) => esc(e.name)).join(", ")}${na.length > 8 ? "…" : ""}</p>` : `<p class="ok">Todos los dispositivos responden.</p>`}
+        ${naHidden ? `<p class="muted">${naHidden} sensores técnicos sin datos, ocultos por defecto (filtro «Sin datos» para revisarlos).</p>` : ""}
         ${all.some((e) => e.visible && !e.area) ? `<p class="muted">Hay dispositivos visibles sin estancia: asígnalos abajo o en Ajustes › Áreas de HA.</p>` : ""}</div>
       <h2>Dispositivos</h2>
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
+      <div class="row" style="flex-wrap:wrap;margin:0 0 10px">
+        <select data-act="tf" style="width:auto;font:inherit;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          ${[["", "Todos"], ["_visible", "Solo visibles"], ["_hidden", "Solo ocultos"], ["_nodata", "Sin datos"], ...CAT_ORDER.map((k) => [k, CATS[k].label])]
+            .map(([v, l]) => `<option value="${v}" ${v === tf ? "selected" : ""}>${l}</option>`).join("")}
+        </select>
+        <span class="muted">${filt.length} en la lista</span><span class="sp"></span>
+        <button class="btn sm" data-act="bulk" data-v="0" ${filt.length ? "" : "disabled"}>Ocultar los ${filt.length}</button>
+        <button class="btn sm" data-act="bulk" data-v="1" ${filt.length ? "" : "disabled"}>Mostrar los ${filt.length}</button>
+      </div>
       <div class="card"><div class="tbl"><div class="h">Ver</div><div class="h">Nombre</div><div class="h">Estancia</div><div class="h">Tipo</div>${rows}</div>
         ${filt.length > shown.length ? `<p class="muted">Mostrando ${shown.length} de ${filt.length}. Afina la búsqueda.</p>` : ""}</div>
       <h2>Copiar configuración a otra instalación</h2>
@@ -414,10 +441,12 @@ class CasaPanel extends HTMLElement {
     if (s) s.disabled = false; if (x) x.disabled = false;
     const m = this.shadowRoot.querySelector(".inst .bar .muted"); if (m) m.textContent = "Cambios sin guardar";
   }
-  _setVisible(id, want) {
-    const d = this._draft, e = this._allWith({ ...d, hidden: [], shown: [] }).find((x) => x.id === id);
-    d.hidden = d.hidden.filter((x) => x !== id); d.shown = d.shown.filter((x) => x !== id);
-    if (e && want !== e.byDefault) (want ? d.shown : d.hidden).push(id);
+  _setVisible(id, want) { this._setVisibleMany([id], want); }
+  _setVisibleMany(ids, want) {
+    const d = this._draft, set = new Set(ids);
+    const base = new Map(this._allWith({ ...d, hidden: [], shown: [] }).map((x) => [x.id, x.byDefault]));
+    d.hidden = d.hidden.filter((x) => !set.has(x)); d.shown = d.shown.filter((x) => !set.has(x));
+    for (const id of ids) if (base.has(id) && want !== base.get(id)) (want ? d.shown : d.hidden).push(id);
   }
   async _save() {
     try {
@@ -477,6 +506,14 @@ class CasaPanel extends HTMLElement {
       }
       case "save": this._save(); break;
       case "discard": this._draft = null; this._dirty = false; this._render(); break;
+      case "bulk": {
+        const tf = this._tf || "", q = this._q.toLowerCase(), d = this._draft;
+        const ids = this._allWith(d).filter((e) =>
+          (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
+          (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf))).map((e) => e.id);
+        if (ids.length > 20 && !confirm(`¿${t.dataset.v === "1" ? "Mostrar" : "Ocultar"} ${ids.length} dispositivos?`)) break;
+        this._setVisibleMany(ids, t.dataset.v === "1"); this._dirty = true; this._render(); break;
+      }
       case "export": this._export(); break;
       case "import": this._import(); break;
     }
@@ -495,6 +532,7 @@ class CasaPanel extends HTMLElement {
     const t = e.target, act = t.dataset.act, id = t.dataset.id;
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
+    else if (act === "tf") { this._tf = t.value; this._render(); }
     else if (act === "vis") { this._setVisible(id, t.checked); this._markDirty(); }
     else if (act === "rm") { if (t.value) this._draft.rooms[id] = t.value; else delete this._draft.rooms[id]; this._markDirty(); }
     else if (act === "en") { this._draft.energy[t.dataset.k] = t.value || null; this._markDirty(); }
