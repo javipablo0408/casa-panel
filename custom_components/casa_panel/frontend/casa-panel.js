@@ -167,7 +167,7 @@ class CasaPanel extends HTMLElement {
   /* ---------- ciclo de vida ---------- */
   connectedCallback() {
     // Antes del primer pintado el host es «inline» y mide 0: lo fijamos aquí (en el constructor no se pueden añadir atributos).
-    this.style.display = "block"; this.style.height = "100%";
+    this.style.display = "block"; this.style.height = "100dvh"; // el contenedor de HA no da altura: ocupamos la ventana
     // Las tipografías deben declararse en el documento (dentro del shadow DOM los navegadores ignoran @font-face).
     if (!document.getElementById("casa-panel-fonts")) {
       const l = document.createElement("link");
