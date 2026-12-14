@@ -279,13 +279,14 @@ async def ws_vt_create(hass, connection, msg):
     connection.send_result(msg["id"], {**item, "config": cfg})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/vt_delete", vol.Required("id"): vol.Match(r"^[0-9a-f]{8}$")})
+# OJO: `id` lo usa Home Assistant para numerar cada mensaje; el identificador del termostato va en `vt_id`.
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/vt_delete", vol.Required("vt_id"): vol.Match(r"^[0-9a-f]{8}$")})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_vt_delete(hass, connection, msg):
     """Borra un termostato virtual creado por Casa Panel."""
-    item = next((i for i in await virtual.async_list(hass) if i["id"] == msg["id"]), None)
-    deleted = await virtual.async_delete(hass, msg["id"])
+    item = next((i for i in await virtual.async_list(hass) if i["id"] == msg["vt_id"]), None)
+    deleted = await virtual.async_delete(hass, msg["vt_id"])
     cfg = await _vt_config(hass, item["climate"]) if deleted and item else None
     connection.send_result(msg["id"], {"deleted": deleted, "config": cfg})
 

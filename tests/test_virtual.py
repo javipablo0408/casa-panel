@@ -8,6 +8,8 @@ import asyncio
 import types
 from unittest.mock import patch
 
+import homeassistant  # noqa: F401  (instala `probatio` como `voluptuous`, como hace HA antes de cargar cualquier integración)
+
 from custom_components.casa_panel import virtual
 
 _real_sleep = asyncio.sleep
@@ -217,6 +219,41 @@ def test_panel_config_gets_name_and_room_and_cleans_up():
     cp.CONFIG_SCHEMA_WS({"names": cfg["names"], "rooms": cfg["rooms"]})
     # sin Casa Panel cargado no falla
     assert asyncio.run(cp._vt_config(types.SimpleNamespace(data={}), "climate.x", name="x")) is None
+
+
+def test_every_websocket_command_accepts_a_realistic_message():
+    """Cada comando del panel debe aceptar un mensaje como el que manda el navegador.
+
+    Home Assistant añade a todo mensaje un `id` numérico propio: un campo del comando llamado `id`
+    lo pisaría y el comando fallaría ("expected a string at 'id'. Got 52").
+    """
+    import custom_components.casa_panel as cp
+
+    samples = {
+        "get_config": {},
+        "set_config": {"config": {"title": "Casa"}},
+        "upload_bg": {"room": "salon", "data": "AAAA"},
+        "delete_bg": {"room": "salon"},
+        "services_status": {},
+        "services_install": {"services": ["mosquitto"], "zigbee_port": "/dev/serial/by-id/usb-x"},
+        "vt_list": {},
+        "vt_create": {"name": "javier", "heater": "switch.a", "sensors": ["sensor.b"], "room": "cocina", "min_cycle_s": 300},
+        "vt_delete": {"vt_id": "a139fe0f"},
+    }
+    seen = set()
+    for name in dir(cp):
+        if not name.startswith("ws_"):
+            continue
+        schema = getattr(getattr(cp, name), "_ws_schema", None)
+        short = name[3:]
+        if schema is False:  # comando sin parámetros: HA no valida nada
+            assert samples[short] == {}, f"{name} debería tener esquema"
+            seen.add(short)
+            continue
+        assert short in samples, f"comando sin muestra de prueba: {short}"
+        schema({"id": 52, "type": f"casa_panel/{short}", **samples[short]})  # id numérico, como en el navegador
+        seen.add(short)
+    assert seen == set(samples), set(samples) ^ seen
 
 
 if __name__ == "__main__":

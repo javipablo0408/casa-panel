@@ -720,7 +720,7 @@ class CasaPanel extends HTMLElement {
     const V = this._vtState(), v = V.list.find((x) => x.id === id); if (!v) return;
     if (!confirm(`¿Eliminar el termostato virtual «${v.name}»?${v.helper_entry_id ? " También se elimina su media de sondas." : ""}`)) return;
     try {
-      await this._hass.callWS({ type: "casa_panel/vt_delete", id });
+      await this._hass.callWS({ type: "casa_panel/vt_delete", vt_id: id });
       this._vtApplyCfg(v.climate, null);
       V.list = V.list.filter((x) => x.id !== id);
       this._flash(`«${v.name}» eliminado`);
