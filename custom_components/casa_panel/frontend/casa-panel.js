@@ -46,6 +46,15 @@ const PICKABLE = { grid: "General", flame: "Calefacción", snow: "Frío", drop: 
 /** Solo se pintan fondos servidos por la propia integración (o una vista previa local): nada de URLs arbitrarias. */
 const BG_OK = /^(\/casa_panel_bg\/[0-9a-f]{12}\.jpg(\?v=\d{1,12})?|data:image\/jpeg;base64,[A-Za-z0-9+\/=]+)$/;
 const safeBg = (u) => (typeof u === "string" && BG_OK.test(u) ? u : null);
+const INSTALL_TABS = {
+  resumen: { label: "Resumen", desc: "Estado de la instalación y puesta en marcha" },
+  estancias: { label: "Estancias", desc: "Crea estancias y ponles un fondo de pantalla" },
+  dispositivos: { label: "Dispositivos", desc: "Qué se muestra, con qué nombre, dónde y de qué tipo" },
+  tipos: { label: "Tipos", desc: "Crea tus propios paneles y clasifica en ellos los dispositivos" },
+  termostatos: { label: "Termostatos", desc: "Une varios termostatos en uno solo" },
+  ajustes: { label: "Ajustes", desc: "Nombre del panel y sensores de energía" },
+  copia: { label: "Copia", desc: "Copia esta configuración a otra instalación" },
+};
 const ico = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
 const CATS = {
   inicio: { label: "Inicio", icon: "home" },
@@ -188,6 +197,16 @@ option{background:#1a1c20;color:#f7f8fa}
 .tbl .h{color:var(--sec);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
 .tbl .id{color:var(--sec);font-size:11px;word-break:break-all}
 .tbl .nmcell{display:flex;flex-direction:column;gap:2px}
+.itabs{display:flex;gap:2px;margin:18px 0 22px;border-bottom:1px solid var(--b);overflow-x:auto;scrollbar-width:none}
+.itab{flex:0 0 auto;border:0;background:none;color:var(--dim);font-size:14px;font-weight:500;padding:11px 16px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.itab:hover{color:var(--text)}.itab.on{color:var(--text);border-bottom-color:var(--c)}
+.itab small{display:inline-block;min-width:18px;padding:1px 6px;margin-left:4px;border-radius:9px;background:rgba(255,255,255,.1);color:var(--dim);font-size:11px;text-align:center}
+.itab small.w{background:rgba(232,160,90,.25);color:var(--warm)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.stats .n{font-size:38px;font-weight:300;color:var(--c);line-height:1}.stats .n.warn{color:var(--warm)}
+.stats .l{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec);margin-top:8px}
+.dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:var(--warm)}.dot.ok{background:var(--green)}.dot.opt{background:rgba(255,255,255,.25)}
+.inst h2:first-of-type{margin-top:0}
 .pill{display:inline-block;font-size:11px;padding:2px 9px;border-radius:9px;background:rgba(255,255,255,.08);color:var(--dim)}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--glass-strong);border:1px solid var(--b);color:var(--text);padding:10px 18px;border-radius:12px;font-size:14px;z-index:9;backdrop-filter:blur(12px)}
 @media(max-width:899px){
@@ -207,6 +226,7 @@ class CasaPanel extends HTMLElement {
     this._view = "inicio";
     this._room = null;
     this._draft = null;
+    this._itab = "resumen";
     this._dirty = false;
     this._q = "";
     this._sig = "";
@@ -395,7 +415,7 @@ class CasaPanel extends HTMLElement {
     const back = (act, attrs) => `<button class="back" data-act="${act}" ${attrs}>${ico("back")}Inicio</button>`;
     if (this._view === "instalador") {
       body = this._renderInstaller();
-      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>Instalador</h1><p>Configura qué se muestra y cómo</p></div>`;
+      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>Instalador</h1><p>${esc((INSTALL_TABS[this._itab] || INSTALL_TABS.resumen).desc)}</p></div>`;
     } else if (this._view === "inicio" && this._room !== null) {
       body = this._renderRoom(all.filter((e) => (e.area || "Sin asignar") === this._room));
       hero = back("room", 'data-r=""') + `<div class="hero"><h1>${esc(this._room)}</h1><p>Estancia</p></div>`;
@@ -586,20 +606,31 @@ class CasaPanel extends HTMLElement {
       <div class="nmcell"><input data-act="nm" data-id="${esc(e.id)}" value="${esc(d.names[e.id] || "")}" placeholder="${esc(e.st.attributes.friendly_name || e.id)}"><span class="id">${esc(e.id)}</span></div>
       <select data-act="rm" data-id="${esc(e.id)}">${opt(areas, d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>
       <div><select data-act="ct" data-id="${esc(e.id)}"><option value="">Auto (${esc(defs[e.catAuto]?.label || "")})</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}" ${d.cats[e.id] === k ? "selected" : ""}>${esc(defs[k].label)}</option>`).join("")}</select>${this._unavailable(e) ? ` <span class="pill warn">sin datos</span>` : ""}</div>`).join("");
-    return `<div class="inst">
-      <div class="bar"><button class="btn pri" data-act="save" ${this._dirty ? "" : "disabled"}>Guardar cambios</button>
-        <button class="btn" data-act="discard" ${this._dirty ? "" : "disabled"}>Descartar</button>
-        <span class="muted">${this._dirty ? "Cambios sin guardar" : "Todo guardado"}</span></div>
-      <h2>General</h2>
+    const P = {};
+    const goto = (v, label) => `<button class="btn sm" data-act="itab" data-v="${v}">${label}</button>`;
+    const sinRoom = all.filter((e) => e.visible && !e.area).length;
+    const steps = [
+      { ok: areas.length > 0, t: "Estancias", d: areas.length ? `${areas.length} definidas` : "Aún no hay ninguna", go: "estancias" },
+      { ok: sinRoom === 0, t: "Dispositivos con estancia", d: sinRoom ? `${sinRoom} visibles sin estancia` : "Todos los visibles tienen estancia", go: "dispositivos" },
+      { ok: d.groups.length > 0, opt: true, t: "Termostatos agrupados", d: d.groups.length ? `${d.groups.length} grupo${d.groups.length > 1 ? "s" : ""}` : "Opcional: unir varios termostatos en uno", go: "termostatos" },
+      { ok: Object.keys(d.bg || {}).length > 0, opt: true, t: "Fondos de estancia", d: Object.keys(d.bg || {}).length ? `${Object.keys(d.bg).length} con fondo` : "Opcional: una foto por estancia", go: "estancias" },
+      { ok: na.length === 0, t: "Conexión de dispositivos", d: na.length ? `${na.length} sin conexión` : "Todos responden", go: "dispositivos" },
+    ];
+    P.resumen = `<div class="stats">
+        <div class="card"><div class="n">${all.length}</div><div class="l">Entidades detectadas</div></div>
+        <div class="card"><div class="n">${all.filter((e) => e.visible).length}</div><div class="l">Visibles para el usuario</div></div>
+        <div class="card"><div class="n">${areas.length}</div><div class="l">Estancias</div></div>
+        <div class="card"><div class="n ${na.length ? "warn" : ""}">${na.length}</div><div class="l">Sin conexión</div></div></div>
+      <h2>Puesta en marcha</h2>
+      <div class="card">${steps.map((x) => `<div class="rrow"><span class="dot ${x.ok ? "ok" : x.opt ? "opt" : "todo"}"></span>
+        <div class="rn">${x.t}<small>${esc(x.d)}</small></div>${goto(x.go, x.ok ? "Revisar" : "Abrir")}</div>`).join("")}</div>
+      ${na.length ? `<h2>Dispositivos sin conexión</h2><div class="card"><p class="warn" style="margin:0">${na.slice(0, 12).map((e) => esc(e.name)).join(", ")}${na.length > 12 ? "…" : ""}</p></div>` : ""}
+      ${naHidden ? `<p class="muted">${naHidden} sensores técnicos sin datos están ocultos por defecto (filtro «Sin datos» en Dispositivos).</p>` : ""}`;
+    P.ajustes = `<h2>General</h2>
       <div class="card"><label class="fld">Nombre del panel<input data-act="title" value="${esc(d.title)}" maxlength="60"></label>
         <label class="fld">Sensor de consumo total (W)<select data-act="en" data-k="consumo">${opt(power.map((e) => [e.id, e.name]), d.energy.consumo || "", "Automático")}</select></label>
-        <label class="fld">Sensor de producción solar (W)<select data-act="en" data-k="solar">${opt(power.map((e) => [e.id, e.name]), d.energy.solar || "", "Ninguno")}</select></label></div>
-      <h2>Estado de la instalación</h2>
-      <div class="card"><p style="margin:0">${all.length} entidades detectadas · ${all.filter((e) => e.visible).length} visibles · ${areas.length} estancias definidas en HA.</p>
-        ${na.length ? `<p class="warn">${na.length} dispositivo${na.length > 1 ? "s" : ""} sin conexión: ${na.slice(0, 8).map((e) => esc(e.name)).join(", ")}${na.length > 8 ? "…" : ""}</p>` : `<p class="ok">Todos los dispositivos responden.</p>`}
-        ${naHidden ? `<p class="muted">${naHidden} sensores técnicos sin datos, ocultos por defecto (filtro «Sin datos» para revisarlos).</p>` : ""}
-        ${all.some((e) => e.visible && !e.area) ? `<p class="muted">Hay dispositivos visibles sin estancia: asígnalos abajo o en Ajustes › Áreas de HA.</p>` : ""}</div>
-      <h2>Estancias</h2>
+        <label class="fld">Sensor de producción solar (W)<select data-act="en" data-k="solar">${opt(power.map((e) => [e.id, e.name]), d.energy.solar || "", "Ninguno")}</select></label></div>`;
+    P.estancias = `<h2>Estancias</h2>
       <div class="card">
         ${areas.length ? areas.map(([id, n]) => { const u = safeBg(d.bg[n]); const cnt = all.filter((e) => (d.rooms[e.id] || "") === id || (!d.rooms[e.id] && e.area === n)).length;
           return `<div class="rrow"><div class="thumb" ${u ? `style="background-image:url('${esc(u)}')"` : ""}></div><div class="rn">${esc(n)}<small>${cnt} dispositivo${cnt === 1 ? "" : "s"}</small></div>
@@ -607,8 +638,8 @@ class CasaPanel extends HTMLElement {
             ${u ? `<button class="btn sm" data-act="bgdel" data-room="${esc(n)}">Quitar</button>` : ""}</div>`; }).join("") : `<span class="muted">Aún no hay estancias.</span>`}
         <div class="row" style="margin:12px 0 0"><input data-act="newroom" placeholder="Nueva estancia (p. ej. Salón, Cocina…)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="addroom">Crear</button></div>
-        <p class="muted" style="margin:10px 0 0">Se crean como áreas de Home Assistant, así que también las verás en sus ajustes. Después asigna dispositivos abajo, uno a uno o en bloque.</p></div>
-      <h2>Tipos de dispositivo (paneles)</h2>
+        <p class="muted" style="margin:10px 0 0">Se crean como áreas de Home Assistant, así que también las verás en sus ajustes. Después asigna dispositivos abajo, uno a uno o en bloque.</p></div>`;
+    P.tipos = `<h2>Tipos de dispositivo (paneles)</h2>
       <p class="muted" style="margin:0 0 10px">Cada tipo es un panel del menú. Los de serie se detectan solos; crea los tuyos (p. ej. «Radiadores», «Aerotermia») y clasifica en ellos tus dispositivos en la lista de abajo, uno a uno o en bloque.</p>
       <div class="card">
         <div class="chips" style="margin:0 0 12px">${CAT_ORDER.map((k) => `<span class="pill" style="font-size:13px;padding:3px 10px">${CATS[k].label} · de serie</span>`).join("")}</div>
@@ -621,8 +652,8 @@ class CasaPanel extends HTMLElement {
           <select data-act="newtypeicon" aria-label="Icono" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">${Object.entries(PICKABLE).map(([k, n]) => `<option value="${k}" ${"grid" === k ? "selected" : ""}>${n}</option>`).join("")}</select>
           <input data-act="newtypename" placeholder="Nuevo tipo (p. ej. Radiadores)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="typeadd">Crear tipo</button></div>
-      </div>
-      <h2>Termostatos agrupados</h2>
+      </div>`;
+    P.termostatos = `<h2>Termostatos agrupados</h2>
       <p class="muted" style="margin:0 0 10px">Une varios termostatos en uno solo: se muestra la temperatura media y, al cambiar la consigna o el modo, se aplica a todos. Los termostatos agrupados dejan de aparecer sueltos.</p>
       ${d.groups.map((g) => `<div class="card" style="margin-bottom:10px">
         <div class="row" style="margin:0 0 10px;flex-wrap:wrap">
@@ -633,8 +664,8 @@ class CasaPanel extends HTMLElement {
         <div class="muted" style="margin-bottom:6px">Termostatos que lo forman (${g.members.length}):</div>
         <div class="chips" style="margin:0">${all.filter((e) => e.dom === "climate").map((c) => `<label class="pill" style="font-size:13px;padding:4px 10px;cursor:pointer;${g.members.includes(c.id) ? "background:var(--c);color:#fff" : ""}"><input type="checkbox" data-act="gmem" data-gid="${esc(g.id)}" data-id="${esc(c.id)}" ${g.members.includes(c.id) ? "checked" : ""} style="display:none">${esc(c.name)}${c.area ? ` · ${esc(c.area)}` : ""}</label>`).join("") || `<span class="muted">No hay termostatos.</span>`}</div>
       </div>`).join("")}
-      <button class="btn" data-act="gnew">＋ Nuevo termostato agrupado</button>
-      <h2>Dispositivos</h2>
+      <button class="btn" data-act="gnew">＋ Nuevo termostato agrupado</button>`;
+    P.dispositivos = `<h2>Dispositivos</h2>
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
       <div class="row" style="flex-wrap:wrap;margin:0 0 10px">
         <select data-act="tf" style="width:auto;font:inherit;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
@@ -650,11 +681,21 @@ class CasaPanel extends HTMLElement {
           <option value="">Clasificar los ${filt.length} como…</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}">${esc(defs[k].label)}</option>`).join("")}<option value="__auto">Automático</option></select>
       </div>
       <div class="card"><div class="tbl"><div class="h">Ver</div><div class="h">Nombre</div><div class="h">Estancia</div><div class="h">Tipo</div>${rows}</div>
-        ${filt.length > shown.length ? `<p class="muted">Mostrando ${shown.length} de ${filt.length}. Afina la búsqueda.</p>` : ""}</div>
-      <h2>Copiar configuración a otra instalación</h2>
+        ${filt.length > shown.length ? `<p class="muted">Mostrando ${shown.length} de ${filt.length}. Afina la búsqueda.</p>` : ""}</div>`;
+    P.copia = `<h2>Copiar configuración a otra instalación</h2>
       <div class="card"><div class="row"><button class="btn" data-act="export">Descargar JSON</button><button class="btn" data-act="import">Aplicar JSON pegado</button></div>
         <textarea data-act="json" placeholder="Pega aquí una configuración exportada…"></textarea>
-        <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div></div>`;
+        <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div>`;
+    const tabs = Object.entries(INSTALL_TABS).map(([k, m]) => {
+      const n = { estancias: areas.length, dispositivos: all.length, tipos: d.types.length, termostatos: d.groups.length }[k];
+      return `<button class="itab ${this._itab === k ? "on" : ""}" data-act="itab" data-v="${k}">${m.label}${n ? ` <small>${n}</small>` : ""}${k === "resumen" && na.length ? ` <small class="w">${na.length}</small>` : ""}</button>`;
+    }).join("");
+    return `<div class="inst">
+      <div class="bar"><button class="btn pri" data-act="save" ${this._dirty ? "" : "disabled"}>Guardar cambios</button>
+        <button class="btn" data-act="discard" ${this._dirty ? "" : "disabled"}>Descartar</button>
+        <span class="muted">${this._dirty ? "Cambios sin guardar" : "Todo guardado"}</span></div>
+      <div class="itabs" role="tablist">${tabs}</div>
+      ${P[this._itab] || P.resumen}</div>`;
   }
   _filtered(all) {
     const q = this._q.toLowerCase(), tf = this._tf || "";
@@ -803,6 +844,7 @@ class CasaPanel extends HTMLElement {
         if (ids.length > 20 && !confirm(`¿${t.dataset.v === "1" ? "Mostrar" : "Ocultar"} ${ids.length} dispositivos?`)) break;
         this._setVisibleMany(ids, t.dataset.v === "1"); this._dirty = true; this._render(); break;
       }
+      case "itab": this._itab = t.dataset.v; this._render(); { const m = this.shadowRoot.querySelector(".main"); if (m) m.scrollTop = 0; } break;
       case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
