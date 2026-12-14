@@ -39,9 +39,40 @@ const entities = {
   "binary_sensor.ventana_cocina": ent("cocina"), "scene.cine": ent("salon"), "switch.enchufe_cafetera": ent("cocina"),
 };
 let stored = { title: "Casa Demo", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null } };
+// --- Zigbee2MQTT simulado (?z2m=1) ---
+const Z = q.get("z2m") ? (() => {
+  const dev = (n, ieee, type, ps, extra = {}) => ({ friendly_name: n, ieee_address: ieee, type, power_source: ps, supported: true, interview_completed: true, interviewing: false, disabled: false,
+    manufacturer: "Aqara", model_id: "lumi.x", definition: { model: "X1", description: "Sensor " + n }, ...extra });
+  const devices = [dev("Coordinator", "0x00124b0000000001", "Coordinator", "Mains (single phase)", { definition: null, manufacturer: "Texas Instruments", model_id: "CC2652" }),
+    dev("interruptor-puerta", "0x00158d0000000002", "EndDevice", "Battery"), dev("sensor-temp-salon", "0x00158d0000000003", "EndDevice", "Battery"),
+    dev("enchufe-router", "0x00158d0000000004", "Router", "Mains (single phase)", { manufacturer: "IKEA" }),
+    dev("mando-raro", "0x00158d0000000005", "EndDevice", "Battery", { supported: false, definition: null }),
+    dev("sensor-offline", "0x00158d0000000006", "EndDevice", "Battery")];
+  let info = { version: "2.14.4", permit_join: false };
+  const subs = {};
+  return { devices, get info() { return info; }, set info(v) { info = v; }, subs };
+})() : null;
+if (Z) {
+  Z.devices.slice(1).forEach((d, i) => {
+    const id = "dev" + i; window.__devs = window.__devs || {};
+    states["sensor.z" + i + "_battery"] = { entity_id: "sensor.z" + i + "_battery", state: d.friendly_name === "sensor-offline" ? "unavailable" : String(90 - i * 10), attributes: { device_class: "battery", unit_of_measurement: "%", friendly_name: d.friendly_name + " battery" } };
+    entities["sensor.z" + i + "_battery"] = { entity_id: "sensor.z" + i + "_battery", device_id: id, platform: "mqtt", area_id: i === 0 ? "cocina" : undefined };
+  });
+  states["binary_sensor.zigbee2mqtt_bridge_connection_state"] = { entity_id: "binary_sensor.zigbee2mqtt_bridge_connection_state", state: "on", attributes: {} };
+  states["sensor.zigbee2mqtt_bridge_version"] = { entity_id: "sensor.zigbee2mqtt_bridge_version", state: "2.14.4", attributes: {} };
+}
+window.__pub = []; window.__z = Z;
 const el = document.getElementById("p");
 const mk = () => ({
-  states: { ...states }, areas, entities, devices: {}, user: { name: "Javi", is_admin: q.get("admin") !== "0" },
+  states: { ...states }, areas, entities,
+  devices: Z ? Object.fromEntries(Z.devices.slice(1).map((d, i) => ["dev" + i, { id: "dev" + i, identifiers: [["mqtt", "zigbee2mqtt_" + d.ieee_address]], area_id: undefined }])) : {},
+  panels: Z ? { "45df7312_zigbee2mqtt": { component_name: "app", title: "Zigbee2MQTT", config: { addon: "45df7312_zigbee2mqtt" } } } : {},
+  connection: { subscribeMessage: async (cb, msg) => {
+    const t = msg.topic; (Z.subs[t] ||= []).push(cb);
+    if (t === "zigbee2mqtt/bridge/devices") setTimeout(() => cb({ topic: t, payload: JSON.stringify(Z.devices), retain: true }), 30);
+    if (t === "zigbee2mqtt/bridge/info") setTimeout(() => cb({ topic: t, payload: JSON.stringify(Z.info), retain: true }), 30);
+    return () => { Z.subs[t] = (Z.subs[t] || []).filter((x) => x !== cb); window.__unsubs = (window.__unsubs || 0) + 1; };
+  } }, user: { name: "Javi", is_admin: q.get("admin") !== "0" },
   config: { unit_system: { temperature: "°C" } },
   callWS: async (m) => {
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
@@ -56,6 +87,7 @@ const mk = () => ({
       });
       return out;
     }
+    if (m.type === "supervisor/api") return m.endpoint === "/ingress/session" ? { session: "abc" } : { ingress_url: "about:blank", state: "started" };
     if (m.type === "casa_panel/upload_bg") { window.__bgup = { room: m.room, bytes: m.data.length * 0.75 }; return { url: "data:image/jpeg;base64," + m.data }; }
     if (m.type === "casa_panel/delete_bg") { window.__bgdel = m.room; return {}; }
     if (m.type === "config/area_registry/create") {
@@ -65,6 +97,18 @@ const mk = () => ({
     throw new Error("ws? " + m.type);
   },
   callService: async (d, s, data) => {
+    if (d === "mqtt" && s === "publish") {
+      const body = JSON.parse(data.payload), path = data.topic.replace("zigbee2mqtt/", ""); window.__pub.push([path, body]);
+      const push = (topic, obj) => (Z.subs[topic] || []).concat(Z.subs["zigbee2mqtt/bridge/response/#"] || []).filter(() => false);
+      const respond = (a, r) => (Z.subs["zigbee2mqtt/bridge/response/#"] || []).forEach((cb) => cb({ topic: "zigbee2mqtt/bridge/response/" + a, payload: JSON.stringify(r) }));
+      if (path === "bridge/request/permit_join") { Z.info = { ...Z.info, permit_join: body.time > 0, permit_join_end: body.time > 0 ? Date.now() + body.time * 1000 : undefined };
+        (Z.subs["zigbee2mqtt/bridge/info"] || []).forEach((cb) => cb({ topic: "zigbee2mqtt/bridge/info", payload: JSON.stringify(Z.info) })); respond("permit_join", { status: "ok" }); }
+      if (path === "bridge/request/device/rename") { const x = Z.devices.find((v) => v.friendly_name === body.from); if (x) x.friendly_name = body.to;
+        (Z.subs["zigbee2mqtt/bridge/devices"] || []).forEach((cb) => cb({ topic: "zigbee2mqtt/bridge/devices", payload: JSON.stringify(Z.devices) })); respond("device/rename", { status: "ok" }); }
+      if (path === "bridge/request/device/remove") { Z.devices = Z.devices.filter((v) => v.friendly_name !== body.id);
+        (Z.subs["zigbee2mqtt/bridge/devices"] || []).forEach((cb) => cb({ topic: "zigbee2mqtt/bridge/devices", payload: JSON.stringify(Z.devices) })); respond("device/remove", { status: "ok" }); }
+      return;
+    }
     window.__calls = (window.__calls || []).concat([[d, s, data]]);
     for (const id of [].concat(data.entity_id)) {
       const st = states[id]; if (!st) continue; const a = { ...st.attributes };

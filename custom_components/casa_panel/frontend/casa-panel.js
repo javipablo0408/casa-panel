@@ -24,6 +24,7 @@ const ICONS = {
   pause: '<path d="M8 5v14M16 5v14"/>',
   sensor: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   chart: '<path d="M4 4v16h16"/><path d="M8 15l3-4 3 3 5-7"/>',
+  zigbee: '<circle cx="12" cy="12" r="2"/><path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.3 6.3l2.8 2.8M14.9 14.9l2.8 2.8M17.7 6.3l-2.8 2.8M9.1 14.9l-2.8 2.8"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   door: '<path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M4 21h16"/><circle cx="15" cy="12" r=".8"/>',
   tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.6-.6-.6-2.6z"/>',
@@ -53,10 +54,12 @@ const INSTALL_TABS = {
   dispositivos: { label: "Dispositivos", desc: "Qué se muestra, con qué nombre, dónde y de qué tipo" },
   tipos: { label: "Tipos", desc: "Crea tus propios paneles y clasifica en ellos los dispositivos" },
   termostatos: { label: "Termostatos", desc: "Une varios termostatos en uno solo" },
+  zigbee: { label: "Zigbee", desc: "Red Zigbee2MQTT: emparejar, renombrar, asignar estancia y quitar dispositivos" },
   ajustes: { label: "Ajustes", desc: "Nombre del panel y sensores de energía" },
   copia: { label: "Copia", desc: "Copia esta configuración a otra instalación" },
 };
 const HRANGES = { "1h": ["1H", 3600e3], "6h": ["6H", 6 * 3600e3], "24h": ["24H", 24 * 3600e3], "7d": ["7D", 7 * 86400e3], "30d": ["1 MES", 30 * 86400e3] };
+const Z2M = "zigbee2mqtt";
 const ico = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
 const CATS = {
   inicio: { label: "Inicio", icon: "home" },
@@ -226,6 +229,13 @@ option{background:#1a1c20;color:#f7f8fa}
 .hleg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin-top:8px}.hleg i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
 .chartbtn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:14px;border-radius:var(--rs);font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:12px}
 .chartbtn .i{width:16px;height:16px}
+.zrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 0;border-top:1px solid var(--b);font-size:13px}
+.zrow>div:nth-child(1){flex:1 1 190px}.zrow>div:nth-child(2){flex:0 1 auto}.zrow>div:nth-child(3){flex:0 0 125px}.zrow>div:nth-child(4){flex:0 1 160px}.zrow>div:nth-child(5){margin-left:auto}
+.zrow:first-child{border-top:0}
+.zn{min-width:0}.zn b{font-weight:500;font-size:14px;word-break:break-word}.zn small{display:block;color:var(--sec);font-size:12px;margin-top:2px}
+.zn input,.zrow select{width:100%;font-size:13px;padding:7px 9px;border:1px solid var(--b);border-radius:10px;background:rgba(255,255,255,.05);color:var(--text)}
+.zi{display:flex;gap:6px;flex-wrap:wrap}.zs{display:flex;align-items:center;gap:8px;color:var(--dim)}.za{display:flex;gap:6px;justify-content:flex-end}
+.zframe{width:100%;height:78vh;border:1px solid var(--b);border-radius:var(--rs);background:#fff}
 .pill{display:inline-block;font-size:11px;padding:2px 9px;border-radius:9px;background:rgba(255,255,255,.08);color:var(--dim)}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--glass-strong);border:1px solid var(--b);color:var(--text);padding:10px 18px;border-radius:12px;font-size:14px;z-index:9;backdrop-filter:blur(12px)}
 @media(max-width:899px){
@@ -271,7 +281,7 @@ class CasaPanel extends HTMLElement {
     document.addEventListener("keydown", this._esc);
     this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
   }
-  disconnectedCallback() { clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
+  disconnectedCallback() { this._z2mStop(); clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
   _wide() { return (this.getBoundingClientRect().width || window.innerWidth) >= 900; }
   _clock() { return new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }); }
   set hass(h) {
@@ -457,6 +467,7 @@ class CasaPanel extends HTMLElement {
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
       ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}`;
     this._bindHist();
+    this._z2mSync();
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
   }
@@ -603,6 +614,155 @@ class CasaPanel extends HTMLElement {
       svg.addEventListener("pointermove", show); svg.addEventListener("pointerdown", show);
       svg.addEventListener("pointerleave", () => { cur.style.display = "none"; tip.style.display = "none"; });
     });
+  }
+
+
+  /* ---------- Zigbee2MQTT (dentro del instalador) ---------- */
+  _hasZ2m() {
+    const h = this._hass;
+    return !!(h.states["binary_sensor.zigbee2mqtt_bridge_connection_state"] || this._z2mAddon());
+  }
+  _z2mAddon() {
+    const p = Object.values(this._hass.panels || {}).find((x) => x.component_name === "app" && /zigbee2mqtt/i.test((x.config && x.config.addon) || ""));
+    return p ? p.config.addon : null;
+  }
+  _z2mSync() {
+    const want = this._admin && this._view === "instalador" && this._itab === "zigbee" && this._hasZ2m();
+    if (want && !this._z2m) this._z2mStart();
+    else if (!want && this._z2m) this._z2mStop();
+  }
+  async _z2mStart() {
+    const Z = (this._z2m = { devices: null, info: null, events: [], lqi: {}, subs: [], err: null, edit: null, filter: "", pending: {}, frame: null, rt: null });
+    const sub = async (topic, cb) => {
+      try {
+        const unsub = await this._hass.connection.subscribeMessage((m) => { try { cb(m); } catch (e) { /* mensaje ajeno o mal formado */ } this._z2mRefresh(); }, { type: "mqtt/subscribe", topic });
+        if (this._z2m !== Z) { unsub(); return; }
+        Z.subs.push(unsub);
+      } catch (e) { Z.err = "No se pudo leer MQTT: " + (e.message || e.code || "error"); this._z2mRefresh(true); }
+    };
+    Z.tick = setInterval(() => { const c = this.shadowRoot.querySelector(".z2m-count"); if (c) c.textContent = this._z2mCountdown(); }, 1000);
+    await Promise.all([
+      sub(`${Z2M}/bridge/devices`, (m) => { Z.devices = JSON.parse(m.payload); }),
+      sub(`${Z2M}/bridge/info`, (m) => { Z.info = JSON.parse(m.payload); }),
+      sub(`${Z2M}/bridge/event`, (m) => {
+        const e = JSON.parse(m.payload), n = (e.data && (e.data.friendly_name || e.data.ieee_address)) || "";
+        const st = e.data && e.data.status;
+        const txt = { device_joined: `Se ha unido «${n}»`, device_announce: `«${n}» se ha reconectado`, device_leave: `«${n}» ha salido de la red`,
+          device_interview: `«${n}»: ${st === "successful" ? "configurado" : st === "failed" ? "falló la configuración" : "configurando…"}` }[e.type];
+        if (txt) Z.events.unshift({ t: Date.now(), txt, bad: st === "failed" }), Z.events.length = Math.min(Z.events.length, 12);
+      }),
+      sub(`${Z2M}/bridge/response/#`, (m) => {
+        const a = m.topic.replace(`${Z2M}/bridge/response/`, ""), r = JSON.parse(m.payload);
+        if (!Z.pending[a]) return;
+        delete Z.pending[a];
+        const lab = { permit_join: "Emparejamiento", "device/rename": "Renombrado", "device/remove": "Dispositivo eliminado" }[a] || a;
+        this._flash(r.status === "ok" ? `${lab}: correcto` : `${lab}: ${r.error || "error"}`);
+      }),
+      sub(`${Z2M}/+`, (m) => {
+        const n = m.topic.split("/")[1]; if (n === "bridge") return;
+        const j = JSON.parse(m.payload); if (j && j.linkquality != null) Z.lqi[n] = j.linkquality;
+      }),
+    ]);
+  }
+  _z2mStop() {
+    const Z = this._z2m; if (!Z) return;
+    this._z2m = null; clearInterval(Z.tick); clearTimeout(Z.rt);
+    Z.subs.forEach((u) => { try { u(); } catch (e) { /* ya cerrada */ } });
+  }
+  _z2mPublish(path, payload, action) {
+    this._z2m.pending[action] = true;
+    this._hass.callService("mqtt", "publish", { topic: `${Z2M}/${path}`, payload: JSON.stringify(payload) })
+      .catch((e) => { delete this._z2m.pending[action]; this._flash("No se pudo enviar: " + (e.message || "error")); });
+  }
+  _z2mRefresh(force = false) {
+    const Z = this._z2m; if (!Z) return;
+    const ae = this.shadowRoot.activeElement;
+    if (!force && ae && (ae.tagName === "INPUT" || ae.tagName === "SELECT") && ae.closest(".z2m")) return;
+    const run = () => {
+      const el = this.shadowRoot.querySelector(".z2m");
+      if (!el || this._z2m !== Z) return;
+      const keep = ae && ae.dataset && ae.dataset.act === "zq";
+      el.innerHTML = this._z2mHtml();
+      if (keep) { const i = this.shadowRoot.querySelector('[data-act="zq"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
+    };
+    clearTimeout(Z.rt);
+    if (force) run(); else Z.rt = setTimeout(run, 150);
+  }
+  _z2mCountdown() {
+    const end = this._z2m && this._z2m.info && this._z2m.info.permit_join_end;
+    if (!end) return "";
+    const s = Math.max(0, Math.round((end - Date.now()) / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+  /** Entidades de HA de un dispositivo Zigbee (a partir de su dirección IEEE). */
+  _z2mEntities(ieee) {
+    const h = this._hass, dev = Object.values(h.devices || {}).find((d) => (d.identifiers || []).some((i) => i[0] === "mqtt" && i[1] === `zigbee2mqtt_${ieee}`));
+    if (!dev) return { dev: null, ents: [] };
+    return { dev, ents: Object.values(h.entities || {}).filter((e) => e.device_id === dev.id).map((e) => e.entity_id) };
+  }
+  _z2mRoom(ieee, area) {
+    const { ents } = this._z2mEntities(ieee), d = this._draft;
+    ents.forEach((id) => { if (area) d.rooms[id] = area; else delete d.rooms[id]; });
+    this._markDirty();
+  }
+  async _z2mFrame() {
+    const Z = this._z2m; if (!Z) return;
+    if (Z.frame) { Z.frame = null; this._z2mRefresh(true); return; }
+    const slug = this._z2mAddon();
+    if (!slug) { this._flash("No se encuentra el complemento Zigbee2MQTT"); return; }
+    try {
+      const sess = await this._hass.callWS({ type: "supervisor/api", endpoint: "/ingress/session", method: "post" });
+      document.cookie = `ingress_session=${sess.session};path=/api/hassio_ingress/;SameSite=Strict${location.protocol === "https:" ? ";Secure" : ""}`;
+      const info = await this._hass.callWS({ type: "supervisor/api", endpoint: `/addons/${slug}/info`, method: "get" });
+      if (!info.ingress_url) throw new Error("el complemento no tiene panel integrado");
+      Z.frame = info.ingress_url; this._z2mRefresh(true);
+    } catch (e) { this._flash("No se pudo abrir Zigbee2MQTT: " + (e.message || e.code || "error")); }
+  }
+  _z2mHtml() {
+    const Z = this._z2m, h = this._hass, d = this._draft;
+    if (!Z) return `<p class="muted">Conectando con Zigbee2MQTT…</p>`;
+    const bridge = h.states["binary_sensor.zigbee2mqtt_bridge_connection_state"], online = bridge ? bridge.state === "on" : null;
+    const ver = h.states["sensor.zigbee2mqtt_bridge_version"]?.state || (Z.info && Z.info.version) || "—";
+    const pj = !!(Z.info && Z.info.permit_join);
+    const areas = Object.entries(h.areas || {}).map(([id, a]) => [id, a.name]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const coord = (Z.devices || []).find((x) => x.type === "Coordinator");
+    const q = (Z.filter || "").toLowerCase();
+    const list = (Z.devices || []).filter((x) => x.type !== "Coordinator").filter((x) => !q || `${x.friendly_name} ${x.manufacturer || ""} ${x.model_id || ""} ${(x.definition && x.definition.model) || ""}`.toLowerCase().includes(q))
+      .sort((a, b) => a.friendly_name.localeCompare(b.friendly_name, "es"));
+    const rows = list.map((x) => {
+      const { dev, ents } = this._z2mEntities(x.ieee_address);
+      const bat = ents.map((id) => h.states[id]).find((st) => st && st.attributes.device_class === "battery" && Number.isFinite(parseFloat(st.state)));
+      const allNa = ents.length > 0 && ents.every((id) => !h.states[id] || h.states[id].state === "unavailable");
+      let st = ["ok", "En línea"];
+      if (x.disabled) st = ["off", "Desactivado"]; else if (x.interviewing) st = ["todo", "Configurando"]; else if (!x.interview_completed) st = ["todo", "Entrevista incompleta"];
+      else if (!x.supported) st = ["todo", "No soportado"]; else if (allNa) st = ["todo", "Sin conexión"];
+      const cur = ents.length ? (d.rooms[ents[0]] || (h.entities[ents[0]] && h.entities[ents[0]].area_id) || (dev && dev.area_id) || "") : "";
+      const model = (x.definition && x.definition.description) || (x.definition && x.definition.model) || x.model_id || "";
+      const lqi = Z.lqi[x.friendly_name], edit = Z.edit === x.ieee_address;
+      const kind = x.type === "Router" ? "Router" : x.power_source === "Battery" ? "Batería" : "Terminal";
+      return `<div class="zrow">
+        <div class="zn">${edit ? `<input data-act="zname" value="${esc(x.friendly_name)}" maxlength="60" aria-label="Nuevo nombre">`
+          : `<b>${esc(x.friendly_name)}</b>`}<small>${esc([x.manufacturer, model].filter(Boolean).join(" · "))}</small></div>
+        <div class="zi"><span class="pill">${kind}</span>${bat ? `<span class="pill">${Math.round(parseFloat(bat.state))} %</span>` : ""}${lqi != null ? `<span class="pill">LQI ${lqi}</span>` : ""}</div>
+        <div class="zs"><span class="dot ${st[0] === "ok" ? "ok" : st[0] === "off" ? "opt" : "todo"}"></span>${st[1]}</div>
+        <div>${ents.length ? `<select data-act="zroom" data-dev="${esc(x.ieee_address)}" aria-label="Estancia"><option value="">Sin estancia</option>${areas.map(([id, n]) => `<option value="${esc(id)}" ${id === cur ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>` : `<span class="muted">Sin entidades en HA</span>`}</div>
+        <div class="za">${edit ? `<button class="btn sm pri" data-act="zrename" data-n="${esc(x.friendly_name)}">Guardar</button><button class="btn sm" data-act="zcancel">Cancelar</button>`
+          : `<button class="btn sm" data-act="zedit" data-ieee="${esc(x.ieee_address)}">Renombrar</button><button class="btn sm" data-act="zremove" data-n="${esc(x.friendly_name)}">Quitar</button>`}</div></div>`;
+    }).join("");
+    const evs = Z.events.map((e) => `<div class="rrow"><span class="dot ${e.bad ? "todo" : "ok"}"></span><div class="rn">${esc(e.txt)}<small>${new Date(e.t).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</small></div></div>`).join("");
+    return `${Z.err ? `<p class="warn">${esc(Z.err)}</p>` : ""}
+      <h2>Estado de la red</h2>
+      <div class="card"><div class="rrow"><span class="dot ${online === false ? "todo" : "ok"}"></span><div class="rn">Zigbee2MQTT ${online === false ? "desconectado" : "conectado"}<small>Versión ${esc(ver)}${coord ? ` · Coordinador: ${esc((coord.definition && coord.definition.description) || coord.model_id || "—")}` : ""}${Z.devices ? ` · ${Z.devices.length - 1} dispositivos` : ""}</small></div>
+          <button class="btn sm" data-act="zframe">${Z.frame ? "Ocultar Zigbee2MQTT completo" : "Abrir Zigbee2MQTT completo"}</button></div>
+        <div class="rrow"><span class="dot ${pj ? "todo" : "opt"}"></span><div class="rn">Emparejar dispositivos nuevos<small>${pj ? `Abierto: <span class="z2m-count">${this._z2mCountdown()}</span> restante. Pon el dispositivo en modo emparejamiento.` : "Cerrado. Ábrelo y pon el dispositivo en modo emparejamiento."}</small></div>
+          ${pj ? `<button class="btn sm" data-act="zpermit" data-t="0">Detener</button>` : `<button class="btn sm pri" data-act="zpermit" data-t="254">Permitir 4 minutos</button>`}</div></div>
+      ${Z.frame ? `<h2>Zigbee2MQTT completo</h2><p class="muted" style="margin:0 0 10px">Mapa de red, actualizaciones OTA, enlaces y grupos. Es la propia interfaz de Zigbee2MQTT dentro del panel.</p>
+        <iframe class="zframe" src="${esc(Z.frame)}" title="Zigbee2MQTT"></iframe>` : ""}
+      ${evs ? `<h2>Actividad reciente</h2><div class="card">${evs}</div>` : ""}
+      <h2>Dispositivos Zigbee${Z.devices ? ` <span class="muted">${list.length}</span>` : ""}</h2>
+      <label class="fld"><input data-act="zq" value="${esc(Z.filter)}" placeholder="Buscar por nombre, fabricante o modelo…"></label>
+      <div class="card">${!Z.devices ? `<p class="muted" style="margin:0">Leyendo la lista de dispositivos…</p>` : rows || `<p class="muted" style="margin:0">Ningún dispositivo coincide.</p>`}</div>
+      <p class="muted">Renombrar cambia el nombre en Zigbee2MQTT sin tocar los entity_id de Home Assistant, así que tus automatizaciones y paneles no se rompen. La estancia se guarda con «Guardar cambios». La señal (LQI) aparece cuando el dispositivo reporta.</p>`;
   }
 
   /* ---------- inicio ---------- */
@@ -854,7 +1014,8 @@ class CasaPanel extends HTMLElement {
       <div class="card"><div class="row"><button class="btn" data-act="export">Descargar JSON</button><button class="btn" data-act="import">Aplicar JSON pegado</button></div>
         <textarea data-act="json" placeholder="Pega aquí una configuración exportada…"></textarea>
         <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div>`;
-    const tabs = Object.entries(INSTALL_TABS).map(([k, m]) => {
+    P.zigbee = `<div class="z2m">${this._z2mHtml()}</div>`;
+    const tabs = Object.entries(INSTALL_TABS).filter(([k]) => k !== "zigbee" || this._hasZ2m()).map(([k, m]) => {
       const n = { estancias: areas.length, dispositivos: all.length, tipos: d.types.length, termostatos: d.groups.length }[k];
       return `<button class="itab ${this._itab === k ? "on" : ""}" data-act="itab" data-v="${k}">${m.label}${n ? ` <small>${n}</small>` : ""}${k === "resumen" && na.length ? ` <small class="w">${na.length}</small>` : ""}</button>`;
     }).join("");
@@ -1018,6 +1179,20 @@ class CasaPanel extends HTMLElement {
       case "hbg": if (e.target === t) this._closeHist(); break;
       case "hrange": this._hist.range = t.dataset.k; this._loadHist(); break;
       case "happly": this._hist.range = "custom"; this._loadHist(); break;
+      case "zpermit": this._z2mPublish("bridge/request/permit_join", { time: +t.dataset.t }, "permit_join"); break;
+      case "zedit": this._z2m.edit = t.dataset.ieee; this._z2mRefresh(true); { const i = this.shadowRoot.querySelector('[data-act="zname"]'); if (i) { i.focus(); i.select(); } } break;
+      case "zcancel": this._z2m.edit = null; this._z2mRefresh(true); break;
+      case "zrename": {
+        const i = this.shadowRoot.querySelector('[data-act="zname"]'), to = i && i.value.trim();
+        if (!to) { this._flash("Escribe el nuevo nombre"); break; }
+        if (to !== t.dataset.n) this._z2mPublish("bridge/request/device/rename", { from: t.dataset.n, to, homeassistant_rename: false }, "device/rename");
+        this._z2m.edit = null; this._z2mRefresh(true); break;
+      }
+      case "zremove":
+        if (confirm(`¿Quitar «${t.dataset.n}» de la red Zigbee?\n\nSe desemparejará y desaparecerá de Home Assistant. Para volver a usarlo habrá que emparejarlo de nuevo.`))
+          this._z2mPublish("bridge/request/device/remove", { id: t.dataset.n, force: false }, "device/remove");
+        break;
+      case "zframe": this._z2mFrame(); break;
       case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
@@ -1060,6 +1235,7 @@ class CasaPanel extends HTMLElement {
     if (t.type === "range") { this._busy = true; return; }
     const d = this._draft;
     switch (t.dataset.act) {
+      case "zq": this._z2m.filter = t.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this._z2mRefresh(true); }, 200); break;
       case "q": this._q = t.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this._render(); const i = this.shadowRoot.querySelector('[data-act="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); break;
       case "nm": if (t.value.trim()) d.names[t.dataset.id] = t.value.trim(); else delete d.names[t.dataset.id]; this._markDirty(); break;
       case "title": d.title = t.value; this._markDirty(); break;
@@ -1072,6 +1248,7 @@ class CasaPanel extends HTMLElement {
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);
+    else if (act === "zroom") this._z2mRoom(t.dataset.dev, t.value);
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;
     else if (act === "hto" && this._hist) this._hist.to = t.value;
     else if (act === "ticon") { const ty = this._draft.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } }
