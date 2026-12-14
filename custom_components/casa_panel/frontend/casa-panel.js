@@ -385,9 +385,7 @@ class CasaPanel extends HTMLElement {
     const d = this._draft, all = this._allWith(d);
     const q = this._q.toLowerCase();
     const tf = this._tf || "";
-    const filt = all.filter((e) =>
-      (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
-      (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf)));
+    const filt = this._filtered(all);
     // Avisos: solo lo que el usuario vería (o dispositivos reales); los sensores técnicos ocultos sin datos van aparte.
     const na = all.filter((e) => this._unavailable(e) && (e.visible || !(e.dom === "sensor" || e.dom === "binary_sensor")));
     const naHidden = all.filter((e) => this._unavailable(e) && !na.includes(e)).length;
@@ -413,6 +411,12 @@ class CasaPanel extends HTMLElement {
         ${na.length ? `<p class="warn">${na.length} dispositivo${na.length > 1 ? "s" : ""} sin conexión: ${na.slice(0, 8).map((e) => esc(e.name)).join(", ")}${na.length > 8 ? "…" : ""}</p>` : `<p class="ok">Todos los dispositivos responden.</p>`}
         ${naHidden ? `<p class="muted">${naHidden} sensores técnicos sin datos, ocultos por defecto (filtro «Sin datos» para revisarlos).</p>` : ""}
         ${all.some((e) => e.visible && !e.area) ? `<p class="muted">Hay dispositivos visibles sin estancia: asígnalos abajo o en Ajustes › Áreas de HA.</p>` : ""}</div>
+      <h2>Estancias</h2>
+      <div class="card">
+        <div class="chips" style="margin:0 0 12px">${areas.length ? areas.map(([id, n]) => `<span class="pill" style="font-size:13px;padding:3px 10px">${esc(n)} · ${all.filter((e) => (d.rooms[e.id] || "") === id || (!d.rooms[e.id] && e.area === n)).length}</span>`).join("") : `<span class="muted">Aún no hay estancias.</span>`}</div>
+        <div class="row" style="margin:0"><input data-act="newroom" placeholder="Nueva estancia (p. ej. Salón, Cocina…)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <button class="btn pri" data-act="addroom">Crear</button></div>
+        <p class="muted" style="margin:10px 0 0">Se crean como áreas de Home Assistant, así que también las verás en sus ajustes. Después asigna dispositivos abajo, uno a uno o en bloque.</p></div>
       <h2>Dispositivos</h2>
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
       <div class="row" style="flex-wrap:wrap;margin:0 0 10px">
@@ -423,6 +427,8 @@ class CasaPanel extends HTMLElement {
         <span class="muted">${filt.length} en la lista</span><span class="sp"></span>
         <button class="btn sm" data-act="bulk" data-v="0" ${filt.length ? "" : "disabled"}>Ocultar los ${filt.length}</button>
         <button class="btn sm" data-act="bulk" data-v="1" ${filt.length ? "" : "disabled"}>Mostrar los ${filt.length}</button>
+        <select data-act="bulkroom" ${filt.length ? "" : "disabled"} style="width:auto;font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <option value="">Mover los ${filt.length} a…</option>${areas.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("")}<option value="__none">Quitar estancia asignada</option></select>
       </div>
       <div class="card"><div class="tbl"><div class="h">Ver</div><div class="h">Nombre</div><div class="h">Estancia</div><div class="h">Tipo</div>${rows}</div>
         ${filt.length > shown.length ? `<p class="muted">Mostrando ${shown.length} de ${filt.length}. Afina la búsqueda.</p>` : ""}</div>
@@ -430,6 +436,24 @@ class CasaPanel extends HTMLElement {
       <div class="card"><div class="row"><button class="btn" data-act="export">Descargar JSON</button><button class="btn" data-act="import">Aplicar JSON pegado</button></div>
         <textarea data-act="json" placeholder="Pega aquí una configuración exportada…"></textarea>
         <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div></div>`;
+  }
+  _filtered(all) {
+    const q = this._q.toLowerCase(), tf = this._tf || "";
+    return all.filter((e) =>
+      (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
+      (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf)));
+  }
+  async _addRoom(name) {
+    name = (name || "").trim();
+    if (!name) return this._flash("Escribe el nombre de la estancia");
+    const exists = Object.values(this._hass.areas || {}).some((a) => a.name.toLowerCase() === name.toLowerCase());
+    if (exists) return this._flash(`Ya existe «${name}»`);
+    try {
+      await this._hass.callWS({ type: "config/area_registry/create", name });
+      this._flash(`Estancia «${name}» creada`);
+      // hass.areas se actualiza solo en cuanto HA lo notifica: repinta entonces.
+      setTimeout(() => { if (this._view === "instalador") this._render(); }, 700);
+    } catch (e) { this._flash("No se pudo crear: " + (e.message || e.code)); }
   }
   _allWith(cfg) {
     const prev = this._cfg; this._cfg = cfg;
@@ -507,12 +531,14 @@ class CasaPanel extends HTMLElement {
       case "save": this._save(); break;
       case "discard": this._draft = null; this._dirty = false; this._render(); break;
       case "bulk": {
-        const tf = this._tf || "", q = this._q.toLowerCase(), d = this._draft;
-        const ids = this._allWith(d).filter((e) =>
-          (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
-          (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf))).map((e) => e.id);
+        const ids = this._filtered(this._allWith(this._draft)).map((e) => e.id);
         if (ids.length > 20 && !confirm(`¿${t.dataset.v === "1" ? "Mostrar" : "Ocultar"} ${ids.length} dispositivos?`)) break;
         this._setVisibleMany(ids, t.dataset.v === "1"); this._dirty = true; this._render(); break;
+      }
+      case "addroom": {
+        const i = this.shadowRoot.querySelector('[data-act="newroom"]');
+        this._addRoom(i && i.value).then(() => { const j = this.shadowRoot.querySelector('[data-act="newroom"]'); if (j) j.value = ""; });
+        break;
       }
       case "export": this._export(); break;
       case "import": this._import(); break;
@@ -533,6 +559,14 @@ class CasaPanel extends HTMLElement {
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "tf") { this._tf = t.value; this._render(); }
+    else if (act === "bulkroom") {
+      if (!t.value) return;
+      const ids = this._filtered(this._allWith(this._draft)).map((x) => x.id);
+      const label = t.value === "__none" ? "quitar la estancia de" : `mover a «${t.selectedOptions[0].textContent}»`;
+      if (!ids.length || (ids.length > 1 && !confirm(`¿${label[0].toUpperCase() + label.slice(1)} ${ids.length} dispositivos?`))) { t.value = ""; return; }
+      for (const i of ids) { if (t.value === "__none") delete this._draft.rooms[i]; else this._draft.rooms[i] = t.value; }
+      this._dirty = true; this._render();
+    }
     else if (act === "vis") { this._setVisible(id, t.checked); this._markDirty(); }
     else if (act === "rm") { if (t.value) this._draft.rooms[id] = t.value; else delete this._draft.rooms[id]; this._markDirty(); }
     else if (act === "en") { this._draft.energy[t.dataset.k] = t.value || null; this._markDirty(); }

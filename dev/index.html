@@ -46,6 +46,10 @@ const mk = () => ({
   callWS: async (m) => {
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
     if (m.type === "casa_panel/set_config") { stored = JSON.parse(JSON.stringify(m.config)); window.__saved = stored; return { config: stored }; }
+    if (m.type === "config/area_registry/create") {
+      const id = m.name.toLowerCase().replace(/\W+/g, "_"); areas[id] = { name: m.name };
+      setTimeout(() => { el.hass = mk(); }, 50); return { area_id: id, name: m.name };
+    }
     throw new Error("ws? " + m.type);
   },
   callService: async (d, s, data) => {
