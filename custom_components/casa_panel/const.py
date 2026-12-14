@@ -13,4 +13,11 @@ DEFAULT_CONFIG = {
     "names": {},    # entity_id -> nombre personalizado
     "rooms": {},    # entity_id -> area_id (o nombre libre de estancia)
     "energy": {"consumo": None, "solar": None},
+    # Termostatos agrupados: un termostato "virtual" que gobierna varios climate.
+    # [{"id": "g1", "name": "Radiadores", "members": ["climate.a", "climate.b"], "room": "<area_id>"}]
+    "groups": [],
+    # Tipos de dispositivo propios (cada uno es un panel en el menú) y la clasificación manual.
+    # types: [{"id": "t_x", "name": "Radiadores", "icon": "🔥"}]   cats: {entity_id: id_de_tipo}
+    "types": [],
+    "cats": {},
 }

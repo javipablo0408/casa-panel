@@ -30,7 +30,11 @@ const HVAC = {
   dry: "Seco", fan_only: "Ventilar",
 };
 const ACTION = { heating: "Calentando", cooling: "Enfriando", idle: "En reposo", drying: "Secando", fan: "Ventilando", off: "" };
-const DEFAULT_CFG = { title: "Casa", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null } };
+const DEFAULT_CFG = { title: "Casa", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null }, groups: [], types: [], cats: {} };
+const isClimate = (e) => e.dom === "climate" || e.dom === "climate_group";
+const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+const nums = (a) => a.map(Number).filter((n) => Number.isFinite(n));
+const live = (s) => s && s.state !== "unavailable" && s.state !== "unknown";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (v, d = 1) => {
@@ -39,67 +43,106 @@ const num = (v, d = 1) => {
 };
 
 const CSS = `
-:host{display:block;height:100%;background:var(--primary-background-color,#fafafa);color:var(--primary-text-color,#212121);
-  font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif);--c:var(--primary-color,#03a9f4);--b:var(--divider-color,#e0e0e0);
-  --card:var(--card-background-color,#fff);--sec:var(--secondary-text-color,#727272)}
+:host{display:block;height:100%;position:relative;overflow:hidden;color-scheme:dark;
+  --glass:rgba(18,22,28,.42);--glass-strong:rgba(12,14,18,.78);--b:rgba(255,255,255,.18);
+  --text:#f7f8fa;--dim:rgba(247,248,250,.72);--sec:rgba(247,248,250,.48);
+  --c:#5eb4ff;--green:#4fd18b;--warm:#e8a05a;--heat:#e8664a;--danger:#e86a6a;
+  --r:28px;--rs:14px;--card:var(--glass);
+  --font:"Outfit",system-ui,sans-serif;--display:"Instrument Serif",Georgia,serif;
+  font-family:var(--font);color:var(--text);background:#1a1c20;-webkit-font-smoothing:antialiased}
 *{box-sizing:border-box}
-.root{height:100%;display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--b)}
-header h1{font-size:20px;margin:0;font-weight:500;flex:0 0 auto}
-header .sp{flex:1}
-.menu{display:none;border:0;background:none;color:inherit;font-size:22px;cursor:pointer;padding:4px 8px}
-:host([narrow]) .menu{display:block}
-nav{display:flex;gap:6px;overflow-x:auto;padding:8px 12px;background:var(--card);border-bottom:1px solid var(--b)}
-nav button{flex:0 0 auto;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--sec);font:inherit;
-  font-size:14px;padding:8px 14px;border-radius:20px;cursor:pointer;white-space:nowrap}
-nav button.on{background:var(--c);color:#fff}
-nav button:not(.on):hover{background:var(--b)}
-.main{flex:1;overflow:auto;padding:16px}
+button,input,select,textarea{font-family:inherit}
+.bg{position:absolute;inset:0;z-index:0;pointer-events:none;background:
+  radial-gradient(ellipse 90% 60% at 15% 10%,rgba(94,180,255,.14),transparent 50%),
+  radial-gradient(ellipse 70% 50% at 85% 80%,rgba(79,209,139,.10),transparent 45%),
+  linear-gradient(165deg,#1a222c 0%,#12151a 45%,#0c0e12 100%)}
+.root{position:relative;z-index:1;height:100%;display:flex}
+aside{width:236px;flex:0 0 236px;display:flex;flex-direction:column;gap:2px;padding:12px;background:var(--glass-strong);
+  border-right:1px solid var(--b);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);overflow:auto;transition:margin-left .2s,transform .2s}
+aside.closed{margin-left:-236px}
+aside .top{display:flex;justify-content:flex-end;margin-bottom:6px}
+.ni{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:none;color:var(--dim);font-size:15px;font-weight:500;
+  padding:10px 14px;border-radius:var(--rs);cursor:pointer}
+.ni:hover{background:rgba(255,255,255,.07);color:var(--text)}
+.ni.on{background:var(--text);color:#12151a}
+.ni .ic{width:22px;text-align:center;font-size:16px}
+.sec{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--sec);padding:16px 14px 6px}
+.main{flex:1;min-width:0;overflow:auto;padding:14px 20px 28px}
 .wrap{max-width:1100px;margin:0 auto}
-h2{font-size:15px;font-weight:500;color:var(--sec);margin:22px 0 10px;text-transform:uppercase;letter-spacing:.5px}
+.bar{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+.iconbtn{width:42px;height:42px;border-radius:var(--rs);border:1px solid var(--b);background:var(--glass);color:var(--text);font-size:18px;cursor:pointer;
+  backdrop-filter:blur(10px);display:grid;place-items:center}
+.iconbtn:hover{border-color:var(--c)}
+.clock{font-size:15px;color:var(--dim);font-variant-numeric:tabular-nums}
+.who{font-size:13px;color:var(--sec)}
+.sp{flex:1}
+.hero{margin:0 0 22px}
+.hero h1{margin:0;font-family:var(--display);font-size:clamp(2.2rem,5.5vw,3.4rem);font-weight:400;letter-spacing:-.03em;line-height:.95;color:var(--text)}
+.hero p{margin:.55rem 0 0;font-size:1rem;color:var(--dim)}
+.back{display:inline-flex;align-items:center;margin:0 0 10px;padding:.4rem .15rem;border:0;background:none;font-size:.95rem;font-weight:500;color:var(--dim);cursor:pointer}
+.back:hover{color:var(--text)}
+h2{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600;color:var(--text);margin:28px 0 12px;letter-spacing:0}
 h2:first-child{margin-top:0}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:14px;position:relative}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
+.card{background:var(--glass);border:1px solid var(--b);border-radius:var(--r);padding:18px 20px;position:relative;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 12px 40px rgba(0,0,0,.28)}
 .tile{cursor:pointer;text-align:left;font:inherit;color:inherit;display:block;width:100%}
-.tile:hover{border-color:var(--c)}
-.tile .ico{font-size:26px}.tile .v{font-size:22px;font-weight:500;margin-top:6px}.tile .l{font-size:13px;color:var(--sec)}
-.tile .act{margin-top:8px}
+.tile:hover{border-color:rgba(94,180,255,.6)}
+.tile .ico{font-size:20px;opacity:.9}
+.tile .v{font-size:34px;font-weight:300;color:var(--c);margin-top:8px;line-height:1.05}
+.tile .l{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec);margin-top:6px}
+.tile .act{margin-top:12px}
+.room h3{margin:0;font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+.rl{display:flex;align-items:baseline;gap:8px;margin-top:12px;font-size:12px;color:var(--sec)}
+.rl b{font-size:24px;font-weight:300;color:var(--c);margin-right:6px}.rl b.w{color:var(--text)}
+.room .chipsr{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;font-size:13px;color:var(--sec)}
 .ent .top{display:flex;align-items:center;gap:10px}
-.ent .ico{font-size:22px;width:30px;text-align:center}
-.ent .nm{flex:1;min-width:0;font-size:15px;line-height:1.25}
-.ent .nm small{display:block;color:var(--sec);font-size:12px}
+.ent .ico{font-size:16px;width:22px;text-align:center;opacity:.85}
+.ent .nm{flex:1;min-width:0;font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);line-height:1.3}
+.ent .nm small{display:block;font-size:11px;font-weight:400;letter-spacing:.04em;text-transform:none;color:var(--sec);margin-top:2px}
 .ent.na{opacity:.5}
-.val{font-size:20px;font-weight:500;white-space:nowrap}.val small{font-size:13px;color:var(--sec);font-weight:400}
-.sw{width:46px;height:26px;border-radius:13px;border:0;background:var(--b);position:relative;cursor:pointer;flex:0 0 auto;transition:.15s}
-.sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0004;transition:.15s}
-.sw.on{background:var(--c)}.sw.on::after{left:23px}
-input[type=range]{width:100%;margin:12px 0 2px;accent-color:var(--c)}
-.row{display:flex;align-items:center;gap:8px;margin-top:10px}
-.row.c{justify-content:center}
-.btn{border:1px solid var(--b);background:var(--card);color:inherit;font:inherit;font-size:14px;padding:7px 14px;border-radius:18px;cursor:pointer}
-.btn:hover{border-color:var(--c)}.btn.on,.btn.pri{background:var(--c);border-color:var(--c);color:#fff}
-.btn.sm{padding:4px 10px;font-size:13px}.btn[disabled]{opacity:.45;cursor:default}
-.round{width:38px;height:38px;border-radius:50%;padding:0;font-size:20px;line-height:1}
-.set{font-size:26px;font-weight:500;min-width:84px;text-align:center}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.muted{color:var(--sec);font-size:13px}.ok{color:#2e7d32}.warn{color:#e65100}
-.room h3{margin:0 0 6px;font-size:17px;font-weight:500}
-.room .chipsr{display:flex;flex-wrap:wrap;gap:10px;font-size:13px;color:var(--sec)}
+.val{font-size:20px;font-weight:300;white-space:nowrap;color:var(--c)}.val small{font-size:13px;color:var(--sec);font-weight:400}
+.badge{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--sec)}.badge.heat{color:var(--heat)}
+.big{font-weight:200;font-size:68px;line-height:1;color:var(--c);text-align:center;letter-spacing:-.03em;margin:14px 0 4px}
+.big .dec{font-size:.5em}.big .deg{font-size:.42em;vertical-align:top;margin-left:2px;position:relative;top:.15em}
+.sub{text-align:center;font-size:14px;color:var(--dim);margin-bottom:12px}
+.stepper{display:flex;align-items:center;justify-content:space-between;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.03);padding:4px 10px}
+.stepper button{background:none;border:0;color:var(--text);font-size:24px;width:44px;height:44px;cursor:pointer;border-radius:10px}
+.stepper button:hover{background:rgba(255,255,255,.08)}
+.stepper .set{font-size:24px;font-weight:500}
+.cap{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--sec);text-align:center;margin-top:8px}
+.sw{width:46px;height:26px;border-radius:13px;border:1px solid var(--b);background:rgba(255,255,255,.08);position:relative;cursor:pointer;flex:0 0 auto;transition:.15s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--text);box-shadow:0 1px 3px #0006;transition:.15s}
+.sw.on{background:var(--c);border-color:var(--c)}.sw.on::after{left:23px;background:#06121f}
+input[type=range]{width:100%;margin:14px 0 2px;accent-color:var(--c)}
+.row{display:flex;align-items:center;gap:8px;margin-top:12px}.row.c{justify-content:center}
+.btn{border:1px solid var(--b);background:rgba(255,255,255,.04);color:var(--text);font-size:14px;padding:8px 16px;border-radius:999px;cursor:pointer}
+.btn:hover{border-color:var(--c)}
+.btn.on{background:var(--text);border-color:var(--text);color:#12151a}
+.btn.pri{background:var(--c);border-color:var(--c);color:#06121f;font-weight:500}
+.btn.sm{padding:5px 12px;font-size:13px}.btn[disabled]{opacity:.4;cursor:default}
+.round{width:42px;height:42px;border-radius:50%;padding:0;font-size:18px;line-height:1}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.muted{color:var(--sec);font-size:13px}.ok{color:var(--green)}.warn{color:var(--warm)}
 .empty{text-align:center;color:var(--sec);padding:40px 10px}
-.back{margin-bottom:12px}
-/* instalador */
-.inst .bar{position:sticky;top:-16px;z-index:2;background:var(--primary-background-color,#fafafa);padding:10px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.fld{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-size:13px;color:var(--sec)}
-.fld input,.fld select,.inst textarea,.tbl input,.tbl select{font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:var(--primary-text-color,#212121);min-width:0;width:100%}
-.inst textarea{height:110px;font-family:monospace;font-size:12px}
+.inst .bar{position:sticky;top:-6px;z-index:2;background:var(--glass-strong);border:1px solid var(--b);border-radius:var(--rs);padding:10px 14px;gap:8px;flex-wrap:wrap;backdrop-filter:blur(14px)}
+.fld{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-size:12px;letter-spacing:.06em;color:var(--sec)}
+.fld input,.fld select,.inst textarea,.tbl input,.tbl select{font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:10px;background:rgba(255,255,255,.05);color:var(--text);min-width:0;width:100%}
+.inst textarea{height:110px;font-family:ui-monospace,monospace;font-size:12px}
+option{background:#1a1c20;color:#f7f8fa}
 .tbl{display:grid;grid-template-columns:34px minmax(120px,1.2fr) minmax(120px,1.4fr) minmax(110px,1fr);gap:6px 8px;align-items:center;font-size:13px}
-.tbl .h{color:var(--sec);font-size:12px;text-transform:uppercase}
+.tbl .h{color:var(--sec);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
 .tbl .id{color:var(--sec);font-size:11px;word-break:break-all}
 .tbl .nmcell{display:flex;flex-direction:column;gap:2px}
-.pill{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:var(--b);color:var(--sec)}
-.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9}
-@media(max-width:700px){.tbl{grid-template-columns:30px 1fr}.tbl .h{display:none}.tbl>*:nth-child(4n+3),.tbl>*:nth-child(4n+4){grid-column:2}}
+.pill{display:inline-block;font-size:11px;padding:2px 9px;border-radius:9px;background:rgba(255,255,255,.08);color:var(--dim)}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--glass-strong);border:1px solid var(--b);color:var(--text);padding:10px 18px;border-radius:12px;font-size:14px;z-index:9;backdrop-filter:blur(12px)}
+@media(max-width:899px){
+  aside{position:absolute;left:0;top:0;bottom:0;z-index:6;box-shadow:0 0 40px rgba(0,0,0,.5)}
+  aside.closed{margin-left:0;transform:translateX(-105%);box-shadow:none}
+  .main{padding:12px 14px 24px}
+}
+@media(max-width:700px){.tbl{grid-template-columns:30px 1fr}.tbl .h{display:none}.tbl>*:nth-child(4n+3),.tbl>*:nth-child(4n+4){grid-column:2}.big{font-size:56px}}
 `;
 
 class CasaPanel extends HTMLElement {
@@ -122,6 +165,21 @@ class CasaPanel extends HTMLElement {
   }
 
   /* ---------- ciclo de vida ---------- */
+  connectedCallback() {
+    // Antes del primer pintado el host es «inline» y mide 0: lo fijamos aquí (en el constructor no se pueden añadir atributos).
+    this.style.display = "block"; this.style.height = "100%";
+    // Las tipografías deben declararse en el documento (dentro del shadow DOM los navegadores ignoran @font-face).
+    if (!document.getElementById("casa-panel-fonts")) {
+      const l = document.createElement("link");
+      l.id = "casa-panel-fonts"; l.rel = "stylesheet";
+      l.href = "https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400;500;600;700&family=Instrument+Serif&display=swap";
+      document.head.appendChild(l);
+    }
+    this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
+  }
+  disconnectedCallback() { clearInterval(this._clk); }
+  _wide() { return (this.getBoundingClientRect().width || window.innerWidth) >= 900; }
+  _clock() { return new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }); }
   set hass(h) {
     const first = !this._hass;
     this._hass = h;
@@ -174,6 +232,13 @@ class CasaPanel extends HTMLElement {
       default: return "otros";
     }
   }
+  /** Categorías = las de serie + los tipos creados por el instalador (cada una es un panel). */
+  _catDefs(cfg = this._cfg) {
+    const out = { ...CATS };
+    for (const t of cfg.types || []) out[t.id] = { label: t.name || "Sin nombre", icon: t.icon || "📦", custom: true };
+    return out;
+  }
+  _catOrder(cfg = this._cfg) { return [...CAT_ORDER, ...(cfg.types || []).map((t) => t.id)]; }
   /** Lista todas las entidades soportadas con su visibilidad calculada. */
   _all() {
     const h = this._hass, c = this._cfg, out = [];
@@ -182,23 +247,58 @@ class CasaPanel extends HTMLElement {
     for (const id in h.states) {
       if (id.startsWith("climate.")) { const d = h.entities?.[id]?.device_id; if (d) climateDevices.add(d); }
     }
+    const grouped = new Set((c.groups || []).flatMap((g) => g.members || []));
+    const defs = this._catDefs();
     for (const id in h.states) {
       const dom = id.slice(0, id.indexOf("."));
       if (!SUPPORTED.has(dom)) continue;
       const st = h.states[id], dc = st.attributes.device_class, reg = h.entities?.[id];
-      const cat = this._category(dom, dc);
+      const catAuto = this._category(dom, dc);
+      const forced = c.cats && c.cats[id] && defs[c.cats[id]] ? c.cats[id] : null;
+      const cat = forced || catAuto;
       const isSensor = dom === "sensor" || dom === "binary_sensor";
-      const relevant = !(isSensor && cat === "otros");
+      const relevant = !!forced || !(isSensor && catAuto === "otros");
       const noData = st.state === "unavailable" || st.state === "unknown";
       const dup = dom === "sensor" && SENSOR_CLIMA.includes(dc) && climateDevices.has(reg?.device_id);
       // Por defecto NO se muestran: ocultas, de diagnóstico/config, sensores sin datos o duplicados.
       // (Luces, termostatos, persianas… sin conexión sí se muestran, como «No disponible».)
-      const byDefault = !reg?.hidden && !reg?.entity_category && relevant && !(isSensor && noData) && !dup;
+      // Los termostatos que forman parte de un grupo se sustituyen por el grupo (si no, saldrían duplicados).
+      const byDefault = !reg?.hidden && !reg?.entity_category && relevant && !(isSensor && noData) && !dup && !grouped.has(id);
       const visible = c.hidden.includes(id) ? false : c.shown.includes(id) ? true : byDefault;
-      out.push({ id, dom, st, cat, byDefault, visible, name: this._name(id, st), area: this._area(id) });
+      out.push({ id, dom, st, cat, catAuto, byDefault, visible, name: this._name(id, st), area: this._area(id) });
     }
+    for (const g of c.groups || []) { const ge = this._groupEntity(g); if (ge) out.push(ge); }
     return out.sort((a, b) => a.name.localeCompare(b.name, "es"));
   }
+  /** Termostato agrupado: una entidad «virtual» que resume a sus miembros y los gobierna a la vez. */
+  _groupEntity(g) {
+    const h = this._hass, ms = (g.members || []).filter((id) => h.states[id]);
+    if (!ms.length) return null;
+    const on = ms.map((id) => h.states[id]).filter(live);
+    const cur = mean(nums(on.map((s) => s.attributes.current_temperature)));
+    // Consigna: media de los que están encendidos (si todos apagados, de todos), a pasos de 0,5.
+    const calling = on.filter((s) => s.state !== "off");
+    let tv = nums(calling.map((s) => s.attributes.temperature));
+    if (!tv.length) tv = nums(on.map((s) => s.attributes.temperature));
+    const tgt = tv.length ? Math.round(mean(tv) * 2) / 2 : undefined;
+    const sets = on.map((s) => s.attributes.hvac_modes || []);
+    const modes = sets.length ? sets[0].filter((m) => sets.every((x) => x.includes(m))) : [];
+    const states = new Set(on.map((s) => s.state));
+    const state = !on.length ? "unavailable" : states.size === 1 ? [...states][0] : "mixed";
+    const acts = on.map((s) => s.attributes.hvac_action);
+    const action = acts.includes("heating") ? "heating" : acts.includes("cooling") ? "cooling" : acts.includes("idle") ? "idle" : undefined;
+    const hum = mean(nums(on.map((s) => s.attributes.current_humidity)));
+    const step = Math.max(0.5, ...on.map((s) => Number(s.attributes.target_temp_step) || 0.5));
+    const id = "group:" + g.id;
+    return {
+      id, dom: "climate_group", cat: this._cfg.cats?.["group:" + g.id] && this._catDefs()[this._cfg.cats["group:" + g.id]] ? this._cfg.cats["group:" + g.id] : "clima", byDefault: true, visible: true, virtual: true, group: g,
+      name: g.name || "Grupo", area: g.room ? (h.areas?.[g.room]?.name || g.room) : this._area(ms[0]),
+      st: { entity_id: id, state, attributes: { friendly_name: g.name, current_temperature: cur ?? undefined, temperature: tgt, hvac_modes: modes,
+        hvac_action: action, current_humidity: hum ?? undefined, target_temp_step: step, members: ms.length, members_on: on.length } },
+    };
+  }
+  /** Miembros de un grupo que ahora mismo responden. */
+  _liveMembers(g) { return (g.members || []).filter((id) => live(this._hass.states[id])); }
   _visible() { return this._all().filter((e) => e.visible); }
   _unavailable(e) { return e.st.state === "unavailable" || e.st.state === "unknown"; }
 
@@ -206,7 +306,7 @@ class CasaPanel extends HTMLElement {
   _entitiesForView() {
     const v = this._visible();
     if (this._view === "inicio") return this._room === null ? v : v.filter((e) => (e.area || "Sin asignar") === this._room);
-    if (CATS[this._view]) return v.filter((e) => e.cat === this._view);
+    if (this._catDefs()[this._view]) return v.filter((e) => e.cat === this._view);
     return [];
   }
   _signature() {
@@ -228,20 +328,38 @@ class CasaPanel extends HTMLElement {
     const top = sc ? sc.scrollTop : 0;
     this._sig = this._signature();
     const all = this._visible();
-    const cats = CAT_ORDER.filter((k) => all.some((e) => e.cat === k));
+    const defs = this._catDefs();
+    const cats = this._catOrder().filter((k) => all.some((e) => e.cat === k));
     if (this._view !== "inicio" && this._view !== "instalador" && !cats.includes(this._view)) this._view = "inicio";
-    const tabs = ["inicio", ...cats].map((k) =>
-      `<button class="${this._view === k ? "on" : ""}" data-act="nav" data-v="${k}">${CATS[k].icon} ${CATS[k].label}</button>`).join("") +
-      (this._admin ? `<button class="${this._view === "instalador" ? "on" : ""}" data-act="nav" data-v="instalador">🛠️ Instalador</button>` : "");
-    let body;
-    if (this._view === "instalador") body = this._renderInstaller();
-    else if (this._view === "inicio") body = this._renderHome(all);
-    else body = this._renderCategory(all.filter((e) => e.cat === this._view));
-    this.shadowRoot.innerHTML = `<style>${CSS}</style><div class="root">
-      <header><button class="menu" data-act="menu" aria-label="Menú">☰</button><h1>${esc(this._cfg.title)}</h1><span class="sp"></span>
-      <span class="muted">${esc(this._hass.user?.name || "")}</span></header>
-      <nav>${tabs}</nav>
-      <div class="main"><div class="wrap">${this._error ? `<p class="warn">${esc(this._error)}</p>` : ""}${body}</div></div>
+    this._navOpen ??= this._wide();
+    const byRoom = (n) => (n === "Sin asignar" ? 1 : 0);
+    const roomNames = [...new Set(all.map((e) => e.area || "Sin asignar"))].sort((x, y) => byRoom(x) - byRoom(y) || x.localeCompare(y, "es"));
+    const item = (act, attrs, icon, label, on) => `<button class="ni ${on ? "on" : ""}" data-act="${act}" ${attrs}>${icon ? `<span class="ic">${icon}</span>` : ""}${label}</button>`;
+    const side = item("nav", 'data-v="inicio"', "🏠", "Inicio", this._view === "inicio" && this._room === null) +
+      cats.map((k) => item("nav", `data-v="${k}"`, defs[k].icon, esc(defs[k].label), this._view === k)).join("") +
+      (roomNames.length ? `<div class="sec">Estancias</div>` + roomNames.map((n) => item("room", `data-r="${esc(n)}"`, "", esc(n), this._view === "inicio" && this._room === n)).join("") : "") +
+      (this._admin ? `<div class="sec">Ajustes</div>` + item("nav", 'data-v="instalador"', "🛠️", "Instalador", this._view === "instalador") : "");
+    let body, hero;
+    const back = (act, attrs) => `<button class="back" data-act="${act}" ${attrs}>← Inicio</button>`;
+    if (this._view === "instalador") {
+      body = this._renderInstaller();
+      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>Instalador</h1><p>Configura qué se muestra y cómo</p></div>`;
+    } else if (this._view === "inicio" && this._room !== null) {
+      body = this._renderRoom(all.filter((e) => (e.area || "Sin asignar") === this._room));
+      hero = back("room", 'data-r=""') + `<div class="hero"><h1>${esc(this._room)}</h1><p>Estancia</p></div>`;
+    } else if (this._view === "inicio") {
+      body = this._renderHome(all);
+      hero = `<div class="hero"><h1>${esc(this._cfg.title)}</h1><p>${esc(((d) => d.charAt(0).toUpperCase() + d.slice(1))(new Date().toLocaleDateString("es", { weekday: "long", day: "numeric", month: "long" })))}</p></div>`;
+    } else {
+      body = this._renderCategory(all.filter((e) => e.cat === this._view));
+      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>${esc(defs[this._view].label)}</h1><p>Todas las estancias</p></div>`;
+    }
+    this.shadowRoot.innerHTML = `<style>${CSS}</style><div class="bg"></div><div class="root">
+      <aside class="${this._navOpen ? "" : "closed"}"><div class="top"><button class="iconbtn" data-act="side" aria-label="Cerrar menú">✕</button></div>${side}</aside>
+      <div class="main"><div class="wrap">
+        <div class="bar">${this.hasAttribute("narrow") ? `<button class="iconbtn" data-act="menu" aria-label="Menú de Home Assistant">⌂</button>` : ""}
+          <button class="iconbtn" data-act="side" aria-label="Menú">☰</button><span class="clock">${this._clock()}</span><span class="sp"></span><span class="who">${esc(this._hass.user?.name || "")}</span></div>
+        ${hero}${this._error ? `<p class="warn">${esc(this._error)}</p>` : ""}${body}</div></div>
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>`;
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
@@ -261,7 +379,7 @@ class CasaPanel extends HTMLElement {
     }
     const clima = by("clima");
     if (clima.length) {
-      const temps = clima.map((e) => (e.dom === "sensor" && e.st.attributes.device_class === "temperature" ? parseFloat(e.st.state) : e.dom === "climate" ? parseFloat(e.st.attributes.current_temperature) : NaN)).filter(Number.isFinite);
+      const temps = clima.map((e) => (e.dom === "sensor" && e.st.attributes.device_class === "temperature" ? parseFloat(e.st.state) : isClimate(e) ? parseFloat(e.st.attributes.current_temperature) : NaN)).filter(Number.isFinite);
       tiles.push(this._tile("🌡️", temps.length ? `${num(temps.reduce((a, b) => a + b, 0) / temps.length)}°` : "—", "temperatura media", "clima"));
     }
     const per = by("persianas");
@@ -281,6 +399,10 @@ class CasaPanel extends HTMLElement {
         by("energia").find((e) => e.st.attributes.device_class === "power" && Number.isFinite(parseFloat(e.st.state)))?.st;
       tiles.push(this._tile("⚡", p ? this._fmtPower(p) : "—", "consumo actual", "energia"));
     }
+    for (const t of this._cfg.types || []) {
+      const es = by(t.id);
+      if (es.length) tiles.push(this._tile(t.icon || "📦", String(es.length), t.name, t.id));
+    }
     const rooms = {};
     all.forEach((e) => (rooms[e.area || "Sin asignar"] ||= []).push(e));
     const names = Object.keys(rooms).sort((a, b) => (a === "Sin asignar") - (b === "Sin asignar") || a.localeCompare(b, "es"));
@@ -294,14 +416,17 @@ class CasaPanel extends HTMLElement {
     const chips = [];
     const l = ents.filter((e) => e.cat === "luces");
     if (l.length) chips.push(`💡 ${l.filter((e) => e.st.state === "on").length}/${l.length}`);
-    const t = ents.find((e) => e.cat === "clima" && (e.dom === "climate" ? e.st.attributes.current_temperature != null : e.st.attributes.device_class === "temperature"));
-    const tv = t && num(t.dom === "climate" ? t.st.attributes.current_temperature : t.st.state);
-    if (tv !== null && tv !== undefined && tv !== false) chips.push(`🌡️ ${tv}°`);
     const p = ents.filter((e) => e.cat === "persianas");
     if (p.length) chips.push(`🪟 ${p.filter((e) => e.st.state === "open").length}/${p.length}`);
     const a = ents.filter((e) => e.cat === "accesos" && this._isOpen(e));
     if (a.length) chips.push(`🔓 ${a.length}`);
-    return `<div class="card tile room" data-act="room" data-r="${esc(name)}"><h3>${esc(name)}</h3><div class="chipsr">${chips.join("<span>·</span>") || `<span>${ents.length} dispositivos</span>`}</div></div>`;
+    const f1 = (v) => (v !== null && v !== undefined && v !== "" && Number.isFinite(+v) ? (+v).toFixed(1).replace(".", ",") + "°" : null);
+    const cl = ents.find((e) => isClimate(e) && e.st.attributes.current_temperature != null);
+    const sn = ents.find((e) => !isClimate(e) && e.cat === "clima" && e.st.attributes.device_class === "temperature" && Number.isFinite(parseFloat(e.st.state)));
+    const real = cl ? f1(cl.st.attributes.current_temperature) : sn ? f1(sn.st.state) : null;
+    const cons = cl ? f1(cl.st.attributes.temperature) : null;
+    const rl = real ? `<div class="rl">Real <b>${real}</b>${cons ? `Consigna <b class="w">${cons}</b>` : ""}</div>` : "";
+    return `<div class="card tile room" data-act="room" data-r="${esc(name)}"><h3>${esc(name)}</h3>${rl}<div class="chipsr">${chips.join("<span>·</span>") || (rl ? "" : `<span>${ents.length} dispositivos</span>`)}</div></div>`;
   }
   _isOpen(e) {
     const s = e.st.state;
@@ -311,8 +436,7 @@ class CasaPanel extends HTMLElement {
     return false;
   }
   _renderRoom(ents) {
-    return `<button class="btn back" data-act="room" data-r="">← Inicio</button><h2>${esc(this._room)}</h2>
-      ${ents.length ? `<div class="grid">${ents.map((e) => this._entity(e)).join("")}</div>` : `<div class="empty">Sin dispositivos.</div>`}`;
+    return `${ents.length ? `<div class="grid">${ents.map((e) => this._entity(e)).join("")}</div>` : `<div class="empty">Sin dispositivos.</div>`}`;
   }
   _renderCategory(ents) {
     if (!ents.length) return `<div class="empty">Nada que mostrar aquí.</div>`;
@@ -331,7 +455,7 @@ class CasaPanel extends HTMLElement {
   }
   _entity(e) {
     const { id, dom, st } = e, a = st.attributes, na = this._unavailable(e);
-    const icon = { light: "💡", climate: "🌡️", water_heater: "🚿", cover: "🪟", lock: "🔐", switch: "🔌", fan: "🌀", input_boolean: "🔘", scene: "🎬", script: "▶️", media_player: "🎵", sensor: "📟", binary_sensor: "👁️" }[dom];
+    const icon = { light: "💡", climate: "🌡️", climate_group: "🌡️", water_heater: "🚿", cover: "🪟", lock: "🔐", switch: "🔌", fan: "🌀", input_boolean: "🔘", scene: "🎬", script: "▶️", media_player: "🎵", sensor: "📟", binary_sensor: "👁️" }[dom];
     let right = "", body = "";
     const toggle = (on) => `<button class="sw ${on ? "on" : ""}" data-act="toggle" data-id="${esc(id)}" aria-label="Alternar"></button>`;
     if (na) right = `<span class="muted">No disponible</span>`;
@@ -356,18 +480,24 @@ class CasaPanel extends HTMLElement {
         <button class="btn round" data-act="cover" data-s="stop_cover" data-id="${esc(id)}" aria-label="Parar">■</button>
         <button class="btn round" data-act="cover" data-s="close_cover" data-id="${esc(id)}" aria-label="Cerrar">▼</button></div>` +
         (a.current_position != null ? `<input type="range" min="0" max="100" value="${a.current_position}" data-act="pos" data-id="${esc(id)}" aria-label="Posición">` : "");
-    } else if (dom === "climate" || dom === "water_heater") {
-      const cur = a.current_temperature != null ? `${num(a.current_temperature)}°` : "";
-      right = `<span class="val">${cur}</span>`;
+    } else if (dom === "climate" || dom === "climate_group" || dom === "water_heater") {
       const act = ACTION[a.hvac_action] ?? "";
+      right = act ? `<span class="badge ${a.hvac_action === "heating" ? "heat" : ""}">${act}</span>` : "";
+      const curN = a.current_temperature != null ? Number(a.current_temperature) : NaN;
+      if (Number.isFinite(curN)) {
+        const [ent, dec] = curN.toFixed(1).split(".");
+        body = `<div class="big">${ent}<span class="dec">,${dec}</span><span class="deg">°</span></div>`;
+        if (a.current_humidity != null) body += `<div class="sub">Humedad ${num(a.current_humidity, 0)} %</div>`;
+      }
       if (a.temperature != null) {
-        body = `<div class="row c"><button class="btn round" data-act="temp" data-d="-1" data-id="${esc(id)}" aria-label="Bajar">−</button>
-          <div class="set">${num(a.temperature)}°</div><button class="btn round" data-act="temp" data-d="1" data-id="${esc(id)}" aria-label="Subir">+</button></div>`;
+        body += `<div class="stepper"><button data-act="temp" data-d="-1" data-id="${esc(id)}" aria-label="Bajar">−</button>
+          <span class="set">${Number(a.temperature).toFixed(1).replace(".", ",")}°</span><button data-act="temp" data-d="1" data-id="${esc(id)}" aria-label="Subir">+</button></div><div class="cap">Consigna</div>`;
       }
-      if (dom === "climate" && (a.hvac_modes || []).length) {
-        body += `<div class="chips">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
+      if ((dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
+        body += `<div class="chips" style="justify-content:center">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
       }
-      if (act) body += `<div class="muted" style="margin-top:8px">${act}</div>`;
+      const info = [dom === "climate_group" ? `${a.members} termostato${a.members > 1 ? "s" : ""}${a.members_on < a.members ? ` (${a.members - a.members_on} sin conexión)` : ""}${st.state === "mixed" ? " · modos distintos" : ""}` : ""].filter(Boolean);
+      if (info.length) body += `<div class="muted" style="margin-top:10px;text-align:center">${info.join(" · ")}</div>`;
     } else if (dom === "sensor") {
       const dc = a.device_class;
       right = `<span class="val">${dc === "power" ? this._fmtPower(st) : `${esc(num(st.state) ?? st.state)} <small>${esc(a.unit_of_measurement || "")}</small>`}</span>`;
@@ -382,7 +512,9 @@ class CasaPanel extends HTMLElement {
   /* ---------- instalador ---------- */
   _renderInstaller() {
     if (!this._draft) { this._draft = JSON.parse(JSON.stringify(this._cfg)); this._dirty = false; }
-    const d = this._draft, all = this._allWith(d);
+    const d = this._draft, all = this._allWith(d).filter((e) => !e.virtual);
+    d.groups ||= []; d.types ||= []; d.cats ||= {};
+    const defs = this._catDefs(d);
     const q = this._q.toLowerCase();
     const tf = this._tf || "";
     const filt = this._filtered(all);
@@ -397,7 +529,7 @@ class CasaPanel extends HTMLElement {
       <input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""} aria-label="Mostrar">
       <div class="nmcell"><input data-act="nm" data-id="${esc(e.id)}" value="${esc(d.names[e.id] || "")}" placeholder="${esc(e.st.attributes.friendly_name || e.id)}"><span class="id">${esc(e.id)}</span></div>
       <select data-act="rm" data-id="${esc(e.id)}">${opt(areas, d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>
-      <div><span class="pill">${CATS[e.cat].label}</span> ${this._unavailable(e) ? `<span class="pill warn">sin datos</span>` : ""}</div>`).join("");
+      <div><select data-act="ct" data-id="${esc(e.id)}"><option value="">Auto (${esc(defs[e.catAuto]?.label || "")})</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}" ${d.cats[e.id] === k ? "selected" : ""}>${esc(defs[k].icon)} ${esc(defs[k].label)}</option>`).join("")}</select>${this._unavailable(e) ? ` <span class="pill warn">sin datos</span>` : ""}</div>`).join("");
     return `<div class="inst">
       <div class="bar"><button class="btn pri" data-act="save" ${this._dirty ? "" : "disabled"}>Guardar cambios</button>
         <button class="btn" data-act="discard" ${this._dirty ? "" : "disabled"}>Descartar</button>
@@ -417,11 +549,37 @@ class CasaPanel extends HTMLElement {
         <div class="row" style="margin:0"><input data-act="newroom" placeholder="Nueva estancia (p. ej. Salón, Cocina…)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="addroom">Crear</button></div>
         <p class="muted" style="margin:10px 0 0">Se crean como áreas de Home Assistant, así que también las verás en sus ajustes. Después asigna dispositivos abajo, uno a uno o en bloque.</p></div>
+      <h2>Tipos de dispositivo (paneles)</h2>
+      <p class="muted" style="margin:0 0 10px">Cada tipo es un panel del menú. Los de serie se detectan solos; crea los tuyos (p. ej. «Radiadores», «Aerotermia») y clasifica en ellos tus dispositivos en la lista de abajo, uno a uno o en bloque.</p>
+      <div class="card">
+        <div class="chips" style="margin:0 0 12px">${CAT_ORDER.map((k) => `<span class="pill" style="font-size:13px;padding:3px 10px">${CATS[k].icon} ${CATS[k].label} · de serie</span>`).join("")}</div>
+        ${d.types.map((t) => `<div class="row" style="margin:0 0 8px">
+          <input data-act="ticon" data-tid="${esc(t.id)}" value="${esc(t.icon || "")}" maxlength="4" aria-label="Icono" style="width:56px;text-align:center;font:inherit;font-size:18px;padding:6px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <input data-act="tname" data-tid="${esc(t.id)}" value="${esc(t.name)}" maxlength="40" aria-label="Nombre del tipo" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <span class="muted">${all.filter((e) => e.cat === t.id).length} disp.</span>
+          <button class="btn sm" data-act="tdel" data-tid="${esc(t.id)}">Eliminar</button></div>`).join("")}
+        <div class="row" style="margin:0">
+          <input data-act="newtypeicon" value="📦" maxlength="4" aria-label="Icono" style="width:56px;text-align:center;font:inherit;font-size:18px;padding:6px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <input data-act="newtypename" placeholder="Nuevo tipo (p. ej. Radiadores)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <button class="btn pri" data-act="typeadd">Crear tipo</button></div>
+      </div>
+      <h2>Termostatos agrupados</h2>
+      <p class="muted" style="margin:0 0 10px">Une varios termostatos en uno solo: se muestra la temperatura media y, al cambiar la consigna o el modo, se aplica a todos. Los termostatos agrupados dejan de aparecer sueltos.</p>
+      ${d.groups.map((g) => `<div class="card" style="margin-bottom:10px">
+        <div class="row" style="margin:0 0 10px;flex-wrap:wrap">
+          <input data-act="gname" data-gid="${esc(g.id)}" value="${esc(g.name)}" placeholder="Nombre (p. ej. Radiadores)" maxlength="60" style="flex:1;min-width:150px;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <select data-act="groom" data-gid="${esc(g.id)}" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">${opt(areas, g.room || "", "Estancia: automática")}</select>
+          <select data-act="gtype" data-gid="${esc(g.id)}" style="width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit"><option value="">Tipo: Clima (auto)</option>${this._catOrder(d).filter((k) => k !== "clima").map((k) => `<option value="${esc(k)}" ${d.cats["group:" + g.id] === k ? "selected" : ""}>${esc(defs[k].icon)} ${esc(defs[k].label)}</option>`).join("")}</select>
+          <button class="btn sm" data-act="gdel" data-gid="${esc(g.id)}">Eliminar</button></div>
+        <div class="muted" style="margin-bottom:6px">Termostatos que lo forman (${g.members.length}):</div>
+        <div class="chips" style="margin:0">${all.filter((e) => e.dom === "climate").map((c) => `<label class="pill" style="font-size:13px;padding:4px 10px;cursor:pointer;${g.members.includes(c.id) ? "background:var(--c);color:#fff" : ""}"><input type="checkbox" data-act="gmem" data-gid="${esc(g.id)}" data-id="${esc(c.id)}" ${g.members.includes(c.id) ? "checked" : ""} style="display:none">${esc(c.name)}${c.area ? ` · ${esc(c.area)}` : ""}</label>`).join("") || `<span class="muted">No hay termostatos.</span>`}</div>
+      </div>`).join("")}
+      <button class="btn" data-act="gnew">＋ Nuevo termostato agrupado</button>
       <h2>Dispositivos</h2>
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
       <div class="row" style="flex-wrap:wrap;margin:0 0 10px">
         <select data-act="tf" style="width:auto;font:inherit;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
-          ${[["", "Todos"], ["_visible", "Solo visibles"], ["_hidden", "Solo ocultos"], ["_nodata", "Sin datos"], ...CAT_ORDER.map((k) => [k, CATS[k].label])]
+          ${[["", "Todos"], ["_visible", "Solo visibles"], ["_hidden", "Solo ocultos"], ["_nodata", "Sin datos"], ...this._catOrder(d).map((k) => [k, this._catDefs(d)[k].label])]
             .map(([v, l]) => `<option value="${v}" ${v === tf ? "selected" : ""}>${l}</option>`).join("")}
         </select>
         <span class="muted">${filt.length} en la lista</span><span class="sp"></span>
@@ -429,6 +587,8 @@ class CasaPanel extends HTMLElement {
         <button class="btn sm" data-act="bulk" data-v="1" ${filt.length ? "" : "disabled"}>Mostrar los ${filt.length}</button>
         <select data-act="bulkroom" ${filt.length ? "" : "disabled"} style="width:auto;font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <option value="">Mover los ${filt.length} a…</option>${areas.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("")}<option value="__none">Quitar estancia asignada</option></select>
+        <select data-act="bulktype" ${filt.length ? "" : "disabled"} style="width:auto;font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+          <option value="">Clasificar los ${filt.length} como…</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}">${esc(defs[k].icon)} ${esc(defs[k].label)}</option>`).join("")}<option value="__auto">Automático</option></select>
       </div>
       <div class="card"><div class="tbl"><div class="h">Ver</div><div class="h">Nombre</div><div class="h">Estancia</div><div class="h">Tipo</div>${rows}</div>
         ${filt.length > shown.length ? `<p class="muted">Mostrando ${shown.length} de ${filt.length}. Afina la búsqueda.</p>` : ""}</div>
@@ -439,7 +599,7 @@ class CasaPanel extends HTMLElement {
   }
   _filtered(all) {
     const q = this._q.toLowerCase(), tf = this._tf || "";
-    return all.filter((e) =>
+    return all.filter((e) => !e.virtual &&
       (!q || e.id.includes(q) || e.name.toLowerCase().includes(q) || e.area.toLowerCase().includes(q)) &&
       (!tf || (tf === "_nodata" ? this._unavailable(e) : tf === "_visible" ? e.visible : tf === "_hidden" ? !e.visible : e.cat === tf)));
   }
@@ -498,6 +658,12 @@ class CasaPanel extends HTMLElement {
       d.names = Object.fromEntries(Object.entries(j.names || {}).filter(([k]) => ex(k)));
       d.rooms = Object.fromEntries(Object.entries(j.rooms || {}).filter(([k]) => ex(k)));
       d.energy = { consumo: ex(j.energy?.consumo) ? j.energy.consumo : null, solar: ex(j.energy?.solar) ? j.energy.solar : null };
+      d.types = (Array.isArray(j.types) ? j.types : []).filter((x) => x && x.id && x.name).map((x) => ({ id: String(x.id), name: String(x.name), icon: String(x.icon || "📦") }));
+      const okTypes = new Set([...CAT_ORDER, ...d.types.map((x) => x.id)]);
+      d.cats = Object.fromEntries(Object.entries(j.cats || {}).filter(([k, v]) => (ex(k) || k.startsWith("group:")) && okTypes.has(v)));
+      d.groups = (Array.isArray(j.groups) ? j.groups : [])
+        .map((g) => ({ id: String(g.id || "g" + Math.random().toString(36).slice(2, 7)), name: String(g.name || "Grupo"), room: String(g.room || ""), members: (g.members || []).filter(ex) }))
+        .filter((g) => g.members.length);
       this._dirty = true; this._render(); this._flash("Importado: revisa y pulsa Guardar");
     } catch { this._flash("JSON no válido"); }
   }
@@ -511,8 +677,11 @@ class CasaPanel extends HTMLElement {
     switch (act) {
       case "nav":
         if (t.tagName === "BUTTON" && t.classList.contains("btn")) break;
-        this._view = t.dataset.v; this._room = null; if (this._view !== "instalador") this._draft = null; this._render(); break;
-      case "room": this._room = t.dataset.r || null; this._view = "inicio"; this._render(); break;
+        this._view = t.dataset.v; this._room = null; if (this._view !== "instalador") this._draft = null;
+        if (!this._wide()) this._navOpen = false;
+        this._render(); break;
+      case "room": this._room = t.dataset.r || null; this._view = "inicio"; if (!this._wide()) this._navOpen = false; this._render(); break;
+      case "side": this._navOpen = !this._navOpen; this._render(); break;
       case "menu": this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); break;
       case "toggle": this._svc(id.split(".")[0], "toggle", { entity_id: id }); break;
       case "run": this._svc(id.split(".")[0], "turn_on", { entity_id: id }); break;
@@ -522,11 +691,20 @@ class CasaPanel extends HTMLElement {
         if (t.dataset.lk === "0" && !confirm(`¿Abrir «${h.states[id].attributes.friendly_name || id}»?`)) break;
         this._svc("lock", t.dataset.lk === "0" ? "unlock" : "lock", { entity_id: id }); break;
       case "all": this._svc(t.dataset.d, t.dataset.s, { entity_id: t.dataset.ids.split(",") }); break;
-      case "hvac": this._svc("climate", "set_hvac_mode", { entity_id: id, hvac_mode: t.dataset.m }); break;
+      case "hvac": {
+        const g = id.startsWith("group:") ? this._cfg.groups.find((x) => "group:" + x.id === id) : null;
+        const targets = g ? this._liveMembers(g).filter((m) => (h.states[m].attributes.hvac_modes || []).includes(t.dataset.m)) : [id];
+        if (targets.length) this._svc("climate", "set_hvac_mode", { entity_id: targets, hvac_mode: t.dataset.m });
+        break;
+      }
       case "temp": {
-        const a = h.states[id].attributes, dom = id.split(".")[0];
+        const g = id.startsWith("group:") ? this._cfg.groups.find((x) => "group:" + x.id === id) : null;
+        const ge = g && this._groupEntity(g);
+        const a = ge ? ge.st.attributes : h.states[id].attributes;
+        const targets = g ? this._liveMembers(g) : [id];
+        if (!targets.length || a.temperature == null) break;
         const step = a.target_temp_step || (h.config?.unit_system?.temperature === "°F" ? 1 : 0.5);
-        this._svc(dom, "set_temperature", { entity_id: id, temperature: Math.round((a.temperature + step * +t.dataset.d) * 10) / 10 }); break;
+        this._svc(g ? "climate" : id.split(".")[0], "set_temperature", { entity_id: targets, temperature: Math.round((a.temperature + step * +t.dataset.d) * 10) / 10 }); break;
       }
       case "save": this._save(); break;
       case "discard": this._draft = null; this._dirty = false; this._render(); break;
@@ -538,6 +716,33 @@ class CasaPanel extends HTMLElement {
       case "addroom": {
         const i = this.shadowRoot.querySelector('[data-act="newroom"]');
         this._addRoom(i && i.value).then(() => { const j = this.shadowRoot.querySelector('[data-act="newroom"]'); if (j) j.value = ""; });
+        break;
+      }
+      case "typeadd": {
+        const nm = this.shadowRoot.querySelector('[data-act="newtypename"]').value.trim();
+        const ic = this.shadowRoot.querySelector('[data-act="newtypeicon"]').value.trim() || "📦";
+        if (!nm) { this._flash("Escribe el nombre del tipo"); break; }
+        if (this._catOrder(this._draft).some((k) => this._catDefs(this._draft)[k].label.toLowerCase() === nm.toLowerCase())) { this._flash(`Ya existe un tipo «${nm}»`); break; }
+        this._draft.types.push({ id: "t_" + Date.now().toString(36), name: nm, icon: ic });
+        this._dirty = true; this._render(); break;
+      }
+      case "tdel": {
+        const ty = this._draft.types.find((x) => x.id === t.dataset.tid);
+        if (ty && confirm(`¿Eliminar el tipo «${ty.name}»? Sus dispositivos volverán a clasificarse automáticamente.`)) {
+          this._draft.types = this._draft.types.filter((x) => x.id !== ty.id);
+          for (const k of Object.keys(this._draft.cats)) if (this._draft.cats[k] === ty.id) delete this._draft.cats[k];
+          this._dirty = true; this._render();
+        }
+        break;
+      }
+      case "gnew":
+        (this._draft.groups ||= []).push({ id: "g" + Date.now().toString(36), name: "Nuevo grupo", members: [], room: "" });
+        this._dirty = true; this._render(); break;
+      case "gdel": {
+        const g = this._draft.groups.find((x) => x.id === t.dataset.gid);
+        if (g && confirm(`¿Eliminar el grupo «${g.name}»? Sus termostatos volverán a mostrarse sueltos.`)) {
+          this._draft.groups = this._draft.groups.filter((x) => x.id !== g.id); this._dirty = true; this._render();
+        }
         break;
       }
       case "export": this._export(); break;
@@ -552,6 +757,9 @@ class CasaPanel extends HTMLElement {
       case "q": this._q = t.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this._render(); const i = this.shadowRoot.querySelector('[data-act="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); break;
       case "nm": if (t.value.trim()) d.names[t.dataset.id] = t.value.trim(); else delete d.names[t.dataset.id]; this._markDirty(); break;
       case "title": d.title = t.value; this._markDirty(); break;
+      case "tname": { const ty = d.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.name = t.value; this._markDirty(); } break; }
+      case "ticon": { const ty = d.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } break; }
+      case "gname": { const g = d.groups.find((x) => x.id === t.dataset.gid); if (g) { g.name = t.value; this._markDirty(); } break; }
     }
   }
   _onChange(e) {
@@ -559,6 +767,25 @@ class CasaPanel extends HTMLElement {
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "tf") { this._tf = t.value; this._render(); }
+    else if (act === "ct") { if (t.value) this._draft.cats[id] = t.value; else delete this._draft.cats[id]; this._markDirty(); }
+    else if (act === "gtype") { const k = "group:" + t.dataset.gid; if (t.value) this._draft.cats[k] = t.value; else delete this._draft.cats[k]; this._markDirty(); }
+    else if (act === "bulktype") {
+      if (!t.value) return;
+      const ids = this._filtered(this._allWith(this._draft)).map((x) => x.id);
+      const dest = t.value === "__auto" ? "automático" : `«${t.selectedOptions[0].textContent.trim()}»`;
+      if (!ids.length || (ids.length > 1 && !confirm(`¿Clasificar ${ids.length} dispositivos como ${dest}?`))) { t.value = ""; return; }
+      for (const i of ids) { if (t.value === "__auto") delete this._draft.cats[i]; else this._draft.cats[i] = t.value; }
+      this._dirty = true; this._render();
+    }
+    else if (act === "groom") { const g = this._draft.groups.find((x) => x.id === t.dataset.gid); if (g) { g.room = t.value; this._dirty = true; this._render(); } }
+    else if (act === "gmem") {
+      const gs = this._draft.groups, g = gs.find((x) => x.id === t.dataset.gid);
+      if (!g) return;
+      // Un termostato solo puede estar en un grupo: al marcarlo aquí se saca de los demás.
+      if (t.checked) { gs.forEach((x) => { x.members = x.members.filter((m) => m !== id); }); g.members.push(id); }
+      else g.members = g.members.filter((m) => m !== id);
+      this._dirty = true; this._render();
+    }
     else if (act === "bulkroom") {
       if (!t.value) return;
       const ids = this._filtered(this._allWith(this._draft)).map((x) => x.id);

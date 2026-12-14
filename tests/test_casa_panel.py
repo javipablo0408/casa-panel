@@ -86,3 +86,32 @@ async def test_set_config_invalid_rejected(hass: HomeAssistant, hass_ws_client):
     assert not msg["success"]
     await ws.send_json({"id": 2, "type": "casa_panel/set_config", "config": {"inventado": 1}})
     assert not (await ws.receive_json())["success"]
+
+
+async def test_groups_saved_and_validated(hass: HomeAssistant, hass_ws_client):
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    grp = {"id": "g1", "name": "Radiadores", "members": ["climate.a", "climate.b"], "room": "salon"}
+    await ws.send_json({"id": 1, "type": "casa_panel/set_config", "config": {"groups": [grp]}})
+    assert (await ws.receive_json())["success"]
+    assert hass.data[DOMAIN]["config"]["groups"] == [grp]
+    # sin members -> inválido; campo desconocido -> inválido
+    await ws.send_json({"id": 2, "type": "casa_panel/set_config", "config": {"groups": [{"id": "x", "name": "n"}]}})
+    assert not (await ws.receive_json())["success"]
+    await ws.send_json({"id": 3, "type": "casa_panel/set_config", "config": {"groups": [{**grp, "raro": 1}]}})
+    assert not (await ws.receive_json())["success"]
+    assert hass.data[DOMAIN]["config"]["groups"] == [grp]  # lo inválido no pisó lo bueno
+
+
+async def test_types_and_cats_saved_and_validated(hass: HomeAssistant, hass_ws_client):
+    await _setup(hass)
+    ws = await hass_ws_client(hass)
+    cfg = {"types": [{"id": "t_rad", "name": "Radiadores", "icon": "🔥"}], "cats": {"climate.a": "t_rad", "sensor.x": "energia"}}
+    await ws.send_json({"id": 1, "type": "casa_panel/set_config", "config": cfg})
+    assert (await ws.receive_json())["success"]
+    assert hass.data[DOMAIN]["config"]["types"] == cfg["types"]
+    assert hass.data[DOMAIN]["config"]["cats"] == cfg["cats"]
+    await ws.send_json({"id": 2, "type": "casa_panel/set_config", "config": {"types": [{"id": "t", "name": ""}]}})
+    assert not (await ws.receive_json())["success"]
+    await ws.send_json({"id": 3, "type": "casa_panel/set_config", "config": {"cats": {"climate.a": 5}}})
+    assert not (await ws.receive_json())["success"]

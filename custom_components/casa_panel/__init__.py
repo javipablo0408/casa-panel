@@ -38,6 +38,34 @@ CONFIG_SCHEMA_WS = vol.Schema(
         vol.Optional("names"): {str: vol.All(str, vol.Length(max=80))},
         vol.Optional("rooms"): {str: vol.All(str, vol.Length(max=80))},
         vol.Optional("energy"): {vol.Optional("consumo"): _OPT_STR, vol.Optional("solar"): _OPT_STR},
+        vol.Optional("types"): vol.All(
+            [
+                vol.Schema(
+                    {
+                        vol.Required("id"): vol.All(str, vol.Length(min=1, max=40)),
+                        vol.Required("name"): vol.All(str, vol.Length(min=1, max=40)),
+                        vol.Optional("icon"): vol.All(str, vol.Length(max=8)),
+                    },
+                    extra=vol.PREVENT_EXTRA,
+                )
+            ],
+            vol.Length(max=50),
+        ),
+        vol.Optional("cats"): {str: vol.All(str, vol.Length(max=40))},
+        vol.Optional("groups"): vol.All(
+            [
+                vol.Schema(
+                    {
+                        vol.Required("id"): vol.All(str, vol.Length(min=1, max=40)),
+                        vol.Required("name"): vol.All(str, vol.Length(max=80)),
+                        vol.Required("members"): vol.All([str], vol.Length(max=50)),
+                        vol.Optional("room"): vol.All(str, vol.Length(max=80)),
+                    },
+                    extra=vol.PREVENT_EXTRA,
+                )
+            ],
+            vol.Length(max=100),
+        ),
     },
     extra=vol.PREVENT_EXTRA,
 )
