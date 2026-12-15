@@ -45,6 +45,7 @@ KINDS: dict[str, dict[str, Any]] = {
     "ac": {"modes": ["heat", "cool"], "tol": 0.5, "cycle": 300, "min": 16, "max": 30, "heat": 21.0, "cool": 24.0},
 }
 STEPS = ("0.1", "0.5", "1")
+TEMPERATURE_UNITS = ("°C", "°F", "K")
 
 
 class VirtualError(Exception):
@@ -75,8 +76,10 @@ def _check_sources(hass: HomeAssistant, outputs: list[str], sensors: list[str]) 
         if hass.states.get(eid) is None:
             raise VirtualError(f"No existe la entidad {eid}")
     for eid in sensors:
-        dc = (hass.states.get(eid).attributes or {}).get("device_class")
-        if dc not in (None, "temperature"):
+        attrs = hass.states.get(eid).attributes or {}
+        dc, unit = attrs.get("device_class"), attrs.get("unit_of_measurement")
+        # Las sondas Modbus y de ESPHome en YAML suelen venir sin device_class: valen si miden en °C, °F o K.
+        if dc not in (None, "temperature") or (dc is None and unit not in (None, *TEMPERATURE_UNITS)):
             raise VirtualError(f"{eid} no es una sonda de temperatura")
 
 

@@ -667,7 +667,7 @@ class CasaPanel extends HTMLElement {
     const areas = Object.entries(h.areas || {}).map(([id, a]) => [id, a.name]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const roomOf = (id) => { const e = (h.entities || {})[id]; const d = e && e.device_id && (h.devices || {})[e.device_id]; return (e && e.area_id) || (d && d.area_id) || ""; };
     const heaters = Object.keys(st).filter((id) => /^(switch|fan|input_boolean)\./.test(id)).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
-    const probes = Object.keys(st).filter((id) => id.startsWith("sensor.") && st[id].attributes.device_class === "temperature").map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const probes = Object.keys(st).filter((id) => id.startsWith("sensor.") && (st[id].attributes.device_class === "temperature" || (!st[id].attributes.device_class && ["°C", "°F", "K"].includes(st[id].attributes.unit_of_measurement)))).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const norm = (x) => x.toLowerCase();
     const hq = norm(f.qh), pq = norm(f.q);
     const hShow = heaters.filter(([id, n]) => [f.heater, f.cooler, f.fan].includes(id) || !hq || norm(n + id).includes(hq)).slice(0, 80);
@@ -680,7 +680,8 @@ class CasaPanel extends HTMLElement {
     const list = V.list.map((v) => {
       const on = v.state !== "unavailable";
       return `<div class="rrow"><span class="dot ${on ? "ok" : "todo"}"></span><div class="rn">${esc(v.name)} <span class="pill">${esc((VT_KINDS[v.kind] || {}).label || "Termostato")} · ${esc(modesLabel(v))}</span>
-        <small>${esc(outsName(v))} · ${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${on ? "" : " · no disponible"}</small></div>
+        <small>${esc(outsName(v))} · ${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${on ? "" : " · no disponible"}</small>
+        ${((st[v.climate] || {}).attributes || {}).problem ? `<small class="warn" style="display:block">${esc(st[v.climate].attributes.problem)}</small>` : ""}</div>
         <button class="btn sm" data-act="vtdel" data-id="${esc(v.id)}">Eliminar</button></div>`;
     }).join("");
     return `<p class="muted" style="margin:0 0 10px">Uno o varios interruptores (calefacción, refrigeración y ventilador) que se encienden y apagan según una o varias sondas de temperatura; con varias sondas se usa su media. Cada tipo de instalación ofrece sus modos. Se crea al instante y <b>nace apagado</b>: no activa nada hasta que lo pongas en marcha. Si falta lectura de las sondas, apaga las salidas.</p>

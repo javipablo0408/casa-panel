@@ -68,6 +68,11 @@ Es un termostato propio de Casa Panel (no el genérico de HA, que solo admite un
 - Al eliminarlo se apagan sus salidas, para no dejar una calefacción encendida sin termostato.
 - Casa Panel solo recuerda y borra lo que él mismo creó (lo guarda en su propio almacén, que el navegador no puede escribir).
 
+**Salidas Modbus y relés de ESP32.** Las bobinas Modbus y los relés de ESPHome llegan a Home Assistant como `switch`, y el termostato los maneja como cualquier otra salida. Está pensado para que sus fallos no engañen:
+- Si la salida está **desconectada** (`unavailable`/`unknown`: ESP32 apagado, bus Modbus caído) no se le manda nada, no aparenta que calienta o enfría, y el termostato muestra el aviso en la lista y en su atributo `problem`. Al volver la conexión retoma el control solo.
+- Si una orden **no se refleja** en la salida pasados 90 s (escritura Modbus fallida, relé que no responde) también avisa, y la orden se reenvía: la decisión parte siempre del estado real de la salida, no de lo que el termostato cree haber hecho (un ESP32 que reinicia deja el relé apagado y se vuelve a encender solo).
+- Las **sondas Modbus sin `device_class`** (lo habitual en YAML) se aceptan si miden en °C, °F o K.
+
 **Límites**
 - Maneja salidas de tipo interruptor, ventilador o `input_boolean`. Un aire o fancoil que **ya sea una entidad de clima** (por ejemplo un aire inteligente con su integración) no se puede mandar con él.
 - No gestiona velocidades de ventilador ni modo automático.
@@ -96,7 +101,7 @@ tests/                          pruebas del backend contra HA real
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
 - Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
-- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 28 de termostatos virtuales, 9 del motor de decisión y 2 del frontend).
+- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales, 9 del motor de decisión y 2 del frontend).
 - Estado de verificación: el frontend se probó en navegador con el simulador y con una instalación real (solo lectura). Las pruebas de `tests/test_casa_panel.py` **aún no se han ejecutado** (necesitan Linux y el plugin oficial, que va por detrás de HA). **La instalación de servicios y la creación de termostatos virtuales no se han probado de punta a punta contra un HA real**: solo contra simuladores, y los datos que envían sí se validaron contra los esquemas reales de los flujos de HA 2026.12.2.
 
 ## Limitaciones actuales

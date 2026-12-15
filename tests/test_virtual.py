@@ -341,6 +341,103 @@ def test_turning_off_never_waits_for_the_cycle():
     assert h.st["switch.caldera"][0] == "off"
 
 
+# ----------------------------------------------------------------------------- salidas Modbus / ESP32 que se caen
+def test_an_unavailable_output_gets_no_orders_and_does_not_pretend_to_heat():
+    """Relé de un ESP32 apagado o bus Modbus caído: la entidad llega como unavailable."""
+    for dead in ("unavailable", "unknown"):
+        h = make_hass(("18.0",))
+        h.st["switch.caldera"] = (dead, {"friendly_name": "Relé ESP32 salón"})
+        ent, clock = thermostat(h)
+        mode(ent, clock, HVACMode.HEAT)
+        assert h.service_calls == [], dead                       # no se le manda nada
+        assert ent.hvac_action == HVACAction.IDLE                # y no aparenta que calienta
+        assert "Relé ESP32 salón" in ent.extra_state_attributes["problem"] and "no está disponible" in ent.extra_state_attributes["problem"]
+        # cuando vuelve la conexión, retoma el control y el aviso desaparece
+        h.st["switch.caldera"] = ("off", {})
+        control(ent, clock)
+        assert h.st["switch.caldera"][0] == "on" and ent.extra_state_attributes["problem"] is None
+
+
+def test_turning_the_thermostat_off_with_a_dead_output_is_not_a_problem():
+    h = make_hass(("18.0",))
+    h.st["switch.caldera"] = ("unavailable", {})
+    ent, clock = thermostat(h)
+    control(ent, clock)
+    assert ent.extra_state_attributes["problem"] is None and h.service_calls == []
+
+
+def test_an_order_the_output_never_reflects_is_reported_and_retried():
+    """Una escritura Modbus que falla en silencio: el estado del relé no cambia."""
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h)
+
+    async def deaf(domain, service, data, blocking=False):   # la orden «llega» pero el relé no cambia
+        h.service_calls.append((domain, service, data["entity_id"]))
+
+    h.services = types.SimpleNamespace(async_call=deaf)
+    mode(ent, clock, HVACMode.HEAT)
+    assert len(h.service_calls) == 1 and ent.extra_state_attributes["problem"] is None   # aún dentro del margen
+    clock[0] += 30
+    control(ent, clock)
+    assert ent.extra_state_attributes["problem"] is None
+    clock[0] += 100
+    control(ent, clock)
+    assert "no responde" in ent.extra_state_attributes["problem"]
+    assert len(h.service_calls) >= 2                          # la orden se reenvía: la decisión parte del estado real
+
+
+def test_a_confirmed_order_leaves_no_problem():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h)
+    mode(ent, clock, HVACMode.HEAT)                           # el relé sí obedece (el simulador lo enciende)
+    clock[0] += 500
+    control(ent, clock)
+    assert ent.extra_state_attributes["problem"] is None and not ent._pending
+
+
+def test_a_dead_fan_is_reported_but_the_valve_keeps_working():
+    h = make_hass(("18.0",))
+    h.st["fan.ventilador"] = ("unavailable", {"friendly_name": "Ventilador ESP32"})
+    ent, clock = thermostat(h, modes=["heat", "fan_only"], fan="fan.ventilador")
+    mode(ent, clock, HVACMode.HEAT)
+    assert h.st["switch.caldera"][0] == "on"                   # la válvula funciona
+    assert all(c[2] != "fan.ventilador" for c in h.service_calls)
+    assert "Ventilador ESP32" in ent.extra_state_attributes["problem"]
+
+
+def test_no_probe_reading_is_reported_as_a_problem():
+    h = make_hass(("18.0",))
+    ent, clock = thermostat(h)
+    mode(ent, clock, HVACMode.HEAT)
+    h.st["sensor.sonda_a"] = ("unavailable", {"device_class": "temperature"})
+    control(ent, clock)
+    assert h.st["switch.caldera"][0] == "off" and "Ninguna sonda" in ent.extra_state_attributes["problem"]
+    h.st["sensor.sonda_a"] = ("18.0", {"device_class": "temperature"})
+    control(ent, clock)
+    assert ent.extra_state_attributes["problem"] is None
+
+
+def test_modbus_probes_without_device_class_are_accepted_if_they_measure_temperature():
+    h = make_hass(extra={
+        "sensor.modbus_z1": ("21.5", {"unit_of_measurement": "°C"}),                    # sin device_class: típico de Modbus en YAML
+        "sensor.modbus_f": ("70", {"unit_of_measurement": "°F"}),
+        "sensor.modbus_hum": ("45", {"unit_of_measurement": "%"}),                      # sin clase pero no es temperatura
+        "sensor.modbus_raw": ("215", {}),                                               # sin clase ni unidad: no se puede saber, se admite
+        "sensor.modbus_off": ("unavailable", {}),
+    })
+    virtual._check_sources(h, ["switch.caldera"], ["sensor.modbus_z1", "sensor.modbus_f", "sensor.modbus_raw", "sensor.modbus_off"])
+    try:
+        virtual._check_sources(h, ["switch.caldera"], ["sensor.modbus_hum"])
+        raise AssertionError("aceptó una humedad")
+    except virtual.VirtualError as e:
+        assert "temperatura" in str(e)
+    try:
+        virtual._check_sources(h, ["switch.caldera"], ["sensor.humedad"])
+        raise AssertionError("aceptó una humedad con clase")
+    except virtual.VirtualError:
+        pass
+
+
 # ----------------------------------------------------------------------------- alta, lista y baja
 SPEC = {"name": "Suelo salón", "kind": "floor", "heater": "switch.caldera", "cooler": "switch.frio", "sensors": ["sensor.sonda_a"]}
 
