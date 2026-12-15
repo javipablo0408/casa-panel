@@ -156,6 +156,20 @@ tests/                          pruebas del backend contra HA real
 
 Cada configuración de calefacción guardada sube un número de versión. El panel lo envía al guardar, y si otra sesión (otro navegador, el móvil) ha guardado mientras tanto, el servidor **rechaza el guardado** en vez de pisar ese cambio. El panel avisa en cuanto detecta que la versión cambió y ofrece «Recargar los valores actuales».
 
+## Aprendizaje térmico propio (sin helpers)
+
+En modo sombra, Casa Panel aprende por su cuenta el overshoot, el adelanto de precalentado y las rampas de subida y
+bajada de cada zona. Un ciclo empieza cuando se enciende la demanda de la máquina (rol «Zona de la máquina») y se
+cierra cuando se apaga; después mide el pico durante 20 minutos. Lo aprendido se guarda en el almacén de la
+integración, así que una casa nueva no necesita crear ningún `input_number` ni automatización.
+
+- Si una zona tiene enlazada una entidad para uno de esos valores, manda la entidad; si no, manda lo aprendido.
+- **Importar lo aprendido por mis helpers** (Calefacción › En vivo) copia los valores de tus helpers actuales para no
+  empezar de cero.
+- Con la entidad «Aprendizaje térmico activo» enlazada, se respeta; sin ella, aprende siempre.
+- La matemática es la de tus automatizaciones y se verifica con `tests/test_learning_golden.py`.
+- Aún no se porta la autocalibración de la curva ni el modo activo.
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE).

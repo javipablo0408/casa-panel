@@ -909,6 +909,15 @@ class CasaPanel extends HTMLElement {
     } catch (e) { S.err = e.message || e.code || "No se pudo guardar"; this._flash(S.err); }
     S.busy = false; this._htRefresh(true);
   }
+  async _htImport() {
+    const S = this._htS; if (!S || S.busy) return;
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/heating_import_learning" });
+      S.st = { ...S.st, ...r }; const n = Object.keys(r.imported || {}).length;
+      this._flash(n ? `Importado lo aprendido en ${n} zona${n > 1 ? "s" : ""}` : "No hay helpers enlazados con valores disponibles");
+    } catch (e) { this._flash(e.message || "No se pudo importar"); }
+    this._htRefresh(false);
+  }
   async _htReset() {
     const S = this._htS; if (!S || !confirm("¿Poner a cero los contadores de la comparación?")) return;
     try { S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_reset" })) }; } catch (e) { this._flash(e.message || "No se pudo reiniciar"); }
@@ -967,7 +976,7 @@ class CasaPanel extends HTMLElement {
   _htTabZones() {
     const S = this._htS, st = S.st;
     const Z = { temp: "Temperatura", setpoint: "Consigna", overshoot: "Overshoot aprendido", lag: "Adelanto de precalentado (min)", occupied: "Zona en uso", schedule: "Horario",
-      ramp_up: "Rampa de subida", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje" };
+      ramp_up: "Rampa de subida", ramp_down: "Rampa de bajada aprendida", cycles: "Ciclos aprendidos", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje" };
     const V = { slope_value: "Pendiente de la curva", offset_value: "Offset de la curva" };
     const zones = (S.cfg.zones || []).map((z, i) => {
       const req = Object.entries(st.zone_fields).filter(([, f]) => f.required), opt = Object.entries(st.zone_fields).filter(([, f]) => !f.required);
@@ -1007,7 +1016,7 @@ class CasaPanel extends HTMLElement {
       cands.sort((a, b) => a.length - b.length); const tmp = cands[0]; taken.add(tmp);
       const zt = stem.length ? stem[stem.length - 1] : "";
       const fields = { temp: tmp, setpoint: sp };
-      const PAT = { overshoot: /overshoot/, lag: /lag|preheat|precal/, occupied: /en_uso|ocup|occupied|presenc/, ramp_up: /rampa|ramp/, slope: /slope|pendiente/, offset: /offset/ };
+      const PAT = { overshoot: /overshoot/, lag: /lag|preheat|precal/, occupied: /en_uso|ocup|occupied|presenc/, ramp_up: /rampa_subida|ramp_up|rampa(?!_bajada)/, ramp_down: /rampa_bajada|ramp_down/, cycles: /ciclos_aprendidos|learned_cycles|cycles_learned/, slope: /slope|pendiente/, offset: /offset/ };
       for (const [k, re] of Object.entries(PAT)) {
         const doms = (fieldsDef[k] || {}).domains || [];
         const m = ids.find((id) => !used.has(id) && doms.includes(id.split(".")[0]) && re.test(id) && zt && (toks(id).includes(zt) || startsWith(toks(id), stem)));
@@ -1084,7 +1093,25 @@ class CasaPanel extends HTMLElement {
         ${col("El cerebro haría", w.machine_on, w.supply, w.block_restart ? `<div class="muted">Bloquearía el rearranque</div>` : "")}
         ${col("Tu instalación hace", a.machine_on, a.supply, cmp.machine === false ? `<p class="warn" style="margin:6px 0 0">No coincide con el cerebro</p>` : `<p class="ok" style="margin:6px 0 0">Coincide</p>`)}</div>
       <div class="card" style="margin-top:10px">${zones}</div>
-      ${recent ? `<h2>Últimas diferencias</h2><div class="card">${recent}</div>` : ""}`;
+      ${recent ? `<h2>Últimas diferencias</h2><div class="card">${recent}</div>` : ""}${this._htLearnHtml()}`;
+  }
+  /** Lo que Casa Panel ha aprendido por su cuenta de cada zona, junto a lo que dicen tus helpers si están enlazados. */
+  _htLearnHtml() {
+    const S = this._htS, LR = S && S.st && S.st.learning; if (!LR) return "";
+    const f = (v, d = 2) => (v == null ? "—" : String(Math.round(v * 10 ** d) / 10 ** d));
+    const NAMES = { overshoot: "Overshoot (°C)", lag_min: "Adelanto de precalentado (min)", ramp_up: "Rampa de subida (°C/h)", ramp_down: "Rampa de bajada (°C/h)", cycles: "Ciclos aprendidos" };
+    const zones = Object.entries(LR.zones || {});
+    const rows = zones.map(([name, z]) => `<div class="card" style="margin-bottom:8px"><b>${esc(name)}</b>
+      <div class="htgrid" style="margin-top:6px">${Object.keys(NAMES).map((k) => {
+        const own = z.learned[k], h = z.helpers[k], diff = h != null && own != null && Math.abs(own - h) > 0.05 * Math.max(1, Math.abs(h));
+        return `<div><div class="muted">${NAMES[k]}</div><div style="font-size:17px">${f(own, k === "cycles" ? 0 : 2)}${h != null ? ` <small class="${diff ? "warn" : "muted"}">tus helpers: ${f(h, k === "cycles" ? 0 : 2)}</small>` : ""}</div></div>`;
+      }).join("")}</div>
+      <small class="muted">${z.learned.measuring ? "Midiendo overshoot ahora. " : ""}${z.learned.cycle_active ? "Ciclo de calentamiento en curso. " : ""}${z.uses.overshoot === "entity" ? "El cerebro usa tus helpers; el aprendizaje propio corre en paralelo." : "El cerebro usa este aprendizaje propio."}</small></div>`).join("");
+    const canImport = zones.some(([, z]) => Object.keys(z.helpers).length);
+    return `<h2>Aprendizaje térmico</h2>
+      <p class="muted" style="margin:0 0 8px">Casa Panel aprende por su cuenta, sin helpers, el overshoot, el adelanto de precalentado y las rampas de cada zona: empieza un ciclo cuando se enciende la demanda y lo cierra cuando se apaga. ${LR.can_run ? "" : "<b class=\"warn\">No puede aprender: falta enlazar la entidad «Zona de la máquina» (rol de la pestaña Máquina), que marca el inicio y el fin de cada ciclo.</b> "}${LR.enabled ? "" : "El aprendizaje está apagado por la entidad «Aprendizaje térmico activo»."}</p>
+      ${rows || `<p class="muted">Añade zonas para ver lo que se aprende.</p>`}
+      ${canImport ? `<div class="row"><button class="btn" data-act="htimport">Importar lo aprendido por mis helpers</button><small class="muted">Copia sus valores actuales para no empezar de cero. Es seguro repetirlo.</small></div>` : ""}`;
   }
 
   /* ---------- Zigbee2MQTT (dentro del instalador) ---------- */
@@ -1682,6 +1709,7 @@ class CasaPanel extends HTMLElement {
       case "htsave": this._htSave("shadow"); break;
       case "htoff": this._htSave("off"); break;
       case "htreset": this._htReset(); break;
+      case "htimport": { this._htImport(); break; }
       case "htreload": { const S = this._htS; if (S) { S.cfg = null; S.dirty = false; S.err = null; this._htLoad(S); } break; }
       case "htsub": { const S = this._htS; if (S) { S.sub = t.dataset.v; this._htRefresh(true); } break; }
       case "htunset": { const S = this._htS; if (S) { delete S.cfg[t.dataset.s][t.dataset.k]; S.dirty = true; this._htRefresh(true); } break; }

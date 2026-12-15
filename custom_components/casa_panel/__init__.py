@@ -100,6 +100,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_heating_get)
     websocket_api.async_register_command(hass, ws_heating_set)
     websocket_api.async_register_command(hass, ws_heating_reset)
+    websocket_api.async_register_command(hass, ws_heating_import_learning)
     return True
 
 
@@ -374,6 +375,18 @@ async def ws_heating_set(hass, connection, msg):
         connection.send_error(msg["id"], "invalid_config", str(err))
         return
     connection.send_result(msg["id"], shadow.status())
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_import_learning"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_import_learning(hass, connection, msg):
+    """Copia lo aprendido por los helpers enlazados al aprendizaje propio de Casa Panel."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    done = await shadow.async_import_learning()
+    connection.send_result(msg["id"], {**shadow.status(), "imported": done})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_reset"})

@@ -1,0 +1,200 @@
+# =============================================================================
+# CALEFACCION · APRENDIZAJE TERMICO
+#   Aprende por zona (z1 = Showroom, z2 = Bano): rampa de subida/bajada,
+#   lag de precalentado, overshoot e inercia. Las zonas se procesan con
+#   `repeat: for_each` en lugar de duplicar el bloque.
+#
+# Entidades por zona (z = z1 | z2):
+#   input_boolean.{z}_ciclo_aprendizaje, {z}_midiendo_overshoot
+#   input_number.{z}_ciclo_temp_inicio, {z}_ciclo_ts_inicio, {z}_rampa_subida_cph,
+#                {z}_rampa_bajada_cph, {z}_lag_preheat_min, {z}_ciclos_aprendidos,
+#                {z}_temp_al_corte, {z}_temp_pico_overshoot, {z}_overshoot_c
+# =============================================================================
+automation:
+  - id: cerebro_aprendizaje_inicio_ciclo
+    alias: "Aprendizaje · Inicio de ciclo Z1/Z2"
+    description: "Al dar marcha L2, marca el inicio de ciclo en las zonas que estan fuera de consigna."
+    mode: queued
+    triggers:
+      - {trigger: state, entity_id: switch.0x70d07efffe6efa17_l2, to: "on"}
+    conditions:
+      - {condition: state, entity_id: input_boolean.aprendizaje_termico_activo, state: "on"}
+    actions:
+      - variables:
+          now_ts: "{{ as_timestamp(now()) | int }}"
+          invierno: "{{ is_state('input_boolean.modo_invierno', 'on') }}"
+      - repeat:
+          for_each: [z1, z2]
+          sequence:
+            - variables:
+                z: "{{ repeat.item }}"
+                zt: "{{ states('sensor.modbus_roth_' ~ z ~ '_temperatura_actual') | float(20) }}"
+                zc: "{{ states('number.modbus_roth_' ~ z ~ '_setpoint') | float(21) }}"
+            - if:
+                - condition: template
+                  value_template: "{{ (zt < zc) if invierno else (zt > zc) }}"
+              then:
+                - action: input_boolean.turn_on
+                  target: {entity_id: "input_boolean.{{ z }}_ciclo_aprendizaje"}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_ciclo_temp_inicio"}
+                  data: {value: "{{ zt }}"}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_ciclo_ts_inicio"}
+                  data: {value: "{{ now_ts }}"}
+
+  - id: cerebro_aprendizaje_fin_ciclo
+    alias: "Aprendizaje · Fin de ciclo + arranque de overshoot"
+    description: "Al quitar L2, actualiza rampa y lag y arranca la medicion de overshoot (20 min)."
+    mode: queued
+    triggers:
+      - {trigger: state, entity_id: switch.0x70d07efffe6efa17_l2, to: "off"}
+    conditions:
+      - {condition: state, entity_id: input_boolean.aprendizaje_termico_activo, state: "on"}
+    actions:
+      - variables:
+          now_ts: "{{ as_timestamp(now()) | int }}"
+          alpha: 0.3
+          invierno: "{{ is_state('input_boolean.modo_invierno', 'on') }}"
+      - repeat:
+          for_each: [z1, z2]
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ is_state('input_boolean.' ~ repeat.item ~ '_ciclo_aprendizaje', 'on') }}"
+              then:
+                - variables:
+                    z: "{{ repeat.item }}"
+                    zt: "{{ states('sensor.modbus_roth_' ~ z ~ '_temperatura_actual') | float(20) }}"
+                    zc: "{{ states('number.modbus_roth_' ~ z ~ '_setpoint') | float(21) }}"
+                    t0: "{{ states('input_number.' ~ z ~ '_ciclo_temp_inicio') | float(20) }}"
+                    ts0: "{{ states('input_number.' ~ z ~ '_ciclo_ts_inicio') | float(0) }}"
+                    horas: "{{ [[(now_ts - ts0) / 3600, 0.05] | max, 12] | min }}"
+                    delta: "{{ (zt - t0) if invierno else (t0 - zt) }}"
+                    rampa_m: "{{ [delta / horas, 0] | max | round(2) }}"
+                    prev_r: "{{ states('input_number.' ~ z ~ '_rampa_subida_cph') | float(0) }}"
+                    nueva_r: "{{ (rampa_m if prev_r == 0 else (alpha * rampa_m + (1 - alpha) * prev_r)) | round(2) }}"
+                    mins: "{{ ((now_ts - ts0) / 60) | int }}"
+                    llego: "{{ (zt >= (zc - 0.3)) if invierno else (zt <= (zc + 0.3)) }}"
+                    prev_lag: "{{ states('input_number.' ~ z ~ '_lag_preheat_min') | float(0) }}"
+                    nueva_lag: "{{ (mins if prev_lag == 0 else (alpha * mins + (1 - alpha) * prev_lag)) | round(0) }}"
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_rampa_subida_cph"}
+                  data: {value: "{{ [nueva_r, 5] | min }}"}
+                - if:
+                    - condition: template
+                      value_template: "{{ llego and 5 <= mins <= 180 }}"
+                  then:
+                    - action: input_number.set_value
+                      target: {entity_id: "input_number.{{ z }}_lag_preheat_min"}
+                      data: {value: "{{ [nueva_lag, 180] | min }}"}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_ciclos_aprendidos"}
+                  data: {value: "{{ (states('input_number.' ~ z ~ '_ciclos_aprendidos') | int(0)) + 1 }}"}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_temp_al_corte"}
+                  data: {value: "{{ zt }}"}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_temp_pico_overshoot"}
+                  data: {value: "{{ zt }}"}
+                - action: input_boolean.turn_on
+                  target: {entity_id: "input_boolean.{{ z }}_midiendo_overshoot"}
+                - action: input_boolean.turn_off
+                  target: {entity_id: "input_boolean.{{ z }}_ciclo_aprendizaje"}
+
+  - id: cerebro_aprendizaje_overshoot_monitor
+    alias: "Aprendizaje · Monitor de overshoot (20 min)"
+    description: "Tras el corte de L2 rastrea el pico durante 20 min y actualiza overshoot y rampa de bajada."
+    mode: restart
+    triggers:
+      - {trigger: time_pattern, minutes: "/1"}
+    conditions:
+      - {condition: state, entity_id: input_boolean.aprendizaje_termico_activo, state: "on"}
+      - condition: or
+        conditions:
+          - {condition: state, entity_id: input_boolean.z1_midiendo_overshoot, state: "on"}
+          - {condition: state, entity_id: input_boolean.z2_midiendo_overshoot, state: "on"}
+    actions:
+      - variables:
+          alpha: 0.3
+          invierno: "{{ is_state('input_boolean.modo_invierno', 'on') }}"
+      - repeat:
+          for_each: [z1, z2]
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ is_state('input_boolean.' ~ repeat.item ~ '_midiendo_overshoot', 'on') }}"
+              then:
+                - variables:
+                    z: "{{ repeat.item }}"
+                    zt: "{{ states('sensor.modbus_roth_' ~ z ~ '_temperatura_actual') | float(20) }}"
+                    pico: "{{ states('input_number.' ~ z ~ '_temp_pico_overshoot') | float(20) }}"
+                    corte: "{{ states('input_number.' ~ z ~ '_temp_al_corte') | float(20) }}"
+                    nuevo_pico: "{{ [pico, zt] | max if invierno else [pico, zt] | min }}"
+                    mins_midiendo: >-
+                      {{ (as_timestamp(now()) - as_timestamp(states.input_boolean[z ~ '_midiendo_overshoot'].last_changed)) / 60 }}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.{{ z }}_temp_pico_overshoot"}
+                  data: {value: "{{ nuevo_pico }}"}
+                - if:
+                    - condition: template
+                      value_template: "{{ mins_midiendo >= 20 }}"
+                  then:
+                    - variables:
+                        ov: "{{ [((nuevo_pico - corte) if invierno else (corte - nuevo_pico)), 0] | max | round(2) }}"
+                        prev: "{{ states('input_number.' ~ z ~ '_overshoot_c') | float(0) }}"
+                        nueva: "{{ (ov if prev == 0 else (alpha * ov + (1 - alpha) * prev)) | round(2) }}"
+                        caida: "{{ [((corte - zt) if invierno else (zt - corte)), 0] | max }}"
+                        baj: "{{ (caida / (20 / 60)) | round(2) }}"
+                        prev_b: "{{ states('input_number.' ~ z ~ '_rampa_bajada_cph') | float(0) }}"
+                        nueva_b: "{{ (baj if prev_b == 0 else (alpha * baj + (1 - alpha) * prev_b)) | round(2) }}"
+                    - action: input_number.set_value
+                      target: {entity_id: "input_number.{{ z }}_overshoot_c"}
+                      data: {value: "{{ [nueva, 1.5] | min }}"}
+                    - action: input_number.set_value
+                      target: {entity_id: "input_number.{{ z }}_rampa_bajada_cph"}
+                      data: {value: "{{ [nueva_b, 5] | min }}"}
+                    - action: input_boolean.turn_off
+                      target: {entity_id: "input_boolean.{{ z }}_midiendo_overshoot"}
+
+  - id: "1778528368073"
+    alias: "Aprendizaje · Inercia suelo radiante"
+    description: "Mide cuanto tarda cada zona en alcanzar la consigna tras subir el setpoint (media movil 7/8)."
+    mode: queued
+    max: 2
+    triggers:
+      - trigger: state
+        entity_id:
+          - number.modbus_roth_z1_setpoint
+          - number.modbus_roth_z2_setpoint
+    conditions:
+      - {condition: state, entity_id: input_boolean.modo_invierno, state: "on"}
+      - condition: template
+        value_template: "{{ trigger.to_state.state | float(0) > trigger.from_state.state | float(0) }}"
+    actions:
+      - variables:
+          zona: "{{ 'z1' if trigger.entity_id == 'number.modbus_roth_z1_setpoint' else 'z2' }}"
+          id_hs: "{{ 'showroom' if zona == 'z1' else 'bano' }}"
+          temp_inicio: "{{ states('sensor.modbus_roth_' ~ zona ~ '_temperatura_actual') | float(20) }}"
+          hora_inicio: "{{ now() }}"
+      - wait_for_trigger:
+          - trigger: template
+            value_template: >-
+              {{ states('sensor.modbus_roth_' ~ zona ~ '_temperatura_actual') | float(0)
+                 >= states('number.modbus_roth_' ~ zona ~ '_setpoint') | float(0) }}
+        timeout: "08:00:00"
+      - if:
+          - condition: template
+            value_template: "{{ wait.trigger is not none }}"
+        then:
+          - variables:
+              minutos: "{{ (as_timestamp(now()) - as_timestamp(hora_inicio)) / 60 }}"
+              grados: "{{ states('sensor.modbus_roth_' ~ zona ~ '_temperatura_actual') | float(0) - temp_inicio }}"
+              actual: "{{ states('input_number.inercia_' ~ id_hs ~ '_hs') | float(600) }}"
+          - if:
+              - condition: template
+                value_template: "{{ grados > 0.5 }}"
+            then:
+              - action: input_number.set_value
+                target: {entity_id: "input_number.inercia_{{ id_hs }}_hs"}
+                data: {value: "{{ ((actual * 7 + (minutos / grados) | round(0)) / 8) | round(0) }}"}

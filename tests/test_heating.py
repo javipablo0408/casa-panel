@@ -494,6 +494,157 @@ def test_a_thermostat_can_be_a_zone_and_its_temperatures_come_from_its_attribute
     assert heating.evaluate(cfg2, fake({"switch.caldera": ("off", {}), "sensor.t": ("18", {"current_temperature": 99}), "number.s": ("21", {})}), NOW, prof)["zones"][0]["temp"] == 18
 
 
+class _St:
+    """Estado mínimo con lo que lee el aprendizaje de un evento de cambio de estado."""
+
+    def __init__(self, state): self.state = state
+
+
+def _learn_cfg(**extra):
+    return {"mode": "shadow", "profile": "generic", "roles": {"power": "switch.caldera", "zone_call": "switch.demanda"},
+            "extras": extra.pop("extras", {}), "season": extra.pop("season", "winter"),
+            "zones": [dict({"name": "Sala", "temp": "sensor.t", "setpoint": "number.s"}, **extra)]}
+
+
+async def _learning_in_shadow():
+    from unittest.mock import patch
+
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    await sh.async_set_config(_learn_cfg())
+    put = lambda eid, v: hass.states.async_set(eid, v)  # noqa: E731
+    put("switch.caldera", "off"); put("sensor.t", "18.0"); put("number.s", "21.0"); put("switch.demanda", "off")
+    t0 = 1_800_000_000
+    # arranca la demanda con la zona fría: empieza un ciclo
+    with patch.object(heating.time, "time", lambda: t0):
+        sh._demand_changed(_St("off"), _St("on"))
+    z = sh._learn_of("Sala")
+    assert z.cycle_active and z.cycle_t0 == 18.0 and z.cycle_ts0 == t0, z
+    # una hora despues la zona subio 1,5 grados y se corta la demanda: rampa 1,5 C/h y lag de 60 min
+    put("sensor.t", "19.5")
+    with patch.object(heating.time, "time", lambda: t0 + 3600):
+        sh._demand_changed(_St("on"), _St("off"))
+    z = sh._learn_of("Sala")
+    assert (z.ramp_up, z.cycles, z.measuring, z.cycle_active, z.t_cut) == (1.5, 1, True, False, 19.5), z
+    assert z.lag_min == 0.0  # no llego a la consigna (19,5 < 20,7): el lag no se toca
+    # el monitor rastrea el pico durante 20 minutos y fija overshoot y rampa de bajada
+    put("sensor.t", "20.3")
+    with patch.object(heating.time, "time", lambda: t0 + 3600 + 600):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").t_peak == 20.3 and sh._learn_of("Sala").measuring
+    put("sensor.t", "20.0")
+    with patch.object(heating.time, "time", lambda: t0 + 3600 + 1200):
+        sh._monitor_tick()
+    z = sh._learn_of("Sala")
+    assert not z.measuring and z.overshoot == 0.8 and z.ramp_down == 0.0, z  # pico 20,3 sobre 19,5; ya no cae por debajo del corte
+    # lo aprendido gobierna la decision donde no hay una entidad enlazada
+    seen = []
+    real = heating.brain.decide
+    def spy(zones, plant, params):
+        seen.append(zones)
+        return real(zones, plant, params)
+    cfg = heating.validate_config(_learn_cfg())
+    with patch.object(heating.brain, "decide", spy):
+        heating.evaluate(cfg, sh._get, t0, PARAMS, sh.learn)
+        heating.evaluate(cfg, sh._get, t0, PARAMS, None)
+    assert seen[0][0].overshoot == 0.8 and seen[0][0].ramp_up == 1.5 and seen[1][0].overshoot == 0.0, [(s[0].overshoot, s[0].ramp_up) for s in seen]
+    # con la entidad enlazada manda la entidad, aunque haya algo aprendido
+    put("input_number.ov", "0.2")
+    cfg_e = heating.validate_config(_learn_cfg(overshoot="input_number.ov"))
+    seen.clear()
+    with patch.object(heating.brain, "decide", spy):
+        heating.evaluate(cfg_e, sh._get, t0, PARAMS, sh.learn)
+    assert seen[0][0].overshoot == 0.2
+    # lo aprendido sobrevive a un reinicio
+    await sh.async_close()
+    sh2 = heating.Shadow(hass)
+    await sh2.async_load()
+    assert sh2._learn_of("Sala").overshoot == 0.8 and sh2._learn_of("Sala").cycles == 1
+    await sh2.async_close()
+
+
+def test_the_shadow_learns_cycles_and_overshoot_on_its_own():
+    asyncio.run(_learning_in_shadow())
+
+
+async def _learning_guards():
+    from unittest.mock import patch
+
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    await sh.async_set_config(_learn_cfg(extras={"learning": "input_boolean.aprende"}))
+    put = lambda eid, v: hass.states.async_set(eid, v)  # noqa: E731
+    put("switch.caldera", "off"); put("sensor.t", "18.0"); put("number.s", "21.0"); put("input_boolean.aprende", "off")
+    t0 = 1_800_000_000
+    with patch.object(heating.time, "time", lambda: t0):
+        sh._demand_changed(_St("off"), _St("on"))
+        assert not sh._learn_of("Sala").cycle_active, "con el aprendizaje apagado no se aprende"
+        put("input_boolean.aprende", "on")
+        sh._demand_changed(_St("unavailable"), _St("on"))
+        assert not sh._learn_of("Sala").cycle_active, "un arranque desde «no disponible» no es un ciclo"
+        sh._demand_changed(None, _St("on"))
+        assert not sh._learn_of("Sala").cycle_active
+        sh._demand_changed(_St("on"), _St("on"))
+        assert not sh._learn_of("Sala").cycle_active, "sin cambio real no hay ciclo"
+        put("sensor.t", "unavailable")
+        sh._demand_changed(_St("off"), _St("on"))
+        assert not sh._learn_of("Sala").cycle_active, "sin temperatura no se aprende"
+        put("sensor.t", "18.0")
+        sh._demand_changed(_St("off"), _St("on"))
+        assert sh._learn_of("Sala").cycle_active
+    # en verano un ciclo empieza cuando la zona esta POR ENCIMA de la consigna
+    await sh.async_set_config(_learn_cfg(season="summer"))
+    put("sensor.t", "24.0")
+    with patch.object(heating.time, "time", lambda: t0):
+        sh._demand_changed(_St("off"), _St("on"))
+    assert sh._learn_of("Sala").cycle_t0 == 24.0
+    # modo apagado: no aprende nada
+    off = heating.Shadow(hass)
+    await off.async_set_config({"mode": "off"})
+    off._demand_changed(_St("off"), _St("on"))
+    assert not off.learn
+    # sin la entidad de demanda no hay ciclos: el estado lo dice
+    await sh.async_set_config({**_learn_cfg(), "roles": {"power": "switch.caldera"}})
+    assert sh.learning_status()["can_run"] is False
+    await sh.async_close()
+
+
+def test_learning_guards_ignore_bad_events_and_respect_the_switch():
+    asyncio.run(_learning_guards())
+
+
+async def _import_from_helpers():
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    zone = {"overshoot": "input_number.ov", "lag": "input_number.lag", "ramp_up": "input_number.ru", "ramp_down": "input_number.rd", "cycles": "input_number.n"}
+    await sh.async_set_config(_learn_cfg(**zone))
+    for k, v in {"input_number.ov": "0.06", "input_number.lag": "49", "input_number.ru": "0.24", "input_number.rd": "0.19", "input_number.n": "37"}.items():
+        hass.states.async_set(k, v)
+    st = sh.learning_status()["zones"]["Sala"]
+    assert st["helpers"] == {"overshoot": 0.06, "lag_min": 49.0, "ramp_up": 0.24, "ramp_down": 0.19, "cycles": 37.0} and st["uses"]["overshoot"] == "entity"
+    done = await sh.async_import_learning()
+    z = sh._learn_of("Sala")
+    assert done == {"Sala": ["cycles", "lag_min", "overshoot", "ramp_down", "ramp_up"]}, done
+    assert (z.overshoot, z.lag_min, z.ramp_up, z.ramp_down, z.cycles) == (0.06, 49.0, 0.24, 0.19, 37), z
+    # un helper no disponible no se importa, y un valor fuera de rango se acota
+    hass.states.async_set("input_number.ov", "unavailable"); hass.states.async_set("input_number.lag", "999")
+    await sh.async_import_learning()
+    z = sh._learn_of("Sala")
+    assert z.overshoot == 0.06 and z.lag_min == 180.0, z
+    await sh.async_close()
+
+
+def test_learned_values_can_be_imported_from_the_helpers():
+    asyncio.run(_import_from_helpers())
+
+
+def test_stored_learning_is_never_trusted_blindly():
+    from custom_components.casa_panel import learning
+    z = learning.ZoneLearn.from_dict({"overshoot": 99, "lag_min": "x", "ramp_up": float("nan"), "cycles": -4, "cycle_active": "yes", "measuring": True, "otro": 1})
+    assert (z.overshoot, z.lag_min, z.ramp_up, z.cycles, z.cycle_active, z.measuring) == (1.5, 0.0, 0.0, 0, False, True), z
+    assert learning.ZoneLearn.from_dict("basura") == learning.ZoneLearn() and learning.ZoneLearn.from_dict(None) == learning.ZoneLearn()
+
+
 if __name__ == "__main__":
     import sys
 

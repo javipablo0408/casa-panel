@@ -136,7 +136,11 @@ const mk = () => ({
       ];
       const status = () => {
         const on = H.cfg.mode === "shadow", n = H.cycles;
-        return { rev: H.rev, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
+        const L0 = { ramp_up: 0.24, ramp_down: 0.19, overshoot: 0.06, lag_min: 49, cycles: 37, cycle_active: false, measuring: false };
+        const learning = { enabled: true, can_run: !!(H.cfg.roles || {}).zone_call, zones: Object.fromEntries(H.cfg.zones.map((z, i) => [z.name, {
+          learned: i === 0 ? { ...L0, ...(H.imported ? { overshoot: 0.06 } : { overshoot: 0, lag_min: 0, ramp_up: 0, ramp_down: 0, cycles: 0 }), measuring: true } : { ...L0, overshoot: 0, lag_min: 0, ramp_up: 0, ramp_down: 0, cycles: 0 },
+          helpers: z.overshoot ? { overshoot: 0.06, lag_min: 49, ramp_up: 0.24, ramp_down: 0.19, cycles: 37 } : {}, uses: { overshoot: z.overshoot ? "entity" : "own", lag_min: "own", ramp_up: "own" } }])) };
+        return { rev: H.rev, learning, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
           roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
           zone_fields: { temp: { domains: ["sensor", "number", "input_number", "climate"], required: true }, setpoint: { domains: ["number", "input_number", "sensor", "climate"], required: true }, overshoot: { domains: ["input_number", "number", "sensor"], required: false }, lag: { domains: ["input_number", "number", "sensor"], required: false }, occupied: { domains: ["binary_sensor", "input_boolean", "switch"], required: false }, schedule: { domains: ["schedule"], required: false }, ramp_up: { domains: ["input_number", "number", "sensor"], required: false }, slope: { domains: ["input_number", "number"], required: false }, offset: { domains: ["input_number", "number"], required: false }, cycle: { domains: ["input_boolean", "binary_sensor"], required: false } },
           extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
@@ -157,6 +161,7 @@ const mk = () => ({
         H.rev++;
         H.saves.push(JSON.parse(JSON.stringify(m.config))); H.cfg = JSON.parse(JSON.stringify(m.config)); H.cycles++; return status();
       }
+      if (m.type === "casa_panel/heating_import_learning") { H.imported = true; return { ...status(), imported: { [H.cfg.zones[0] ? H.cfg.zones[0].name : "Z1"]: ["cycles", "lag_min", "overshoot", "ramp_down", "ramp_up"] } }; }
       if (m.type === "casa_panel/heating_reset") { H.cycles = 0; return status(); }
     }
     if (m.type === "casa_panel/services_install") {

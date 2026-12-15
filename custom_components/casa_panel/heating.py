@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import math
 import re
 import time
 from collections import deque
 from typing import Any, Callable
 
-from . import brain, profile
+from . import brain, learning, profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +37,9 @@ ZONE_FIELDS: dict[str, tuple[tuple[str, ...], bool]] = {
     "slope": (("input_number", "number"), False),
     "offset": (("input_number", "number"), False),
     "cycle": (("input_boolean", "binary_sensor"), False),
+    # valores aprendidos por tus automatizaciones: sirven para importarlos y para comparar con el aprendizaje propio
+    "ramp_down": (("input_number", "number", "sensor"), False),
+    "cycles": (("input_number", "number", "sensor"), False),
 }
 # entidades de la instalación que no son de la máquina ni de una zona
 EXTRAS: dict[str, tuple[str, ...]] = {
@@ -283,7 +287,8 @@ def _ts(value: Any) -> float | None:
         return None
 
 
-def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]], now_ts: float, params: brain.Params) -> dict[str, Any]:
+def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]], now_ts: float, params: brain.Params,
+             learned: dict[str, learning.ZoneLearn] | None = None) -> dict[str, Any]:
     """Un ciclo: lee con `get(entity_id) -> (estado, atributos)`, calcula y devuelve el resultado.
 
     `valid` es falso si falta alguna lectura imprescindible: entonces el ciclo se enseña pero no cuenta para la comparación.
@@ -327,9 +332,14 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         temp = num(z["temp"], f"{nm} · temperatura", brain.D_TEMP, need=True, attr="current_temperature")
         sp = num(z["setpoint"], f"{nm} · consigna", brain.D_SETPOINT, need=True, attr="temperature")
         nxt_state, nxt_attrs = state(z.get("schedule"), "")
+        lz = (learned or {}).get(nm)  # lo aprendido por Casa Panel: solo vale donde no hay una entidad enlazada
         base = dict(
-            name=nm, temp=temp, setpoint=sp, overshoot=num(z.get("overshoot"), "", 0), lag_min=num(z.get("lag"), "", 0),
-            occupied=on(z.get("occupied")), learning_cycle=on(z.get("cycle")), ramp_up=num(z.get("ramp_up"), "", 0),
+            name=nm, temp=temp, setpoint=sp,
+            overshoot=num(z["overshoot"], "", 0) if z.get("overshoot") else (lz.overshoot if lz else 0.0),
+            lag_min=num(z["lag"], "", 0) if z.get("lag") else (lz.lag_min if lz else 0.0),
+            occupied=on(z.get("occupied")),
+            learning_cycle=on(z["cycle"]) if z.get("cycle") else (lz.cycle_active if lz else False),
+            ramp_up=num(z["ramp_up"], "", 0) if z.get("ramp_up") else (lz.ramp_up if lz else 0.0),
             slope=num(z.get("slope"), "", z.get("slope_value", 0.6)), offset=num(z.get("offset"), "", z.get("offset_value", 0.0)),
         )
         zones.append(brain.Zone(**base, mins_to_start=brain.minutes_to_next(nxt_state or "", _ts(nxt_attrs.get("next_event")), now_ts)))
@@ -464,6 +474,7 @@ class Shadow:
         self._store = Store(hass, 1, STORE_KEY)
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
         self.rev = 0  # sube con cada configuración guardada: sirve para detectar guardados sobre datos viejos
+        self.learn: dict[str, learning.ZoneLearn] = {}  # aprendizaje térmico por zona (estado propio)
         self.stats = Stats()
         self.last: dict[str, Any] | None = None
         self.last_cmp: dict[str, Any] | None = None
@@ -474,6 +485,8 @@ class Shadow:
 
     async def async_load(self) -> None:
         saved = await self._store.async_load() or {}
+        raw = saved.get("learning")
+        self.learn = {k: learning.ZoneLearn.from_dict(v) for k, v in list(raw.items())[:64] if isinstance(k, str)} if isinstance(raw, dict) else {}
         self.stats = Stats(saved.get("stats"))
         self.rev = int(saved.get("rev", 0)) if str(saved.get("rev", 0)).lstrip("-").isdigit() else 0
         try:
@@ -517,8 +530,20 @@ class Shadow:
         def _tick(_now):
             self.run_once()
 
+        @callback
+        def _demand(event):
+            self._demand_changed(event.data.get("old_state"), event.data.get("new_state"))
+
+        @callback
+        def _minute(_now):
+            self._monitor_tick()
+
         self._unsub.append(async_track_state_change_event(self.hass, sorted(self._entities()), _soon))
         self._unsub.append(async_track_time_interval(self.hass, _tick, dt.timedelta(seconds=EVAL_EVERY_S)))
+        zone_call = self.cfg["roles"].get("zone_call")
+        if zone_call:  # la demanda de las zonas marca el inicio y el fin de cada ciclo de aprendizaje
+            self._unsub.append(async_track_state_change_event(self.hass, [zone_call], _demand))
+        self._unsub.append(async_track_time_interval(self.hass, _minute, dt.timedelta(seconds=60)))
         self.run_once()
 
     def _stop_listening(self) -> None:
@@ -537,7 +562,7 @@ class Shadow:
         if self.cfg["mode"] != "shadow":
             return
         try:
-            res = evaluate(self.cfg, self._get, time.time(), self.params)
+            res = evaluate(self.cfg, self._get, time.time(), self.params, self.learn)
         except Exception:  # noqa: BLE001 - un fallo del cálculo no debe tumbar Home Assistant
             _LOGGER.exception("Fallo calculando la calefacción en sombra")
             return
@@ -546,8 +571,96 @@ class Shadow:
         self.stats.add(res, cmp)
         self._store.async_delay_save(self._data, 60)
 
+    # ---- aprendizaje térmico (estado propio) ----
+    def _value(self, eid: str | None, attr: str | None = None) -> float | None:
+        """Lectura numérica de una entidad (o de un atributo si es un termostato); None si no está disponible."""
+        if not eid:
+            return None
+        st, attrs = self._get(eid)
+        if st in BAD:
+            return None
+        raw = attrs.get(attr) if (attr and eid.startswith("climate.")) else st
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) else None
+
+    def _winter(self) -> bool:
+        season = self.cfg.get("season", "entity")
+        if season in ("winter", "summer"):
+            return season == "winter"
+        ent = self.cfg["extras"].get("winter")
+        return True if not ent else self._get(ent)[0] == "on"
+
+    def learning_enabled(self) -> bool:
+        """Con la entidad «aprendizaje activo» enlazada manda ella; sin enlazar, aprende siempre."""
+        ent = self.cfg["extras"].get("learning")
+        return True if not ent else self._get(ent)[0] == "on"
+
+    def _learn_of(self, name: str) -> learning.ZoneLearn:
+        return self.learn.get(name) or learning.ZoneLearn()
+
+    def _demand_changed(self, old, new) -> None:
+        """La demanda de las zonas se enciende (empieza un ciclo) o se apaga (lo cierra)."""
+        if self.cfg["mode"] != "shadow" or new is None or old is None or old.state in BAD or new.state not in ("on", "off") or new.state == old.state:
+            return
+        if not self.learning_enabled():
+            return
+        now, winter, changed = int(time.time()), self._winter(), False
+        for z in self.cfg["zones"]:
+            temp, sp = self._value(z["temp"], "current_temperature"), self._value(z["setpoint"], "temperature")
+            if temp is None or sp is None:
+                continue  # sin lectura no se aprende (el YAML usaba 20 °C como si fuera real)
+            cur = self._learn_of(z["name"])
+            nxt = learning.cycle_start(cur, temp, sp, winter, now) if new.state == "on" else learning.cycle_end(cur, temp, sp, winter, now)
+            if nxt != cur:
+                self.learn[z["name"]] = nxt
+                changed = True
+        if changed:
+            self._store.async_delay_save(self._data, 10)
+
+    def _monitor_tick(self) -> None:
+        if self.cfg["mode"] != "shadow" or not self.learning_enabled():
+            return
+        now, winter, changed = time.time(), self._winter(), False
+        for z in self.cfg["zones"]:
+            cur = self._learn_of(z["name"])
+            if not cur.measuring:
+                continue
+            temp = self._value(z["temp"], "current_temperature")
+            if temp is None:
+                continue
+            nxt = learning.monitor(cur, temp, winter, now)
+            if nxt != cur:
+                self.learn[z["name"]] = nxt
+                changed = True
+        if changed:
+            self._store.async_delay_save(self._data, 10)
+
+    _HELPER_FIELDS = (("overshoot", "overshoot"), ("lag_min", "lag"), ("ramp_up", "ramp_up"), ("ramp_down", "ramp_down"), ("cycles", "cycles"))
+
+    def learning_status(self) -> dict[str, Any]:
+        zones = {}
+        for z in self.cfg["zones"]:
+            helpers = {k: v for k, f in self._HELPER_FIELDS if (v := self._value(z.get(f))) is not None}
+            zones[z["name"]] = {"learned": self._learn_of(z["name"]).to_dict(), "helpers": helpers,
+                                "uses": {k: ("entity" if z.get(f) else "own") for k, f in self._HELPER_FIELDS[:3]}}
+        return {"enabled": self.learning_enabled(), "can_run": bool(self.cfg["roles"].get("zone_call")), "zones": zones}
+
+    async def async_import_learning(self) -> dict[str, list[str]]:
+        """Copia a Casa Panel lo que tus automatizaciones ya han aprendido (los helpers enlazados), para no empezar de cero."""
+        done: dict[str, list[str]] = {}
+        for z in self.cfg["zones"]:
+            got = {k: v for k, f in self._HELPER_FIELDS if (v := self._value(z.get(f))) is not None}
+            if got:
+                self.learn[z["name"]] = learning.ZoneLearn.from_dict({**self._learn_of(z["name"]).to_dict(), **got})
+                done[z["name"]] = sorted(got)
+        await self._store.async_save(self._data())
+        return done
+
     def _data(self) -> dict[str, Any]:
-        return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev}
+        return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev, "learning": {k: v.to_dict() for k, v in self.learn.items()}}
 
     async def async_set_config(self, cfg: dict[str, Any], base_rev: int | None = None) -> None:
         """Guarda la configuración. Con `base_rev` se rechaza si otra sesión la ha cambiado desde que se abrió el formulario."""
@@ -575,6 +688,7 @@ class Shadow:
         return {
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
             "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
+            "learning": self.learning_status(),
         }
 
     async def async_close(self) -> None:
