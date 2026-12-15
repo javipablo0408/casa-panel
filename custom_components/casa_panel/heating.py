@@ -14,7 +14,9 @@ import time
 from collections import deque
 from typing import Any, Callable
 
-from . import brain, learning, profile
+from homeassistant.util import dt as dt_util
+
+from . import brain, learning, plan, profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,7 +69,10 @@ SEASONS = ("entity", "winter", "summer")  # de dónde sale la estación: de una 
 CURVE_DEFAULTS = {"gain": 1.0, "boost": 2.0, "min_winter": 28.0, "max_winter": 45.0, "min_summer": 12.0, "max_summer": 18.0}
 CURVE_RANGES = {"gain": (0.0, 5.0), "boost": (0.0, 10.0), "min_winter": (-10.0, 90.0), "max_winter": (-10.0, 90.0), "min_summer": (-10.0, 90.0), "max_summer": (-10.0, 90.0)}
 ZONE_VALUES = {"slope_value": (0.0, 2.0, 0.6), "offset_value": (-10.0, 10.0, 0.0)}  # valores propios de la zona si no hay entidad
-DEFAULT_CONFIG: dict[str, Any] = {"mode": "off", "profile": "", "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {}}
+# Interruptores propios de la casa: valen cuando no hay una entidad enlazada (si la hay, manda la entidad)
+SETTINGS_DEFAULTS = {"learning": True, "occupancy_learning": True, "autocal": True}
+DEFAULT_CONFIG: dict[str, Any] = {"mode": "off", "profile": "", "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
+                                  "settings": dict(SETTINGS_DEFAULTS), "machine_plan": []}
 
 # Variables del algoritmo que el instalador puede ajustar por casa: (clave en `limits`) → (grupo, etiqueta corta, paso del campo).
 _GROUPS = {
@@ -175,7 +180,8 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
     mode = cfg.get("mode", "off")
     if mode not in ("off", "shadow"):
         raise ConfigError("mode: solo «off» o «shadow» (el modo activo aún no existe)")
-    out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {}}
+    out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
+                           "settings": dict(SETTINGS_DEFAULTS), "machine_plan": []}
     if mode == "off":
         if not cfg.get("profile"):
             return out
@@ -222,7 +228,12 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
         for key, (lo, hi, _d) in ZONE_VALUES.items():
             if z.get(key) not in (None, ""):
                 zone[key] = _number(z[key], f"zones[{i}].{key}", lo, hi)
-        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name"}
+        if z.get("plan") not in (None, "", []):
+            try:
+                zone["plan"] = plan.normalize(z["plan"], f"zones[{i}].plan")
+            except plan.PlanError as e:
+                raise ConfigError(str(e)) from None
+        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan"}
         if unknown:
             raise ConfigError(f"zones[{i}]: campos desconocidos: {', '.join(sorted(unknown))}")
         out["zones"].append(zone)
@@ -235,6 +246,19 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
     if season not in SEASONS:
         raise ConfigError(f"season: debe ser uno de {', '.join(SEASONS)}")
     out["season"] = season
+    settings = cfg.get("settings", {})
+    if not isinstance(settings, dict):
+        raise ConfigError("settings: debe ser un objeto")
+    for key, val in settings.items():
+        if key not in SETTINGS_DEFAULTS:
+            raise ConfigError(f"settings.{key}: ajuste desconocido")
+        if not isinstance(val, bool):
+            raise ConfigError(f"settings.{key}: debe ser verdadero o falso")
+        out["settings"][key] = val
+    try:
+        out["machine_plan"] = plan.normalize(cfg.get("machine_plan"), "machine_plan")
+    except plan.PlanError as e:
+        raise ConfigError(str(e)) from None
     params = cfg.get("params", {})
     if not isinstance(params, dict):
         raise ConfigError("params: debe ser un objeto")
@@ -329,24 +353,40 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
     winter_ent = extras.get("winter")
     winter = True if season == "winter" else False if season == "summer" else (on(winter_ent) if winter_ent else True)
 
+    settings = {**SETTINGS_DEFAULTS, **cfg.get("settings", {})}
+    local_now = dt_util.as_local(dt_util.utc_from_timestamp(now_ts))
+
+    def schedule_of(entity, blocks):
+        """Estado y próximo cambio de un horario: la entidad si está enlazada; si no, el horario propio; si no hay ninguno, nada."""
+        if entity:
+            st, attrs = state(entity, "")
+            return st, _ts(attrs.get("next_event")), True
+        if blocks:
+            st, nxt = plan.state_at(blocks, local_now)
+            return st, nxt, True
+        return "", None, False
+
+    def flag(entity, key):
+        return on(entity) if entity else bool(settings[key])
+
     zones, zones_curve = [], []
     for z in cfg["zones"]:
         nm = z["name"]
         temp = num(z["temp"], f"{nm} · temperatura", brain.D_TEMP, need=True, attr="current_temperature")
         sp = num(z["setpoint"], f"{nm} · consigna", brain.D_SETPOINT, need=True, attr="temperature")
-        nxt_state, nxt_attrs = state(z.get("schedule"), "")
+        nxt_state, nxt_ts, has_sched = schedule_of(z.get("schedule"), z.get("plan"))
         lz = (learned or {}).get(nm)  # lo aprendido por Casa Panel: solo vale donde no hay una entidad enlazada
         base = dict(
             name=nm, temp=temp, setpoint=sp,
             overshoot=num(z["overshoot"], "", 0) if z.get("overshoot") else (lz.overshoot if lz else 0.0),
             lag_min=num(z["lag"], "", 0) if z.get("lag") else (lz.lag_min if lz else 0.0),
-            occupied=on(z.get("occupied")),
+            occupied=on(z["occupied"]) if z.get("occupied") else (nxt_state == "on" if has_sched else True),
             learning_cycle=on(z["cycle"]) if z.get("cycle") else (lz.cycle_active if lz else False),
             ramp_up=num(z["ramp_up"], "", 0) if z.get("ramp_up") else (lz.ramp_up if lz else 0.0),
             slope=num(z["slope"], "", 0.6) if z.get("slope") else (lz.slope if lz and lz.slope is not None else z.get("slope_value", 0.6)),
             offset=num(z["offset"], "", 0.0) if z.get("offset") else (lz.offset if lz and lz.offset is not None else z.get("offset_value", 0.0)),
         )
-        zones.append(brain.Zone(**base, mins_to_start=brain.minutes_to_next(nxt_state or "", _ts(nxt_attrs.get("next_event")), now_ts)))
+        zones.append(brain.Zone(**base, mins_to_start=brain.minutes_to_next(nxt_state or "", nxt_ts, now_ts)))
         zones_curve.append(brain.Zone(**base))
 
     t_out_ent = roles.get("outdoor_temp")
@@ -370,14 +410,14 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         actual_supply = brain.fnum(st, None) if st is not None else None
     applied_ts = num(extras.get("applied_ts"), "", 0)
 
-    sched_st, sched_attrs = state(extras.get("machine_schedule"), "")
-    schedule_state = sched_st if extras.get("machine_schedule") else "on"
-    mins_sched = brain.minutes_to_next(schedule_state or "", _ts(sched_attrs.get("next_event")), now_ts)
+    sched_st, sched_ts, has_machine_sched = schedule_of(extras.get("machine_schedule"), cfg.get("machine_plan"))
+    schedule_state = sched_st if has_machine_sched else "on"
+    mins_sched = brain.minutes_to_next(schedule_state or "", sched_ts, now_ts)
 
     # Curva de impulsión: la propia (si hay con qué calcularla) y la que publica la instalación, para compararlas.
     curve_flag = extras.get("curve_enabled")
     own = cfg.get("curve", {})
-    curve_on = on(curve_flag) if curve_flag else own.get("enabled", bool(sup_ent))
+    curve_on = on(curve_flag) if curve_flag else own.get("enabled", bool(sup_ent))  # el interruptor propio vive en curve.enabled
     yaml_curve = None
     if extras.get("curve_value"):
         st, _ = state(extras["curve_value"], "")
@@ -392,7 +432,7 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
 
     plant = brain.Plant(
         winter=winter, machine_on=machine_on, block_active=on(extras.get("restart_block")), zone_call_on=on(roles.get("zone_call")),
-        learning_on=on(extras.get("learning")), occupancy_learning_on=on(extras.get("occupancy_learning")),
+        learning_on=flag(extras.get("learning"), "learning"), occupancy_learning_on=flag(extras.get("occupancy_learning"), "occupancy_learning"),
         schedule_state=schedule_state or "off", mins_to_schedule=mins_sched, t_buffer=t_buf, t_outdoor=t_out, t_outdoor_3h=forecast,
         curve_value=used_curve, applied_supply=actual_supply if actual_supply is not None else brain.D_APPLIED, applied_ts=applied_ts, now_ts=now_ts,
     )
@@ -606,7 +646,7 @@ class Shadow:
     def learning_enabled(self) -> bool:
         """Con la entidad «aprendizaje activo» enlazada manda ella; sin enlazar, aprende siempre."""
         ent = self.cfg["extras"].get("learning")
-        return True if not ent else self._get(ent)[0] == "on"
+        return self._get(ent)[0] == "on" if ent else bool(self.cfg.get("settings", {}).get("learning", True))
 
     def _learn_of(self, name: str) -> learning.ZoneLearn:
         return self.learn.get(name) or learning.ZoneLearn()
@@ -654,9 +694,12 @@ class Shadow:
             self._store.async_delay_save(self._data, 10)
 
     def _in_schedule(self, z: dict[str, Any]) -> bool:
-        """Sin horario enlazado, la zona se considera siempre en confort (el YAML original exigía el horario encendido)."""
-        sched = z.get("schedule")
-        return True if not sched else self._get(sched)[0] == "on"
+        """Con horario (entidad o propio), manda él; sin ninguno, la zona se considera siempre en confort."""
+        if z.get("schedule"):
+            return self._get(z["schedule"])[0] == "on"
+        if z.get("plan"):
+            return plan.state_at(z["plan"], dt_util.now())[0] == "on"
+        return True
 
     def _error_tick(self, now: float, winter: bool) -> bool:
         if not winter or now - self._last_ema < 300:
@@ -671,13 +714,16 @@ class Shadow:
         return changed
 
     def _gate(self, name: str) -> bool:
+        """Interruptor de la curva: manda la entidad si está enlazada; si no, el ajuste propio de la casa."""
         ent = self.cfg["extras"].get(name)
-        return True if not ent else self._get(ent)[0] == "on"
+        if ent:
+            return self._get(ent)[0] == "on"
+        if name == "curve_enabled":
+            return bool(self.cfg.get("curve", {}).get("enabled", bool(self.cfg["roles"].get("supply_setpoint"))))
+        return bool(self.cfg.get("settings", {}).get("autocal", True)) if name == "curve_autocal" else True
 
     def _autocal_tick(self, winter: bool) -> bool:
         """A las 00:07, 06:07, 12:07 y 18:07 (como el YAML original), con la curva propia activada."""
-        from homeassistant.util import dt as dt_util
-
         local = dt_util.now()
         if local.minute != 7 or local.hour % 6 != 0:
             return False

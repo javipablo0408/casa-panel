@@ -660,7 +660,7 @@ async def _autonomy_in_shadow():
 
     hass = HomeAssistant(tempfile.mkdtemp())
     sh = heating.Shadow(hass)
-    cfg = _learn_cfg(schedule="schedule.s", slope_value=0.6, offset_value=0.0)
+    cfg = {**_learn_cfg(schedule="schedule.s", slope_value=0.6, offset_value=0.0), "curve": {"enabled": True}}  # la autocalibración exige la curva propia activada
     await sh.async_set_config(cfg)
     put = lambda eid, v: hass.states.async_set(eid, v)  # noqa: E731
     put("switch.caldera", "off"); put("sensor.t", "19.0"); put("number.s", "21.0"); put("schedule.s", "on")
@@ -704,13 +704,13 @@ async def _autonomy_in_shadow():
     assert (seen[0][0].slope, seen[0][0].offset) == (0.65, 0.5)
     # con las puertas cerradas, no calibra
     sh.learn["Sala"] = learning_zone(err_ema=-0.9)
-    await sh.async_set_config(_learn_cfg(schedule="schedule.s", extras={"curve_autocal": "input_boolean.cal"}))
+    await sh.async_set_config({**_learn_cfg(schedule="schedule.s", extras={"curve_autocal": "input_boolean.cal"}), "curve": {"enabled": True}})
     put("input_boolean.cal", "off")
     with patch.object(dt_util, "now", lambda tz=None: at(18, 7)), patch.object(heating.time, "time", lambda: t0 + 99999):
         sh._monitor_tick()
     assert sh._learn_of("Sala").slope is None and sh._learn_of("Sala").adjustments == 0
     # en verano no calibra ni mide el error
-    await sh.async_set_config(_learn_cfg(schedule="schedule.s", season="summer"))
+    await sh.async_set_config({**_learn_cfg(schedule="schedule.s", season="summer"), "curve": {"enabled": True}})
     with patch.object(dt_util, "now", lambda tz=None: at(0, 7)), patch.object(heating.time, "time", lambda: t0 + 200000):
         sh._monitor_tick()
     assert sh._learn_of("Sala").slope is None
@@ -798,6 +798,106 @@ def test_stored_curve_values_are_bounded():
     z = learning.ZoneLearn.from_dict({"slope": 9, "offset": -9, "err_ema": 99, "inertia_hs": -5, "adjustments": "x"})
     assert (z.slope, z.offset, z.err_ema, z.inertia_hs, z.adjustments) == (1.2, -3.0, 10.0, 0.0, 0), z
     assert learning.ZoneLearn.from_dict({"slope": None}).slope is None
+
+
+async def _own_plans_and_settings():
+    import datetime as dtm
+    from unittest.mock import patch
+
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    plan_z = [{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00"}]
+    plan_m = [{"days": [0, 1, 2, 3, 4], "start": "06:00", "end": "22:00"}]
+    cfg = {**_learn_cfg(plan=plan_z), "machine_plan": plan_m}
+    saved = await sh.async_set_config(cfg)
+    assert sh.cfg["zones"][0]["plan"] == plan_z and sh.cfg["machine_plan"] == plan_m
+    assert sh.cfg["settings"] == {"learning": True, "occupancy_learning": True, "autocal": True}
+    put = lambda eid, v: hass.states.async_set(eid, v)  # noqa: E731
+    put("switch.caldera", "off"); put("sensor.t", "19.0"); put("number.s", "21.0")
+    mon = dtm.datetime(2026, 12, 14, tzinfo=dtm.UTC)  # lunes
+    seen = []
+    real = heating.brain.decide
+    def spy(zones, plant, params):
+        seen.append((zones[0], plant)); return real(zones, plant, params)
+    def run(cfg_, hour, minute=0, learn=None):
+        seen.clear()
+        ts = (mon + dtm.timedelta(hours=hour, minutes=minute)).timestamp()
+        with patch.object(heating.brain, "decide", spy):
+            heating.evaluate(heating.validate_config(cfg_), sh._get, ts, PARAMS, learn)
+        return seen[0]
+    # 08:30, antes del horario de la zona: apagada, faltan 30 min y no está «en uso»
+    z, plant = run(cfg, 8, 30)
+    assert z.mins_to_start == 30 and z.occupied is False and plant.schedule_state == "on" and plant.learning_on and plant.occupancy_learning_on
+    # 10:00, dentro: en uso y sin cuenta atrás
+    z, _ = run(cfg, 10)
+    assert z.occupied is True and z.mins_to_start == brain_no_schedule()
+    # 05:00, la máquina aún no debe estar encendida: su horario propio manda
+    _, plant = run(cfg, 5)
+    assert plant.schedule_state == "off" and plant.mins_to_schedule == 60
+    # sábado: ninguna franja
+    z, plant = run(cfg, 5 * 24 + 10)
+    assert z.occupied is False and plant.schedule_state == "off"
+    # sin horario de ningún tipo: siempre en confort y la máquina sin horario
+    z, plant = run(_learn_cfg(), 3)
+    assert z.occupied is True and plant.schedule_state == "on" and z.mins_to_start == brain_no_schedule()
+    # una entidad de horario enlazada manda sobre el horario propio
+    put("schedule.zona", "on")
+    z, _ = run({**cfg, "zones": [{**cfg["zones"][0], "schedule": "schedule.zona"}]}, 8, 30)
+    assert z.occupied is True
+    # una entidad «en uso» enlazada manda sobre el horario
+    put("binary_sensor.uso", "off")
+    z, _ = run({**cfg, "zones": [{**cfg["zones"][0], "occupied": "binary_sensor.uso"}]}, 10)
+    assert z.occupied is False
+    # los interruptores propios y la entidad enlazada
+    z, plant = run({**cfg, "settings": {"learning": False, "occupancy_learning": False}}, 10)
+    assert not plant.learning_on and not plant.occupancy_learning_on
+    put("input_boolean.ap", "on")
+    _, plant = run({**cfg, "settings": {"learning": False}, "extras": {"learning": "input_boolean.ap"}}, 10)
+    assert plant.learning_on, "la entidad enlazada manda sobre el ajuste propio"
+    # el aprendizaje respeta el ajuste propio y la entidad
+    await sh.async_set_config({**cfg, "settings": {"learning": False}})
+    assert not sh.learning_enabled()
+    await sh.async_set_config({**cfg, "settings": {"learning": False}, "extras": {"learning": "input_boolean.ap"}})
+    assert sh.learning_enabled()
+    # el horario propio de la zona manda en la autocalibración y en el error de confort
+    await sh.async_set_config({**cfg, "curve": {"enabled": True}})
+    with patch.object(heating.dt_util, "now", lambda tz=None: (mon + dtm.timedelta(hours=8)).replace(tzinfo=dtm.UTC)):
+        assert sh._in_schedule(sh.cfg["zones"][0]) is False
+    with patch.object(heating.dt_util, "now", lambda tz=None: (mon + dtm.timedelta(hours=10)).replace(tzinfo=dtm.UTC)):
+        assert sh._in_schedule(sh.cfg["zones"][0]) is True
+    # el ajuste de autocalibración y de curva propios
+    assert sh._gate("curve_autocal") and sh._gate("curve_enabled")
+    await sh.async_set_config({**cfg, "settings": {"autocal": False}, "curve": {"enabled": True}})
+    assert not sh._gate("curve_autocal")
+    await sh.async_set_config({**cfg, "curve": {"enabled": False}})
+    assert not sh._gate("curve_enabled")
+    await sh.async_close()
+
+
+def brain_no_schedule():
+    return heating.brain.NO_SCHEDULE
+
+
+def test_own_weekly_plans_and_settings_replace_ha_helpers():
+    asyncio.run(_own_plans_and_settings())
+
+
+def test_invalid_plans_and_settings_are_rejected():
+    base = _learn_cfg()
+    for bad, reason in (
+        ({**base, "settings": {"nope": True}}, "ajuste desconocido"), ({**base, "settings": {"learning": "si"}}, "verdadero o falso"),
+        ({**base, "settings": []}, "objeto"), ({**base, "machine_plan": [{"days": [9], "start": "08:00", "end": "09:00"}]}, "días"),
+        ({**base, "machine_plan": "x"}, "lista"),
+        ({**base, "zones": [{**base["zones"][0], "plan": [{"days": [0], "start": "10:00", "end": "09:00"}]}]}, "anterior"),
+    ):
+        try:
+            heating.validate_config(bad)
+        except heating.ConfigError as e:
+            assert reason in str(e), (bad, str(e))
+        else:
+            raise AssertionError(f"debía rechazar {bad!r}")
+    ok = heating.validate_config({**base, "zones": [{**base["zones"][0], "plan": [{"days": [3, 1], "start": "7:30", "end": "9:00"}]}]})
+    assert ok["zones"][0]["plan"] == [{"days": [1, 3], "start": "07:30", "end": "09:00"}]
 
 
 if __name__ == "__main__":

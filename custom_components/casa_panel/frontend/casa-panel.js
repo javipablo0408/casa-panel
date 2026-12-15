@@ -901,7 +901,7 @@ class CasaPanel extends HTMLElement {
     S.busy = true;
     const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== "" && v != null && !(typeof v === "number" && Number.isNaN(v))));
     const cfg = { mode, profile: S.cfg.profile || "", roles: clean(S.cfg.roles), extras: clean(S.cfg.extras), zones: (S.cfg.zones || []).map(clean),
-      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve) };
+      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve), settings: S.cfg.settings || {}, machine_plan: S.cfg.machine_plan || [] };
     try {
       S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_set", config: cfg, base_rev: S.baseRev })) };
       S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.baseRev = S.st.rev; S.dirty = false; S.err = null;
@@ -936,7 +936,7 @@ class CasaPanel extends HTMLElement {
     const bad = value && !this._hass.states[value];
     return `<input list="${this._htList(domains)}" data-act="${act}" ${attrs} value="${esc(value || "")}" placeholder="${esc(ph || domains[0] + ".…")}" autocomplete="off" spellcheck="false"${bad ? ' title="Esta entidad no existe en esta casa" style="border-color:var(--warm)"' : ""}>`;
   }
-  _htNorm(c) { c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
+  _htNorm(c) { c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
   _htDemand(S) { const d = S.cfg.demand.steps || (S.st.defaults[S.cfg.profile] || { demand: { steps: [] } }).demand.steps; return d.map((r) => [r[0], r[1]]); }
   _htHtml() {
     const S = this._htS;
@@ -986,7 +986,8 @@ class CasaPanel extends HTMLElement {
       return `<div class="card" style="margin-bottom:10px"><div class="row" style="margin-bottom:8px"><input data-act="htzone" data-i="${i}" data-k="name" value="${esc(z.name)}" maxlength="40" aria-label="Nombre de la zona" style="max-width:240px">
           <button class="btn sm" data-act="htdelzone" data-i="${i}">Quitar zona</button></div>
         <div class="htgrid">${req.map(f).join("")}</div>
-        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y horario de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></div>`;
+        <div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">Horario de confort de la zona <small>(propio; si enlazas una entidad de horario abajo, manda la entidad)</small></div>${this._htPlanHtml("z" + i, z.plan)}</div>
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y entidades de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></div>`;
     }).join("");
     const D = S.detect, det = D ? (D.length ? `<div class="card" style="margin-bottom:12px"><h3 style="margin:0 0 6px">Zonas detectadas</h3>
         <p class="muted" style="margin:0 0 10px">Propuesta a partir de tus entidades: cada consigna se empareja con la sonda de temperatura de su mismo grupo, y cada termostato (climate) con temperatura es una zona por sí solo. Revísala antes de añadir; no se guarda nada hasta pulsar «Guardar cambios».</p>
@@ -1034,13 +1035,58 @@ class CasaPanel extends HTMLElement {
     out.forEach((d) => { d.name = (d.area && areaCount[d.area] === 1) ? d.area : (d.label || (d.zt ? d.zt.toUpperCase() : "Zona")); delete d.zt; delete d.area; delete d.label; });
     return out;
   }
+  /** Horario semanal propio (sin crear ningún `schedule` en Home Assistant). `target`: "m" = máquina, "z<i>" = zona i. */
+  _htPlanRef(target, create) {
+    const S = this._htS; if (!S) return null;
+    if (target === "m") { if (create && !S.cfg.machine_plan) S.cfg.machine_plan = []; return target === "m" ? S.cfg.machine_plan : null; }
+    const z = S.cfg.zones[parseInt(target.slice(1), 10)]; if (!z) return null;
+    if (create && !z.plan) z.plan = [];
+    return z.plan || null;
+  }
+  _htPlanHtml(target, blocks) {
+    const D = ["L", "M", "X", "J", "V", "S", "D"], list = blocks || [];
+    const rows = list.map((b, bi) => `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px">
+        <span class="row" style="gap:3px">${D.map((d, di) => `<label class="chip" style="cursor:pointer;padding:2px 7px;border:1px solid var(--line,#444);border-radius:6px;${b.days.includes(di) ? "background:var(--c);color:#000" : ""}">
+          <input type="checkbox" hidden data-act="htplanday" data-t="${target}" data-b="${bi}" data-d="${di}" ${b.days.includes(di) ? "checked" : ""}>${d}</label>`).join("")}</span>
+        <input type="time" data-act="htplantime" data-t="${target}" data-b="${bi}" data-k="start" value="${esc(b.start)}" aria-label="Desde">
+        <span class="muted">a</span>
+        <input type="time" data-act="htplantime" data-t="${target}" data-b="${bi}" data-k="end" value="${b.end === "24:00" ? "23:59" : esc(b.end)}" aria-label="Hasta">
+        <button class="btn sm" data-act="htplandel" data-t="${target}" data-b="${bi}">Quitar</button></div>`).join("");
+    return `${rows || `<p class="muted" style="margin:0 0 6px">Sin franjas: no hay horario (la zona se considera siempre en confort y la máquina sin horario).</p>`}
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm" data-act="htplanadd" data-t="${target}">Añadir franja</button>
+        <button class="btn sm" data-act="htplanpreset" data-t="${target}" data-p="week">Lunes a viernes 07:00–22:00</button>
+        <button class="btn sm" data-act="htplanpreset" data-t="${target}" data-p="all">Todos los días 07:00–22:00</button></div>
+      <small class="muted">Una franja no cruza la medianoche: para una noche, haz dos (hasta 23:59 y desde 00:00).</small>`;
+  }
+  _htPlanAct(act, t) {
+    const S = this._htS; if (!S) return;
+    const tg = t.dataset.t, blocks = this._htPlanRef(tg, true); if (!blocks) return;
+    const bi = parseInt(t.dataset.b, 10);
+    if (act === "htplanadd") blocks.push({ days: [0, 1, 2, 3, 4], start: "07:00", end: "22:00" });
+    else if (act === "htplanpreset") { blocks.length = 0; blocks.push({ days: t.dataset.p === "all" ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4], start: "07:00", end: "22:00" }); }
+    else if (act === "htplandel") blocks.splice(bi, 1);
+    else if (act === "htplanday") { const b = blocks[bi], d = parseInt(t.dataset.d, 10); if (b) { b.days = t.checked ? [...new Set([...b.days, d])].sort() : b.days.filter((x) => x !== d); } }
+    else if (act === "htplantime") { const b = blocks[bi]; if (b && t.value) b[t.dataset.k] = t.value; }
+    if (tg !== "m" && !blocks.length) delete S.cfg.zones[parseInt(tg.slice(1), 10)].plan;
+    S.dirty = true; this._htRefresh(true);
+  }
   _htTabData() {
     const S = this._htS, st = S.st, cfg = S.cfg;
     const X = { winter: "Modo invierno (encendido = invierno)", learning: "Aprendizaje térmico activo", occupancy_learning: "Aprendizaje por ocupación activo", restart_block: "Bloqueo de rearranque de la máquina",
       machine_schedule: "Horario de la máquina", outdoor_forecast: "Temperatura exterior prevista a 3 h", curve_enabled: "Curva de impulsión activada", curve_autocal: "Autocalibración de la curva activada", curve_value: "Impulsión que calcula tu automatización",
       applied_ts: "Hora de la última consigna escrita", curve_gain: "Curva · ganancia", curve_boost: "Curva · refuerzo de fase", curve_min_winter: "Curva · mínimo invierno", curve_max_winter: "Curva · máximo invierno",
       curve_min_summer: "Curva · mínimo verano", curve_max_summer: "Curva · máximo verano" };
-    return `<p class="muted">Entidades de la instalación que el cerebro puede leer. Todas son opcionales: si no enlazas una, usa el valor de la pestaña «Algoritmo» o su valor por defecto. Sirven sobre todo para comparar con una automatización que ya tengas funcionando.</p>
+    const on = (k) => cfg.settings[k] !== false, chk = (k, label, help) => `<label class="htf"><span>${esc(label)}</span>
+      <span class="row" style="gap:8px"><input type="checkbox" data-act="htsetting" data-k="${k}" ${on(k) ? "checked" : ""}> <small class="muted">${esc(help)}</small></span></label>`;
+    return `<h3 style="margin:0 0 6px">Ajustes de esta casa</h3>
+      <p class="muted" style="margin:0 0 8px">No hace falta crear ningún interruptor ni horario en Home Assistant: se guardan aquí. Si enlazas una entidad abajo, manda la entidad.</p>
+      <div class="htgrid card">${chk("learning", "Aprendizaje térmico", "overshoot, adelanto de precalentado y rampas de cada zona, y precalentado antes del horario")}
+        ${chk("occupancy_learning", "Aprendizaje por ocupación", "una zona solo pide calor dentro de su horario (o precalentando)")}
+        ${chk("autocal", "Autocalibración de la curva", "con la curva propia activada, en invierno, cada 6 h")}</div>
+      <h3 style="margin:14px 0 6px">Horario de la máquina</h3>
+      <div class="card" style="margin-bottom:14px">${this._htPlanHtml("m", cfg.machine_plan)}</div>
+      <h3 style="margin:14px 0 6px">Entidades de la instalación (opcionales)</h3>
+      <p class="muted">Entidades que el cerebro puede leer. Todas son opcionales: si no enlazas una, usa los ajustes de arriba, el valor de la pestaña «Algoritmo» o su valor por defecto. Sirven sobre todo para comparar con una automatización que ya tengas funcionando.</p>
       <div class="htgrid card">${Object.entries(st.extras).map(([k, d]) => `<label class="htf"><span>${esc(X[k] || k)}</span>${this._htInput(d, "htextra", `data-k="${esc(k)}"`, cfg.extras[k])}</label>`).join("")}</div>`;
   }
   _htNumField(c, prof) {
@@ -1111,7 +1157,7 @@ class CasaPanel extends HTMLElement {
     const autocal = `<p class="muted" style="margin:8px 0 0">Autocalibración de la curva: ${ac.enabled ? "activa (a las 00:07, 06:07, 12:07 y 18:07, solo en invierno; con frío medio sube la curva, con calor la baja, y dentro de ±0,4 °C no la toca)" : "apagada por la entidad «Autocalibración de la curva activada» o «Curva de impulsión activada»"}.${last ? ` Último ajuste: ${last}.` : ""} El cerebro usa la curva calibrada donde la zona no tiene enlazada la suya.</p>`;
     const canImport = zones.some(([, z]) => Object.keys(z.helpers).length);
     return `<h2>Aprendizaje térmico</h2>
-      <p class="muted" style="margin:0 0 8px">Casa Panel aprende por su cuenta, sin helpers, el overshoot, el adelanto de precalentado y las rampas de cada zona: empieza un ciclo cuando se enciende la demanda y lo cierra cuando se apaga. ${LR.can_run ? "" : "<b class=\"warn\">No puede aprender: falta enlazar la entidad «Zona de la máquina» (rol de la pestaña Máquina), que marca el inicio y el fin de cada ciclo.</b> "}${LR.enabled ? "" : "El aprendizaje está apagado por la entidad «Aprendizaje térmico activo»."}</p>
+      <p class="muted" style="margin:0 0 8px">Casa Panel aprende por su cuenta, sin helpers, el overshoot, el adelanto de precalentado y las rampas de cada zona: empieza un ciclo cuando se enciende la demanda y lo cierra cuando se apaga. ${LR.can_run ? "" : "<b class=\"warn\">No puede aprender: falta enlazar la entidad «Zona de la máquina» (rol de la pestaña Máquina), que marca el inicio y el fin de cada ciclo.</b> "}${LR.enabled ? "" : "El aprendizaje está apagado (ajuste «Aprendizaje térmico» de la pestaña Datos de la casa, o la entidad enlazada)."}</p>
       ${rows || `<p class="muted">Añade zonas para ver lo que se aprende.</p>`}${autocal}
       ${canImport ? `<div class="row"><button class="btn" data-act="htimport">Importar lo aprendido por mis helpers</button><small class="muted">Copia sus valores actuales para no empezar de cero. Es seguro repetirlo.</small></div>` : ""}`;
   }
@@ -1721,6 +1767,7 @@ class CasaPanel extends HTMLElement {
       case "htdetect": { const S = this._htS; if (S) { S.detect = this._htDetectZones(); this._htRefresh(true); } break; }
       case "htdetcancel": { const S = this._htS; if (S) { S.detect = null; this._htRefresh(true); } break; }
       case "htdetadd": { const S = this._htS; if (S && S.detect) { const n = S.detect.filter((d) => d.on); n.forEach((d) => S.cfg.zones.push({ name: d.name, ...d.fields })); S.detect = null; if (n.length) S.dirty = true; this._htRefresh(true); } break; }
+      case "htplanadd": case "htplandel": case "htplanpreset": { this._htPlanAct(act, t); break; }
       case "htaddzone": { const S = this._htS; if (S) { S.cfg.zones.push({ name: "Zona " + (S.cfg.zones.length + 1) }); S.dirty = true; this._htRefresh(true); } break; }
       case "htdelzone": { const S = this._htS; if (S) { S.cfg.zones.splice(parseInt(t.dataset.i, 10), 1); S.dirty = true; this._htRefresh(true); } break; }
       case "vtcreate": this._vtCreate(); break;
@@ -1829,6 +1876,8 @@ class CasaPanel extends HTMLElement {
       const S = this._htS, d = this._htDemand(S), i = parseInt(t.dataset.i, 10), j = parseInt(t.dataset.j, 10), n = parseFloat(t.value);
       if (d[i] && Number.isFinite(n)) { d[i][j] = n; S.cfg.demand.steps = d; S.dirty = true; this._htDirtyHint(); }
     }
+    else if (act === "htsetting" && this._htS) { const S = this._htS; S.cfg.settings = S.cfg.settings || {}; S.cfg.settings[t.dataset.k] = !!t.checked; S.dirty = true; this._htDirtyHint(); }
+    else if ((act === "htplanday" || act === "htplantime") && this._htS) this._htPlanAct(act, t);
     else if (act === "htseason" && this._htS) { this._htS.cfg.season = t.value; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htcurve" && this._htS) { const c = this._htS.cfg.curve; if (t.value === "") delete c.enabled; else c.enabled = t.value === "1"; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;

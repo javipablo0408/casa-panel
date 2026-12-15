@@ -166,7 +166,7 @@ integración, así que una casa nueva no necesita crear ningún `input_number` n
 - Si una zona tiene enlazada una entidad para uno de esos valores, manda la entidad; si no, manda lo aprendido.
 - **Importar lo aprendido por mis helpers** (Calefacción › En vivo) copia los valores de tus helpers actuales para no
   empezar de cero.
-- Con la entidad «Aprendizaje térmico activo» enlazada, se respeta; sin ella, aprende siempre.
+- El interruptor «Aprendizaje térmico» está en Calefacción › Datos de la casa. Si enlazas la entidad «Aprendizaje térmico activo», manda la entidad.
 - La matemática es la de tus automatizaciones y se verifica con `tests/test_learning_golden.py`.
 
 ### Autocalibración de la curva e inercia
@@ -183,6 +183,19 @@ integración, así que una casa nueva no necesita crear ningún `input_number` n
 - Todo se verifica contra tus automatizaciones reales con `tests/test_learning_golden.py`.
 - El modo sombra sigue sin escribir nada: la curva calibrada solo afecta al cálculo que se compara con tu sistema.
 - Aún no existe el modo activo.
+
+## Horarios e interruptores propios (sin helpers de Home Assistant)
+
+Una casa nueva no necesita crear ningún `schedule`, `input_boolean` ni `input_number`. En Calefacción › Datos de la casa
+y Zonas se configuran dentro del panel:
+
+- **Horario de confort de cada zona** y **horario de la máquina**: franjas por día de la semana (una franja no cruza la
+  medianoche: se divide en dos). Calculan el estado «en horario» y los minutos hasta el próximo arranque, como un `schedule`.
+- **Interruptores**: aprendizaje térmico, aprendizaje por ocupación y autocalibración de la curva (la curva propia se
+  activa en la pestaña Algoritmo).
+- **Zona en uso**: sin entidad enlazada, una zona está en uso mientras su horario está en confort; sin horario, siempre.
+- Si enlazas una entidad (un `schedule`, un `input_boolean`…), **manda la entidad** sobre el ajuste propio.
+- El panel nunca crea entidades en Home Assistant.
 
 ## Licencia
 
