@@ -5,6 +5,8 @@
 const SUPPORTED = new Set([
   "light", "climate", "water_heater", "cover", "lock", "switch", "fan", "input_boolean",
   "scene", "script", "sensor", "binary_sensor", "media_player",
+  // Parámetros de máquinas (aerotermia, PLC…): valores numéricos, selectores y botones.
+  "number", "input_number", "select", "input_select", "button", "input_button",
 ]);
 const ICONS = {
   home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
@@ -194,7 +196,8 @@ h2:first-child{margin-top:0}
 .stepper{display:flex;align-items:center;justify-content:space-between;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.03);padding:4px 10px}
 .stepper button{background:none;border:0;color:var(--text);font-size:24px;width:44px;height:44px;cursor:pointer;border-radius:10px}
 .stepper button:hover{background:rgba(255,255,255,.08)}
-.stepper .set{font-size:24px;font-weight:500}
+.stepper .set{font-size:24px;font-weight:500}.stepper .set small{font-size:14px;color:var(--sec)}
+.sel{width:100%;margin-top:10px;font:inherit;font-size:14px;padding:9px 10px;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.04);color:var(--text)}
 .cap{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--sec);text-align:center;margin-top:8px}
 .sw{width:46px;height:26px;border-radius:13px;border:1px solid var(--b);background:rgba(255,255,255,.08);position:relative;cursor:pointer;flex:0 0 auto;transition:.15s}
 .sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--text);box-shadow:0 1px 3px #0006;transition:.15s}
@@ -467,7 +470,8 @@ class CasaPanel extends HTMLElement {
   /** Miembros de un grupo que ahora mismo responden. */
   _liveMembers(g) { return (g.members || []).filter((id) => live(this._hass.states[id])); }
   _visible() { return this._all().filter((e) => e.visible); }
-  _unavailable(e) { return e.st.state === "unavailable" || e.st.state === "unknown"; }
+  // Un botón de Home Assistant está en «unknown» hasta que alguien lo pulsa: es lo normal, no una avería.
+  _unavailable(e) { return e.st.state === "unavailable" || (e.st.state === "unknown" && e.dom !== "button" && e.dom !== "input_button"); }
 
   /* ---------- render ---------- */
   _entitiesForView() {
@@ -1549,7 +1553,10 @@ class CasaPanel extends HTMLElement {
     return false;
   }
   _renderRoom(ents) {
-    return `${ents.length ? `<div class="grid">${ents.map((e) => this._entity(e)).join("")}</div>` : `<div class="empty">Sin dispositivos.</div>`}`;
+    let hid = 0;
+    if (this._admin && this._view === "inicio" && this._room !== null) hid = this._all().filter((e) => !e.virtual && !e.visible && (e.area || "Sin asignar") === this._room).length;
+    const note = hid ? `<p class="muted" style="margin:14px 0 0">${hid} entidad${hid === 1 ? "" : "es"} de esta estancia no se muestra${hid === 1 ? "" : "n"} (diagnóstico, configuración o sin datos). Para verlas: Instalador › Dispositivos, busca «${esc(this._room)}» y pulsa «Mostrar los ${hid}».</p>` : "";
+    return `${ents.length ? `<div class="grid">${ents.map((e) => this._entity(e)).join("")}</div>` : `<div class="empty">Sin dispositivos.</div>`}${note}`;
   }
   _renderCategory(ents) {
     if (!ents.length) return `<div class="empty">Nada que mostrar aquí.</div>`;
@@ -1570,7 +1577,7 @@ class CasaPanel extends HTMLElement {
   }
   _entity(e) {
     const { id, dom, st } = e, a = st.attributes, na = this._unavailable(e);
-    const icon = ico({ light: "bulb", climate: "temp", climate_group: "temp", thermo: "temp", water_heater: "drop", cover: "blind", lock: "lock", switch: "plug", fan: "fan", input_boolean: "power", scene: "scene", script: "play", media_player: "music", sensor: "sensor", binary_sensor: "eye" }[dom]);
+    const icon = ico({ light: "bulb", climate: "temp", climate_group: "temp", thermo: "temp", water_heater: "drop", cover: "blind", lock: "lock", switch: "plug", fan: "fan", input_boolean: "power", scene: "scene", number: "tool", input_number: "tool", select: "grid", input_select: "grid", button: "play", input_button: "play", script: "play", media_player: "music", sensor: "sensor", binary_sensor: "eye" }[dom]);
     let right = "", body = "";
     const toggle = (on) => `<button class="sw ${on ? "on" : ""}" data-act="toggle" data-id="${esc(id)}" aria-label="Alternar"></button>`;
     if (na) right = `<span class="muted">No disponible</span>`;
@@ -1582,6 +1589,13 @@ class CasaPanel extends HTMLElement {
         body = `<input type="range" min="1" max="100" value="${pct}" data-act="bri" data-id="${esc(id)}" aria-label="Brillo">`;
       }
     } else if (dom === "switch" || dom === "fan" || dom === "input_boolean") right = toggle(st.state === "on");
+    else if (dom === "number" || dom === "input_number") {
+      const step = Number(a.step) > 0 ? Number(a.step) : 1, dec = Math.min(3, (String(step).split(".")[1] || "").length), v = parseFloat(st.state);
+      body = `<div class="stepper"><button data-act="numstep" data-d="-1" data-id="${esc(id)}" aria-label="Bajar">−</button>
+        <span class="set">${Number.isFinite(v) ? esc(num(v, dec)) : "—"}${a.unit_of_measurement ? ` <small>${esc(a.unit_of_measurement)}</small>` : ""}</span><button data-act="numstep" data-d="1" data-id="${esc(id)}" aria-label="Subir">+</button></div>`;
+    } else if (dom === "select" || dom === "input_select") {
+      body = `<select class="sel" data-act="selopt" data-id="${esc(id)}" aria-label="${esc(e.name)}">${(a.options || []).map((o) => `<option value="${esc(o)}" ${o === st.state ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    } else if (dom === "button" || dom === "input_button") right = `<button class="btn sm pri" data-act="press" data-id="${esc(id)}">Pulsar</button>`;
     else if (dom === "scene" || dom === "script") right = `<button class="btn sm pri" data-act="run" data-id="${esc(id)}">Activar</button>`;
     else if (dom === "media_player") right = `<button class="btn sm" data-act="mp" data-id="${esc(id)}">${ico(st.state === "playing" ? "pause" : "play")}</button>`;
     else if (dom === "lock") {
@@ -1861,6 +1875,16 @@ class CasaPanel extends HTMLElement {
       case "side": this._navOpen = !this._navOpen; this._render(); break;
       case "menu": this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); break;
       case "toggle": this._svc(id.split(".")[0], "toggle", { entity_id: id }); break;
+      case "press": if (confirm(`¿Pulsar «${h.states[id].attributes.friendly_name || id}»?`)) this._svc(id.split(".")[0], "press", { entity_id: id }); break;
+      case "numstep": {
+        const a = h.states[id].attributes, cur = parseFloat(h.states[id].state); if (!Number.isFinite(cur)) break;
+        const step = Number(a.step) > 0 ? Number(a.step) : 1, dec = Math.min(3, (String(step).split(".")[1] || "").length);
+        let next = Number((cur + step * +t.dataset.d).toFixed(dec));
+        if (Number.isFinite(+a.min)) next = Math.max(+a.min, next);
+        if (Number.isFinite(+a.max)) next = Math.min(+a.max, next);
+        if (next === cur) { this._flash(next === +a.max ? `Máximo: ${next}` : `Mínimo: ${next}`); break; }
+        this._svc(id.split(".")[0], "set_value", { entity_id: id, value: next }); break;
+      }
       case "run": this._svc(id.split(".")[0], "turn_on", { entity_id: id }); break;
       case "mp": this._svc("media_player", "media_play_pause", { entity_id: id }); break;
       case "cover": this._svc("cover", t.dataset.s, { entity_id: id }); break;
@@ -2011,6 +2035,7 @@ class CasaPanel extends HTMLElement {
   _onChange(e) {
     const t = e.target, act = t.dataset.act, id = t.dataset.id;
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
+    else if (act === "selopt") { this._busy = false; this._svc(id.split(".")[0], "select_option", { entity_id: id, option: t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);
     else if (act === "zroom") this._z2mRoom(t.dataset.dev, t.value);

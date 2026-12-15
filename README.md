@@ -205,6 +205,10 @@ y Zonas se configuran dentro del panel:
   - En Auto solo se escribe al cambiar de franja: al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
   - Cualquier usuario del panel puede editar estos horarios; guardar la configuración del Instalador no los pisa.
 
+## Parámetros de máquinas (números, selectores y botones)
+
+El panel muestra y controla también `number`, `input_number`, `select`, `input_select`, `button` e `input_button`: los parámetros de una aerotermia, un PLC o cualquier equipo. Los números suben y bajan con su propio paso y límites, los selectores ofrecen sus opciones y los botones piden confirmación antes de pulsarse. Las entidades de diagnóstico o configuración, y los sensores sin datos, siguen ocultos por defecto; en cada estancia el instalador ve un aviso con cuántas quedan ocultas y cómo mostrarlas (Instalador › Dispositivos, buscar la estancia y «Mostrar los N»).
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE).

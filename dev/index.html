@@ -82,6 +82,21 @@ if (Z) {
     states[`number.modbus_roth_${z}_setpoint`] = { entity_id: `number.modbus_roth_${z}_setpoint`, state: String(sp), attributes: { unit_of_measurement: "°C", min: 5, max: 30, step: 0.5, friendly_name: `Modbus Roth ${z.toUpperCase()} Setpoint` } };
   }
   states["number.modbus_roth_z1_setpoint_antihielo"] = { entity_id: "number.modbus_roth_z1_setpoint_antihielo", state: "7", attributes: { unit_of_measurement: "°C", min: 5, max: 10, step: 1, friendly_name: "Antihielo" } };
+// Máquina tipo aerotermia: parámetros numéricos, selector, botón y ajustes de configuración
+areas.aerotermia = { name: "aerotermia" };
+for (const [id, state, attrs, extra] of [
+  ["number.haier_set_temp_zona_1", "40", { min: 25, max: 55, step: 1, unit_of_measurement: "°C", friendly_name: "Haier Set Temp Zona 1" }, {}],
+  ["number.haier_curva_pendiente", "0.6", { min: 0, max: 2, step: 0.1, friendly_name: "Haier Curva Pendiente" }, {}],
+  ["select.haier_modo_operacion", "Automatico", { options: ["Automatico", "Calefaccion", "Refrigeracion"], friendly_name: "Haier Modo Operacion" }, {}],
+  ["button.haier_reiniciar", "unknown", { friendly_name: "Haier Reiniciar" }, {}],
+  ["switch.haier_modo_eco", "off", { friendly_name: "Haier Modo ECO" }, {}],
+  ["number.haier_calibracion_sonda", "0", { min: -5, max: 5, step: 0.5, friendly_name: "Haier Calibracion Sonda" }, { entity_category: "config" }],
+  ["sensor.haier_temp_agua_entrada", "31.5", { unit_of_measurement: "°C", device_class: "temperature", friendly_name: "Haier Temp Agua Entrada" }, {}],
+  ["sensor.haier_codigo_error", "0", { friendly_name: "Haier Codigo Error" }, { entity_category: "diagnostic" }],
+]) {
+  states[id] = { entity_id: id, state, attributes: attrs };
+  entities[id] = { entity_id: id, device_id: "haier", platform: "esphome", area_id: "aerotermia", ...extra };
+}
 window.__pub = []; window.__z = Z;
 const el = document.getElementById("p");
 const mk = () => ({
