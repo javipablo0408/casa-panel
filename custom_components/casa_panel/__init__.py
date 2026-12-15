@@ -357,7 +357,7 @@ async def ws_heating_get(hass, connection, msg):
     })
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_set", vol.Required("config"): dict})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_set", vol.Required("config"): dict, vol.Optional("base_rev"): int})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_heating_set(hass, connection, msg):
@@ -366,7 +366,10 @@ async def ws_heating_set(hass, connection, msg):
     if shadow is None:
         return
     try:
-        await shadow.async_set_config(msg["config"])
+        await shadow.async_set_config(msg["config"], msg.get("base_rev"))
+    except heating.StaleConfig as err:
+        connection.send_error(msg["id"], "stale_config", str(err))
+        return
     except (heating.ConfigError, profile.ProfileError) as err:
         connection.send_error(msg["id"], "invalid_config", str(err))
         return

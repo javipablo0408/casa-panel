@@ -583,7 +583,7 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "vt_create": create,
         "vt_delete": {"vt_id": "a139fe0f"},
         "heating_get": {},
-        "heating_set": {"config": {"mode": "shadow", "profile": "haier_r290", "roles": {"power": "switch.x"}}},
+        "heating_set": {"config": {"mode": "shadow", "profile": "haier_r290", "roles": {"power": "switch.x"}}, "base_rev": 3},
         "heating_reset": {},
     }
     seen = set()

@@ -131,6 +131,10 @@ def defaults_for(prof: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class StaleConfig(Exception):
+    """El guardado parte de una configuración que otra sesión ya ha cambiado."""
+
+
 class ConfigError(ValueError):
     """Configuración de calefacción no válida; el mensaje va al instalador."""
 
@@ -459,6 +463,7 @@ class Shadow:
         self.hass = hass
         self._store = Store(hass, 1, STORE_KEY)
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
+        self.rev = 0  # sube con cada configuración guardada: sirve para detectar guardados sobre datos viejos
         self.stats = Stats()
         self.last: dict[str, Any] | None = None
         self.last_cmp: dict[str, Any] | None = None
@@ -470,6 +475,7 @@ class Shadow:
     async def async_load(self) -> None:
         saved = await self._store.async_load() or {}
         self.stats = Stats(saved.get("stats"))
+        self.rev = int(saved.get("rev", 0)) if str(saved.get("rev", 0)).lstrip("-").isdigit() else 0
         try:
             self.cfg = await self.hass.async_add_executor_job(validate_config, saved.get("config", DEFAULT_CONFIG))
         except ConfigError as err:
@@ -541,10 +547,17 @@ class Shadow:
         self._store.async_delay_save(self._data, 60)
 
     def _data(self) -> dict[str, Any]:
-        return {"config": self.cfg, "stats": self.stats.dump()}
+        return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev}
 
-    async def async_set_config(self, cfg: dict[str, Any]) -> None:
+    async def async_set_config(self, cfg: dict[str, Any], base_rev: int | None = None) -> None:
+        """Guarda la configuración. Con `base_rev` se rechaza si otra sesión la ha cambiado desde que se abrió el formulario."""
+        if base_rev is not None and base_rev != self.rev:
+            raise StaleConfig("La configuración ha cambiado desde que abriste esta pantalla (otra sesión la guardó). "
+                              "Recarga los valores actuales antes de guardar para no pisar ese cambio.")
         new = await self.hass.async_add_executor_job(validate_config, cfg)
+        if base_rev is not None and base_rev != self.rev:  # otro guardado se coló mientras se validaba
+            raise StaleConfig("La configuración ha cambiado mientras guardabas. Recarga los valores actuales e inténtalo de nuevo.")
+        self.rev += 1
         self.cfg = new
         self.stats = Stats()
         self.last = self.last_cmp = None
@@ -561,7 +574,7 @@ class Shadow:
         caps = profile.capabilities(prof, {"roles": self.cfg["roles"]}) if prof else {}
         return {
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
-            "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(),
+            "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
         }
 
     async def async_close(self) -> None:

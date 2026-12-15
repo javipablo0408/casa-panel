@@ -422,6 +422,50 @@ async def _persistence():
     await b.async_close()
 
 
+async def _stale_protection():
+    hass = HomeAssistant(tempfile.mkdtemp())
+    a = heating.Shadow(hass)
+    assert a.rev == 0
+    await a.async_set_config(REF, base_rev=0)                # parte de lo que hay: se guarda
+    assert a.rev == 1 and a.status()["rev"] == 1
+    mine = dict(REF, zones=[dict(REF["zones"][0], name="Otra")])
+    await a.async_set_config(mine, base_rev=1)               # otra sesion guarda sobre la version 1
+    assert a.rev == 2 and a.cfg["zones"][0]["name"] == "Otra"
+    # una pestaña vieja (abierta cuando rev era 1) intenta guardar la configuracion antigua
+    try:
+        await a.async_set_config(REF, base_rev=1)
+        raise AssertionError("debio rechazarse un guardado sobre una version vieja")
+    except heating.StaleConfig as e:
+        assert "cambiado" in str(e)
+    assert a.rev == 2 and a.cfg["zones"][0]["name"] == "Otra", "el rechazo no debe cambiar nada"
+    # los contadores tampoco se reinician por un guardado rechazado
+    cyc = a.stats.cycles
+    try:
+        await a.async_set_config(REF, base_rev=0)
+    except heating.StaleConfig:
+        pass
+    assert a.stats.cycles == cyc
+    # sin base_rev (llamadas de scripts antiguos) se guarda como siempre
+    await a.async_set_config(REF)
+    assert a.rev == 3
+    # un guardado invalido no sube la version
+    try:
+        await a.async_set_config({"mode": "active"}, base_rev=3)
+    except heating.ConfigError:
+        pass
+    assert a.rev == 3
+    await a.async_close()
+    # la version sobrevive a un reinicio
+    b = heating.Shadow(hass)
+    await b.async_load()
+    assert b.rev == 3, b.rev
+    await b.async_close()
+
+
+def test_a_stale_save_is_rejected_and_changes_nothing():
+    asyncio.run(_stale_protection())
+
+
 def test_config_and_counters_survive_a_restart():
     asyncio.run(_persistence())
 

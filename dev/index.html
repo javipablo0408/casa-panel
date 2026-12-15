@@ -114,7 +114,7 @@ const mk = () => ({
     if (m.type === "casa_panel/vt_delete") { const n = window.__vts.length; window.__vts = window.__vts.filter((x) => x.id !== m.vt_id); return { deleted: window.__vts.length < n }; }
     if (m.type === "casa_panel/services_status") return JSON.parse(JSON.stringify(Sv));
     if (m.type.startsWith("casa_panel/heating_")) {
-      const H = (window.__ht = window.__ht || { cfg: { mode: "off", profile: "", roles: {}, extras: {}, zones: [] }, cycles: 0, saves: [] });
+      const H = (window.__ht = window.__ht || { cfg: { mode: "off", profile: "", roles: {}, extras: {}, zones: [] }, cycles: 0, saves: [], rev: 0 });
       const dom = (d) => d;
       const ROLES = { power: ["Marcha y paro de la máquina", ["switch", "input_boolean"]], mode: ["Modo calefacción / refrigeración", ["select"]], supply_setpoint: ["Consigna de la temperatura de impulsión", ["number"]],
         outdoor_temp: ["Temperatura exterior", ["sensor"]], buffer_temp: ["Temperatura del depósito de inercia", ["sensor"]], eco: ["Modo eco (verano)", ["switch"]] };
@@ -136,7 +136,7 @@ const mk = () => ({
       ];
       const status = () => {
         const on = H.cfg.mode === "shadow", n = H.cycles;
-        return { config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
+        return { rev: H.rev, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
           roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
           zone_fields: { temp: { domains: ["sensor", "number", "input_number", "climate"], required: true }, setpoint: { domains: ["number", "input_number", "sensor", "climate"], required: true }, overshoot: { domains: ["input_number", "number", "sensor"], required: false }, lag: { domains: ["input_number", "number", "sensor"], required: false }, occupied: { domains: ["binary_sensor", "input_boolean", "switch"], required: false }, schedule: { domains: ["schedule"], required: false }, ramp_up: { domains: ["input_number", "number", "sensor"], required: false }, slope: { domains: ["input_number", "number"], required: false }, offset: { domains: ["input_number", "number"], required: false }, cycle: { domains: ["input_boolean", "binary_sensor"], required: false } },
           extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
@@ -152,6 +152,9 @@ const mk = () => ({
       if (m.type === "casa_panel/heating_get") return status();
       if (m.type === "casa_panel/heating_set") {
         if (window.__htFail) { const e = new Error("Máquina: power: falta («Marcha y paro de la máquina»)"); e.code = "invalid_config"; throw e; }
+        window.__htLastBase = m.base_rev;
+        if (m.base_rev !== undefined && m.base_rev !== H.rev) { const e = new Error("La configuración ha cambiado desde que abriste esta pantalla (otra sesión la guardó). Recarga los valores actuales antes de guardar para no pisar ese cambio."); e.code = "stale_config"; throw e; }
+        H.rev++;
         H.saves.push(JSON.parse(JSON.stringify(m.config))); H.cfg = JSON.parse(JSON.stringify(m.config)); H.cycles++; return status();
       }
       if (m.type === "casa_panel/heating_reset") { H.cycles = 0; return status(); }

@@ -872,7 +872,7 @@ class CasaPanel extends HTMLElement {
     try {
       S.st = await this._hass.callWS({ type: "casa_panel/heating_get" }); S.err = null;
       first = !S.cfg;
-      if (!S.cfg) S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config)));
+      if (!S.cfg) { S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.baseRev = S.st.rev; }  // base del formulario: el sondeo no la cambia
     } catch (e) { S.err = "No se pudo leer la calefacción: " + (e.message || e.code || "error"); }
     if (this._htS !== S) return;
     this._htRefresh(first || !S.st);  // el sondeo solo repinta el estado en vivo: así no se cierran los desplegables ni se pierde lo que se escribe
@@ -885,7 +885,10 @@ class CasaPanel extends HTMLElement {
     const S = this._htS; if (!S) return;
     const root = this.shadowRoot.querySelector(".ht"); if (!root) return;
     if (full) root.innerHTML = this._htHtml();
-    else { const live = root.querySelector(".htlive"); if (live) live.innerHTML = this._htLiveHtml(); }
+    else {
+      const live = root.querySelector(".htlive"); if (live) live.innerHTML = this._htLiveHtml();
+      const stale = root.querySelector(".htstale"); if (stale) stale.innerHTML = this._htStaleHtml();
+    }
   }
   _htSet(group, key, value) {
     const S = this._htS; const v = value.trim();
@@ -900,8 +903,8 @@ class CasaPanel extends HTMLElement {
     const cfg = { mode, profile: S.cfg.profile || "", roles: clean(S.cfg.roles), extras: clean(S.cfg.extras), zones: (S.cfg.zones || []).map(clean),
       season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve) };
     try {
-      S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_set", config: cfg })) };
-      S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.dirty = false; S.err = null;
+      S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_set", config: cfg, base_rev: S.baseRev })) };
+      S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.baseRev = S.st.rev; S.dirty = false; S.err = null;
       this._flash(mode === "shadow" ? "Modo sombra activado: solo observa y compara" : "Cerebro apagado");
     } catch (e) { S.err = e.message || e.code || "No se pudo guardar"; this._flash(S.err); }
     S.busy = false; this._htRefresh(true);
@@ -934,7 +937,7 @@ class CasaPanel extends HTMLElement {
     const SUBS = { live: "En vivo", machine: "Máquina", zones: "Zonas", algo: "Algoritmo", data: "Datos de la casa" };
     const nav = `<div class="itabs" role="tablist" style="margin-top:0">${Object.entries(SUBS).map(([k, v]) =>
       `<button class="itab ${S.sub === k ? "on" : ""}" data-act="htsub" data-v="${k}">${v}${k === "zones" && cfg.zones.length ? ` <small>${cfg.zones.length}</small>` : ""}</button>`).join("")}</div>`;
-    const head = `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
+    const head = `<div class="htstale">${this._htStaleHtml()}</div>${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
       <div class="card"><div class="rrow"><span class="dot ${on ? "ok" : "opt"}"></span><div class="rn">Cerebro de calefacción · <b>${on ? "modo sombra" : "apagado"}</b>
         <small>Calcula con las entidades de esta casa y se compara con lo que hace tu sistema actual. <b>No enciende ni apaga nada ni escribe ninguna consigna.</b></small></div></div>
         <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn pri" data-act="htsave" ${S.busy || !cfg.profile ? "disabled" : ""}>Guardar y activar el modo sombra</button>
@@ -942,6 +945,14 @@ class CasaPanel extends HTMLElement {
           <span class="muted htdirty">${S.dirty ? "Cambios sin guardar" : ""}</span></div></div>`;
     const body = { live: () => this._htTabLive(), machine: () => this._htTabMachine(prof), zones: () => this._htTabZones(), algo: () => this._htTabAlgo(prof), data: () => this._htTabData() }[S.sub]();
     return `${head}${nav}${body}${this._htLists.join("")}`;
+  }
+  /** Aviso cuando otra sesión ha guardado la configuración después de abrir esta pantalla. */
+  _htStaleHtml() {
+    const S = this._htS;
+    if (!S || !S.st || S.baseRev === undefined || S.st.rev === S.baseRev) return "";
+    return `<div class="card" style="border-color:var(--warn,#e0a030);margin-bottom:10px"><p style="margin:0 0 8px"><b>Otra sesión ha cambiado la configuración</b> desde que abriste esta pantalla.
+      ${S.dirty ? "Si guardas ahora, el servidor lo rechazará para no pisar ese cambio. " : ""}Recarga para ver los valores actuales${S.dirty ? " (se descartan tus cambios sin guardar)" : ""}.</p>
+      <button class="btn pri" data-act="htreload">Recargar los valores actuales</button></div>`;
   }
   _htTabLive() { return `<div class="htlive">${this._htLiveHtml()}</div>`; }
   _htTabMachine(prof) {
@@ -1671,6 +1682,7 @@ class CasaPanel extends HTMLElement {
       case "htsave": this._htSave("shadow"); break;
       case "htoff": this._htSave("off"); break;
       case "htreset": this._htReset(); break;
+      case "htreload": { const S = this._htS; if (S) { S.cfg = null; S.dirty = false; S.err = null; this._htLoad(S); } break; }
       case "htsub": { const S = this._htS; if (S) { S.sub = t.dataset.v; this._htRefresh(true); } break; }
       case "htunset": { const S = this._htS; if (S) { delete S.cfg[t.dataset.s][t.dataset.k]; S.dirty = true; this._htRefresh(true); } break; }
       case "htstepadd": { const S = this._htS; if (S) { const d = this._htDemand(S); d.push([(d.length ? d[d.length - 1][0] : 0) + 1, 50]); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }

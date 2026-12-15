@@ -152,6 +152,10 @@ tests/                          pruebas del backend contra HA real
 - Dispositivos con controles muy específicos (p. ej. aerotermia con muchos parámetros) aparecen como entidades genéricas. El siguiente paso previsto son «tarjetas especializadas» opcionales por tipo de dispositivo, activables desde el instalador.
 - La configuración es global a la instalación (no por usuario).
 
+### Guardados sobre datos viejos
+
+Cada configuración de calefacción guardada sube un número de versión. El panel lo envía al guardar, y si otra sesión (otro navegador, el móvil) ha guardado mientras tanto, el servidor **rechaza el guardado** en vez de pisar ese cambio. El panel avisa en cuanto detecta que la versión cambió y ofrece «Recargar los valores actuales».
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE).
