@@ -57,6 +57,17 @@ def validate(value: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def known(hass, cfg: dict[str, Any], key: str) -> bool:
+    """¿Existe ese termostato? (climate en Home Assistant, de sonda y consigna o agrupado)."""
+    if key.startswith("climate."):
+        return hass.states.get(key) is not None
+    if key.startswith("therm:"):
+        return any("therm:" + t.get("id", "") == key for t in cfg.get("therms", []))
+    if key.startswith("group:"):
+        return any("group:" + g.get("id", "") == key for g in cfg.get("groups", []))
+    return False
+
+
 class Runner:
     """Revisa cada minuto los horarios y escribe la consigna cuando cambia de franja."""
 
@@ -142,6 +153,11 @@ class Runner:
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Horario de %s: no se pudo escribir la consigna: %s", key, err)
             self._note(key, state, setpoint, f"error: {err}")
+
+    async def apply_now(self, key: str, state: str, setpoint: float):
+        """Escribe ya una consigna (botones Confort y Eco de la tarjeta)."""
+        self._last[key] = state
+        await self._apply(key, state, setpoint)
 
     def status(self) -> dict[str, Any]:
         return {"state": dict(self._last), "log": list(self.log[-10:])}

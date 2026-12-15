@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 WEEK = 7 * 1440
-MAX_BLOCKS = 56
+MAX_BLOCKS = 100
 _HHMM = re.compile(r"^(\d{1,2}):(\d{2})$")
 
 

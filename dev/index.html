@@ -97,6 +97,18 @@ const mk = () => ({
   config: { unit_system: { temperature: "°C" } },
   callWS: async (m) => {
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
+    if (m.type === "casa_panel/tsched_set") {
+      const e = m.entry; window.__tsSet = m;
+      if (e.on && !(e.plan && e.plan.length && e.comfort != null && e.eco != null)) throw new Error("para activar el horario hacen falta las dos consignas y al menos una franja");
+      (stored.tsched ||= {})[m.key] = e; return { entry: e };
+    }
+    if (m.type === "casa_panel/tsched_mode") {
+      const e = (stored.tsched || {})[m.key]; window.__tsMode = m;
+      if (!e || e.comfort == null || e.eco == null) throw new Error("Configura primero las consignas de confort y ahorro en la programación horaria");
+      if (m.mode === "auto" && !(e.plan || []).length) throw new Error("Pinta al menos una franja de confort para usar el modo automático");
+      e.on = m.mode === "auto"; if (m.mode !== "auto") window.__calls = (window.__calls || []).concat([["climate", "set_temperature", { entity_id: m.key, temperature: m.mode === "comfort" ? e.comfort : e.eco }]]);
+      return { entry: e };
+    }
     if (m.type === "casa_panel/set_config") { stored = JSON.parse(JSON.stringify(m.config)); window.__saved = stored; return { config: stored }; }
     if (m.type === "history/history_during_period") {
       window.__hist = m; const t0 = Date.parse(m.start_time), t1 = Date.parse(m.end_time), out = {};

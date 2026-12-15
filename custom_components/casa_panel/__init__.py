@@ -127,6 +127,8 @@ CONFIG_SCHEMA_WS = vol.Schema(
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_set_config)
+    websocket_api.async_register_command(hass, ws_tsched_set)
+    websocket_api.async_register_command(hass, ws_tsched_mode)
     websocket_api.async_register_command(hass, ws_upload_bg)
     websocket_api.async_register_command(hass, ws_delete_bg)
     websocket_api.async_register_command(hass, ws_services_status)
@@ -195,6 +197,65 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return ok
 
 
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/tsched_set", vol.Required("key"): vol.All(str, vol.Length(min=1, max=80)), vol.Required("entry"): dict}
+)
+@websocket_api.async_response
+async def ws_tsched_set(hass, connection, msg):
+    """Guarda el horario de un termostato (lo puede hacer cualquier usuario del panel)."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    key = msg["key"]
+    if not tsched.known(hass, data["config"], key):
+        connection.send_error(msg["id"], "unknown_thermostat", "Ese termostato no existe")
+        return
+    try:
+        entry = tsched.validate({key: msg["entry"]})[key]
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_config", str(err))
+        return
+    old = dict(data["config"].get("tsched", {}))
+    data["config"]["tsched"] = {**old, key: entry}
+    await data["store"].async_save(data["config"])
+    data["tsched"].config_changed(old, data["config"]["tsched"])
+    connection.send_result(msg["id"], {"entry": entry})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/tsched_mode", vol.Required("key"): vol.All(str, vol.Length(min=1, max=80)), vol.Required("mode"): vol.In(["comfort", "eco", "auto"])}
+)
+@websocket_api.async_response
+async def ws_tsched_mode(hass, connection, msg):
+    """Confort y Eco fijan la consigna ya y dejan el horario en pausa; Auto retoma el horario."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    key, mode = msg["key"], msg["mode"]
+    old = dict(data["config"].get("tsched", {}))
+    cur = dict(old.get(key) or {})
+    if not tsched.known(hass, data["config"], key):
+        connection.send_error(msg["id"], "unknown_thermostat", "Ese termostato no existe")
+        return
+    if "comfort" not in cur or "eco" not in cur:
+        connection.send_error(msg["id"], "invalid_config", "Configura primero las consignas de confort y ahorro en la programación horaria")
+        return
+    if mode == "auto" and not cur.get("plan"):
+        connection.send_error(msg["id"], "invalid_config", "Pinta al menos una franja de confort para usar el modo automático")
+        return
+    cur["on"] = mode == "auto"
+    data["config"]["tsched"] = {**old, key: cur}
+    await data["store"].async_save(data["config"])
+    runner = data["tsched"]
+    if mode == "auto":
+        runner.config_changed(old, data["config"]["tsched"])
+    else:
+        await runner.apply_now(key, "on" if mode == "comfort" else "off", cur["comfort"] if mode == "comfort" else cur["eco"])
+    connection.send_result(msg["id"], {"entry": cur})
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/get_config"})
 @callback
 def ws_get_config(hass, connection, msg):
@@ -222,11 +283,10 @@ async def ws_set_config(hass, connection, msg):
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid_config", str(err))
         return
-    old_sched = data["config"].get("tsched", {})
+    # Los horarios de los termostatos los guardan sus propios comandos: el borrador del Instalador no los pisa.
+    clean["tsched"] = data["config"].get("tsched", {})
     data["config"] = {**DEFAULT_CONFIG, **clean}
     await data["store"].async_save(data["config"])
-    if data.get("tsched") is not None:
-        data["tsched"].config_changed(old_sched, data["config"].get("tsched", {}))
     connection.send_result(msg["id"], {"config": data["config"]})
 
 

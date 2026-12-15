@@ -200,7 +200,10 @@ y Zonas se configuran dentro del panel:
 ## Termostatos de cualquier equipo y su horario
 
 - **Termostatos por sonda y consigna:** en Instalador › Termostatos, «Detectar termostatos» propone pares de una sonda de temperatura y su consigna (`number`) del mismo dispositivo o prefijo, sin importar la marca (Modbus, ESPHome, PLC…). Los que aceptas salen en Clima y en su estancia con la misma tarjeta que un `climate`. Subir o bajar la consigna escribe esa entidad, solo al pulsar el botón.
-- **Horario por termostato:** cada termostato (`climate`, de sonda y consigna, agrupado o virtual) puede tener su horario semanal con consigna de confort dentro de las franjas y de ahorro fuera. Solo se escribe al cambiar de franja o al guardar un horario nuevo; al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
+- **Programación horaria en cada termostato:** la tarjeta de cada termostato (`climate`, de sonda y consigna, agrupado o virtual) tiene los modos **Confort**, **Eco** y **Auto** y una fila «Programación horaria» que abre una rejilla de 7 días por 24 horas: se pintan en naranja las horas de confort arrastrando, y el resto es eco. Hay atajos para copiar el lunes a lunes–viernes y dejar el fin de semana en eco.
+  - **Confort y Eco** escriben esa consigna ya y dejan el horario en pausa. **Auto** retoma el horario y lo aplica al momento.
+  - En Auto solo se escribe al cambiar de franja: al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
+  - Cualquier usuario del panel puede editar estos horarios; guardar la configuración del Instalador no los pisa.
 
 ## Licencia
 

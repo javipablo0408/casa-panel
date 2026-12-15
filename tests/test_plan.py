@@ -75,7 +75,7 @@ def test_invalid_plans_are_rejected_with_a_reason():
         ([{"days": [7], "start": "08:00", "end": "09:00"}], "días"), ([{"days": [True], "start": "08:00", "end": "09:00"}], "días"),
         ([{"days": [0], "start": "9", "end": "10:00"}], "hora no válida"), ([{"days": [0], "start": "08:00", "end": "25:00"}], "fuera de rango"),
         ([{"days": [0], "start": "10:00", "end": "09:00"}], "anterior"), ([{"days": [0], "start": "08:00", "end": "08:00"}], "anterior"),
-        ([{"days": [0], "start": "08:60", "end": "09:00"}], "fuera de rango"), ([{"days": [0], "start": "08:00", "end": "09:00"}] * 57, "demasiados"),
+        ([{"days": [0], "start": "08:60", "end": "09:00"}], "fuera de rango"), ([{"days": [0], "start": "08:00", "end": "09:00"}] * (plan.MAX_BLOCKS + 1), "demasiados"),
     ]
     for value, reason in bad:
         try:

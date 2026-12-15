@@ -103,6 +103,87 @@ def test_runner():
     asyncio.run(_flow())
 
 
+class _Conn:
+    def __init__(self):
+        self.res, self.err = None, None
+
+    def send_result(self, _id, r):
+        self.res = r
+
+    def send_error(self, _id, code, msg):
+        self.err = (code, msg)
+
+
+class _Store:
+    def __init__(self):
+        self.saved = None
+
+    async def async_save(self, cfg):
+        self.saved = cfg
+
+
+async def _ws_flow():
+    from custom_components.casa_panel import ws_tsched_mode, ws_tsched_set  # noqa: PLC0415
+    from custom_components.casa_panel.const import DEFAULT_CONFIG, DOMAIN  # noqa: PLC0415
+    cfg = {**DEFAULT_CONFIG, "groups": [{"id": "g1", "name": "G", "members": ["climate.a"]}]}
+    hass, calls, r = await _env(cfg)
+    st = _Store()
+    hass.data[DOMAIN] = {"store": st, "config": cfg, "tsched": r}
+    call_set, call_mode = ws_tsched_set.__wrapped__, ws_tsched_mode.__wrapped__
+
+    async def go(fn, **msg):
+        c = _Conn(); await fn(hass, c, {"id": 1, **msg}); return c
+
+    c = await go(call_set, key="climate.nope", entry={"on": False})
+    assert c.err and c.err[0] == "unknown_thermostat", c.err
+    c = await go(call_set, key="climate.a", entry={"on": True, "comfort": 21, "plan": PLAN})
+    assert c.err and c.err[0] == "invalid_config", c.err          # activar sin la consigna de ahorro
+    assert "tsched" not in (st.saved or {}) or "climate.a" not in st.saved["tsched"]
+    c = await go(call_mode, key="climate.a", mode="comfort")
+    assert c.err and "Configura primero" in c.err[1], c.err        # sin consignas no hay modos
+    c = await go(call_set, key="climate.a", entry={"on": False, "comfort": 22, "eco": 16, "plan": PLAN})
+    assert c.res["entry"]["comfort"] == 22.0 and st.saved["tsched"]["climate.a"]["eco"] == 16.0
+    c = await go(call_mode, key="climate.a", mode="comfort")       # Confort: escribe ya y deja el horario en pausa
+    assert c.res["entry"]["on"] is False and calls[-1][2]["temperature"] == 22.0, calls
+    c = await go(call_mode, key="climate.a", mode="eco")
+    assert calls[-1][2]["temperature"] == 16.0
+    calls.clear()
+    c = await go(call_mode, key="climate.a", mode="auto")          # Auto: retoma el horario y lo aplica al momento
+    assert c.res["entry"]["on"] is True and st.saved["tsched"]["climate.a"]["on"] is True
+    await asyncio.sleep(0)
+    await r.async_evaluate(at(8))
+    assert any(x[2]["entity_id"] == "climate.a" for x in calls), calls
+    c = await go(call_set, key="group:g1", entry={"on": False})    # los grupos también se pueden programar
+    assert c.res is not None, c.err
+    c = await go(call_set, key="climate.a", entry={"on": False, "comfort": 22, "eco": 16, "plan": []})
+    c = await go(call_mode, key="climate.a", mode="auto")
+    assert c.err and "al menos una franja" in c.err[1], c.err
+
+
+async def _setconfig_flow():
+    from custom_components.casa_panel import ws_set_config  # noqa: PLC0415
+    from custom_components.casa_panel.const import DEFAULT_CONFIG, DOMAIN  # noqa: PLC0415
+    cfg = {**DEFAULT_CONFIG, "tsched": {"climate.a": {**ENTRY, "plan": PLAN}}}
+    hass, _calls, r = await _env(cfg)
+    st = _Store(); hass.data[DOMAIN] = {"store": st, "config": cfg, "tsched": r}
+    import inspect  # noqa: PLC0415
+    fn = inspect.unwrap(ws_set_config)
+    c = _Conn()
+    # el borrador del Instalador trae una copia vieja (o vacía) de los horarios: no debe pisar los guardados
+    await fn(hass, c, {"id": 1, "config": {"hidden": ["light.x"], "tsched": {}}})
+    assert c.err is None, c.err
+    assert hass.data[DOMAIN]["config"]["tsched"]["climate.a"]["comfort"] == 21.0
+    assert hass.data[DOMAIN]["config"]["hidden"] == ["light.x"] and st.saved["tsched"]["climate.a"]["on"] is True
+
+
+def test_set_config_conserva_horarios():
+    asyncio.run(_setconfig_flow())
+
+
+def test_ws():
+    asyncio.run(_ws_flow())
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

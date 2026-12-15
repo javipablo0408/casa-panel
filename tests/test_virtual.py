@@ -585,6 +585,8 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "heating_get": {},
         "heating_set": {"config": {"mode": "shadow", "profile": "haier_r290", "roles": {"power": "switch.x"}}, "base_rev": 3},
         "heating_import_learning": {},
+        "tsched_set": {"key": "climate.a", "entry": {"on": False, "comfort": 21, "eco": 17, "plan": []}},
+        "tsched_mode": {"key": "climate.a", "mode": "eco"},
         "heating_reset": {},
     }
     seen = set()

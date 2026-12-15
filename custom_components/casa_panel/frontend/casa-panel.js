@@ -230,6 +230,23 @@ option{background:#1a1c20;color:#f7f8fa}
 .dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:var(--warm)}.dot.ok{background:var(--green)}.dot.opt{background:rgba(255,255,255,.25)}
 .inst h2:first-of-type{margin-top:0}
 .hback{position:absolute;inset:0;z-index:30;overflow:auto;background:rgba(6,8,11,.72);backdrop-filter:blur(6px);padding:18px 14px}
+.tsmodal{max-width:760px}
+.tsrow{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin-top:10px;padding:12px 14px;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.03);color:var(--text);font:inherit;font-size:15px;cursor:pointer;text-align:left}
+.tsrow:hover{background:rgba(255,255,255,.07)}.tsrow small{color:var(--sec);font-size:12px}
+.tsboxes{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tsbox{border:1px solid var(--b);border-radius:var(--rs);padding:10px 12px;background:rgba(255,255,255,.03)}
+.tslab{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--sec);margin-bottom:6px}.tslab.comfort{color:#f0a35e}
+.tsstep{display:flex;align-items:center;justify-content:space-between;font-size:22px}
+.tsstep button{background:rgba(255,255,255,.06);border:1px solid var(--b);color:var(--text);width:40px;height:40px;border-radius:10px;font-size:20px;cursor:pointer}
+.tsstep button:hover{background:rgba(255,255,255,.12)}
+.tspill{font-size:12px;letter-spacing:.08em;text-transform:uppercase;padding:4px 12px;border-radius:999px;border:1px solid var(--b);background:rgba(255,255,255,.05)}
+.tspill.warm{color:#f0a35e;border-color:#f0a35e66;background:#f0a35e22}
+.tslegend{display:flex;gap:16px;font-size:13px;color:var(--sec)}.tslegend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:rgba(255,255,255,.12)}.tslegend i.warm{background:#f0a35e}
+.tsaxis{display:grid;grid-template-columns:38px 1fr;font-size:11px;color:var(--sec);margin-bottom:4px}.tsaxis div{display:flex;justify-content:space-between}
+.tsgrid{touch-action:none;user-select:none;-webkit-user-select:none}
+.tsrowg{display:grid;grid-template-columns:38px 1fr;align-items:center;margin-bottom:4px}.tsday{font-size:12px;color:var(--sec)}
+.tscells{display:grid;grid-template-columns:repeat(24,1fr);gap:2px}
+.tsc{height:34px;border-radius:3px;background:rgba(255,255,255,.07);cursor:pointer}.tsc.on{background:#f0a35e}
 .hmodal{max-width:900px;margin:0 auto;background:var(--glass-strong);border:1px solid var(--b);border-radius:var(--r);padding:20px 22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
 .hhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
 .hhead h3{margin:0;font-size:13px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
@@ -295,7 +312,7 @@ class CasaPanel extends HTMLElement {
       l.href = "https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400;500;600;700&family=Instrument+Serif&display=swap";
       document.head.appendChild(l);
     }
-    this._esc = (e) => { if (e.key === "Escape" && this._hist) this._closeHist(); };
+    this._esc = (e) => { if (e.key === "Escape") { if (this._ts) this._tsClose(); else if (this._hist) this._closeHist(); } };
     document.addEventListener("keydown", this._esc);
     this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
   }
@@ -467,7 +484,7 @@ class CasaPanel extends HTMLElement {
     }).join("~");
   }
   _maybeRender() {
-    if (!this._cfg || this._busy || this._hist) return;
+    if (!this._cfg || this._busy || this._hist || this._ts) return;
     const s = this._signature();
     if (s === null || s === this._sig) return;
     this._render();
@@ -511,8 +528,8 @@ class CasaPanel extends HTMLElement {
           <button class="iconbtn" data-act="side" aria-label="Menú">${ico("menu")}</button><span class="clock">${this._clock()}</span><span class="sp"></span><span class="who">${esc(this._hass.user?.name || "")}</span></div>
         ${hero}${this._error ? `<p class="warn">${esc(this._error)}</p>` : ""}${body}</div></div>
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
-      ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}`;
-    this._bindHist();
+      ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}${this._ts ? `<div class="hback ts" data-act="tsbg">${this._tsInner()}</div>` : ""}`;
+    this._bindHist(); this._bindTs();
     this._z2mSync(); this._svcSync(); this._vtSync(); this._htSync();
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
@@ -1105,39 +1122,85 @@ class CasaPanel extends HTMLElement {
       <p class="muted" style="margin:0 0 10px">Para equipos que no son un termostato de Home Assistant (Modbus, ESPHome, PLC…): una sonda de temperatura y su consigna forman un termostato con la misma tarjeta que cualquier otro. Subir o bajar la consigna cambia el valor de esa entidad, solo al pulsar el botón.</p>
       ${list}${det}<button class="btn" data-act="tdetect">Detectar termostatos</button>`;
   }
-  /** Control horario de cada termostato: consigna de confort dentro de las franjas y de ahorro fuera. */
-  _tschedSectionHtml(d) {
-    const ents = this._allWith(d).filter((e) => ["climate", "thermo", "climate_group"].includes(e.dom)).sort((a, b) => a.name.localeCompare(b.name, "es"));
-    this._tsOpen ||= new Set();
-    const inp = "width:84px;font:inherit;font-size:14px;padding:6px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
-    const rows = ents.map((e) => {
-      const s = (d.tsched || {})[e.id], open = this._tsOpen.has(e.id), n = (s && s.plan ? s.plan.length : 0);
-      const sum = s && s.on ? `Activo · confort ${s.comfort ?? "—"}° · ahorro ${s.eco ?? "—"}° · ${n} franja${n === 1 ? "" : "s"}` : (n ? "Configurado, desactivado" : "Sin horario");
-      const body = open ? `<div style="margin-top:10px">
-          <label class="row" style="gap:8px;margin-bottom:8px"><input type="checkbox" data-act="tson" data-k="${esc(e.id)}" ${s && s.on ? "checked" : ""}> <b>Aplicar este horario</b></label>
-          <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:8px">
-            <label class="row" style="gap:6px">Confort <input type="number" step="0.5" min="5" max="35" data-act="tsval" data-k="${esc(e.id)}" data-f="comfort" value="${s && s.comfort != null ? s.comfort : ""}" placeholder="21" style="${inp}"> °C</label>
-            <label class="row" style="gap:6px">Ahorro <input type="number" step="0.5" min="5" max="35" data-act="tsval" data-k="${esc(e.id)}" data-f="eco" value="${s && s.eco != null ? s.eco : ""}" placeholder="17" style="${inp}"> °C</label></div>
-          ${this._htPlanHtml("ts:" + e.id, s ? s.plan : [])}
-          <p class="muted" style="margin:6px 0 0">Dentro de las franjas se escribe la consigna de confort y fuera la de ahorro, solo en el momento de cambiar de franja: si la cambias a mano, se respeta hasta la siguiente. Al guardar un horario activo se aplica una vez.</p></div>` : "";
-      return `<div class="card" style="margin-bottom:8px"><div class="row" style="gap:8px;flex-wrap:wrap">
-          <div style="flex:1;min-width:150px"><b>${esc(e.name)}</b>${e.area ? ` <small class="muted">${esc(e.area)}</small>` : ""}<br><small class="muted">${esc(sum)}</small></div>
-          <button class="btn sm" data-act="tsopen" data-k="${esc(e.id)}">${open ? "Cerrar" : "Horario"}</button></div>${body}</div>`;
-    }).join("");
-    return `<h2>Horarios de los termostatos</h2>
-      <p class="muted" style="margin:0 0 10px">Cada termostato (climate, de sonda y consigna, agrupado o virtual) puede tener su horario semanal: confort en las franjas y ahorro fuera.</p>
-      ${rows || '<p class="muted">Todavía no hay termostatos.</p>'}`;
+  /* ---------- programación horaria de cada termostato ---------- */
+  /** «on» (confort) u «off» (eco) ahora mismo según un horario. */
+  _tsSlot(e, d = new Date()) {
+    const day = (d.getDay() + 6) % 7, m = d.getHours() * 60 + d.getMinutes(), mn = (t) => (t === "24:00" ? 1440 : parseInt(t.slice(0, 2), 10) * 60 + parseInt(t.slice(3, 5), 10));
+    return (e.plan || []).some((b) => b.days.includes(day) && mn(b.start) <= m && m < mn(b.end)) ? "on" : "off";
+  }
+  _tsGridFromPlan(plan) {
+    const g = Array.from({ length: 7 }, () => Array(24).fill(false)), mn = (t) => (t === "24:00" ? 1440 : parseInt(t.slice(0, 2), 10) * 60 + parseInt(t.slice(3, 5), 10));
+    for (const b of plan || []) for (const d of b.days) for (let h = 0; h < 24; h++) { const mid = h * 60 + 30; if (mid >= mn(b.start) && mid < mn(b.end)) g[d][h] = true; }
+    return g;
+  }
+  _tsPlanFromGrid(g) {
+    const hh = (h) => (h === 24 ? "24:00" : String(h).padStart(2, "0") + ":00"), runs = new Map();
+    for (let d = 0; d < 7; d++) for (let h = 0; h < 24; h++) {
+      if (!g[d][h] || (h > 0 && g[d][h - 1])) continue;
+      let e = h; while (e < 24 && g[d][e]) e++;
+      const k = h + "-" + e; if (!runs.has(k)) runs.set(k, { days: [], start: hh(h), end: hh(e), h }); runs.get(k).days.push(d);
+    }
+    return [...runs.values()].sort((a, b) => a.h - b.h || a.days[0] - b.days[0]).map(({ days, start, end }) => ({ days, start, end }));
+  }
+  _tsCardHtml(id, a) {
+    const ts = (this._cfg.tsched || {})[id], ok = ts && ts.comfort != null && ts.eco != null, cur = Number(a.temperature);
+    const chip = (m, label, on) => `<button class="btn sm ${on ? "on" : ""}" data-act="tsmode" data-m="${m}" data-id="${esc(id)}">${label}</button>`;
+    const modes = ok ? `<div class="chips" style="justify-content:center">${chip("comfort", "Confort", !ts.on && cur === ts.comfort)}${chip("eco", "Eco", !ts.on && cur === ts.eco)}${chip("auto", "Auto", !!ts.on)}</div>` : "";
+    const sub = ts && ts.on ? `Ahora: ${this._tsSlot(ts) === "on" ? "Confort" : "Eco"}` : ts && (ts.plan || []).length ? "En pausa" : "Sin programar";
+    return `${modes}<button class="tsrow" data-act="tsmodal" data-id="${esc(id)}"><span>Programación horaria</span><small>${sub}</small></button>`;
+  }
+  _tsOpenModal(id) {
+    const ts = (this._cfg.tsched || {})[id] || {}, e = this._all().find((x) => x.id === id);
+    this._ts = { key: id, name: e ? e.name : id, comfort: ts.comfort ?? 21, eco: ts.eco ?? 17, on: !!ts.on, grid: this._tsGridFromPlan(ts.plan), err: "", busy: false, down: false, paint: true };
+    this._render();
+  }
+  _tsClose() { this._ts = null; this._render(); }
+  _tsInner() {
+    const T = this._ts, f = (v) => Number(v).toFixed(1), now = this._tsSlot({ plan: this._tsPlanFromGrid(T.grid) }) === "on";
+    const stepper = (k, label) => `<div class="tsbox"><div class="tslab ${k}">${label}</div><div class="tsstep"><button data-act="tsstep" data-f="${k}" data-d="-1" aria-label="Bajar ${label}">−</button><span>${f(T[k])}°</span><button data-act="tsstep" data-f="${k}" data-d="1" aria-label="Subir ${label}">+</button></div></div>`;
+    const rows = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((n, d) => `<div class="tsrowg"><span class="tsday">${n}</span><div class="tscells">${T.grid[d].map((on, h) => `<div class="tsc ${on ? "on" : ""}" data-d="${d}" data-h="${h}"></div>`).join("")}</div></div>`).join("");
+    return `<div class="hmodal tsmodal" role="dialog" aria-label="Programación horaria">
+      <div class="row" style="margin:0 0 10px"><h2 style="margin:0;flex:1">Programación · ${esc(T.name)}</h2><button class="iconbtn" data-act="tsclose" aria-label="Cerrar">${ico("x")}</button></div>
+      <div class="row" style="gap:8px;margin:0 0 12px"><span class="tspill ${now ? "warm" : ""}">${now ? "Confort" : "Eco"}</span><span class="muted">ahora · ${T.on ? "Auto" : "Manual"}</span></div>
+      <div class="tsboxes">${stepper("comfort", "Confort")}${stepper("eco", "Eco")}</div>
+      <p class="muted" style="margin:10px 0 6px">Pinta en naranja las horas de Confort. El resto es Eco. Arrastra para pintar.</p>
+      <div class="tslegend"><span><i class="warm"></i>Confort ${f(T.comfort)}°</span><span><i></i>Eco ${f(T.eco)}°</span></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:8px 0 12px"><button class="btn sm" data-act="tscopy">Copiar Lun → L–V</button><button class="btn sm" data-act="tsweekend">Fin de semana Eco</button></div>
+      <div class="tsaxis"><span></span><div><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>
+      <div class="tsgrid">${rows}</div>
+      ${T.err ? `<p class="warn" style="margin:10px 0 0">${esc(T.err)}</p>` : ""}
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn" data-act="tsclose">Cancelar</button><button class="btn pri" data-act="tssave" ${T.busy ? "disabled" : ""}>Guardar</button></div></div>`;
+  }
+  _tsRefresh() {
+    const el = this.shadowRoot.querySelector(".hback.ts"); if (!el || !this._ts) return;
+    const sc = el.scrollTop; el.innerHTML = this._tsInner(); el.scrollTop = sc; this._bindTs();
+  }
+  _bindTs() {
+    const T = this._ts, g = this.shadowRoot.querySelector(".tsgrid"); if (!T || !g) return;
+    const at = (x, y) => { const el = this.shadowRoot.elementFromPoint(x, y); return el && el.classList && el.classList.contains("tsc") ? el : null; };
+    const paint = (el) => { if (!el) return; const d = +el.dataset.d, h = +el.dataset.h; if (T.grid[d][h] === T.paint) return; T.grid[d][h] = T.paint; el.classList.toggle("on", T.paint); };
+    g.onpointerdown = (e) => { const el = at(e.clientX, e.clientY); if (!el) return; e.preventDefault(); try { g.setPointerCapture(e.pointerId); } catch (_) { /* sin captura */ } T.paint = !T.grid[+el.dataset.d][+el.dataset.h]; T.down = true; paint(el); };
+    g.onpointermove = (e) => { if (T.down) paint(at(e.clientX, e.clientY)); };
+    const up = () => { if (!T.down) return; T.down = false; const p = this.shadowRoot.querySelector(".tspill"); if (p) { const on = this._tsSlot({ plan: this._tsPlanFromGrid(T.grid) }) === "on"; p.textContent = on ? "Confort" : "Eco"; p.classList.toggle("warm", on); } };
+    g.onpointerup = up; g.onpointercancel = up;
+  }
+  async _tsSave() {
+    const T = this._ts; if (!T || T.busy) return;
+    const plan = this._tsPlanFromGrid(T.grid);
+    T.busy = true; T.err = ""; this._tsRefresh();
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/tsched_set", key: T.key, entry: { on: plan.length > 0, comfort: T.comfort, eco: T.eco, plan } });
+      (this._cfg.tsched ||= {})[T.key] = r.entry; this._ts = null; this._render(); this._flash("Programación guardada");
+    } catch (e) { T.busy = false; T.err = e.message || e.code || "No se pudo guardar"; this._tsRefresh(); }
+  }
+  async _tsMode(id, mode) {
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/tsched_mode", key: id, mode });
+      (this._cfg.tsched ||= {})[id] = r.entry; this._render();
+    } catch (e) { this._flash(e.message || "No se pudo cambiar el modo"); }
   }
   /** Horario semanal propio (sin crear ningún `schedule` en Home Assistant). `target`: "m" = máquina, "z<i>" = zona i. */
-  _tsEntry(key, create) {
-    const d = this._draft; if (!d) return null;
-    d.tsched ||= {};
-    if (!d.tsched[key] && create) d.tsched[key] = { on: false, plan: [] };
-    if (d.tsched[key]) d.tsched[key].plan ||= [];
-    return d.tsched[key] || null;
-  }
   _htPlanRef(target, create) {
-    if (String(target).startsWith("ts:")) { const e = this._tsEntry(target.slice(3), create); return e ? e.plan : null; }
     const S = this._htS; if (!S) return null;
     if (target === "m") { if (create && !S.cfg.machine_plan) S.cfg.machine_plan = []; return target === "m" ? S.cfg.machine_plan : null; }
     const z = S.cfg.zones[parseInt(target.slice(1), 10)]; if (!z) return null;
@@ -1160,7 +1223,7 @@ class CasaPanel extends HTMLElement {
       <small class="muted">Una franja no cruza la medianoche: para una noche, haz dos (hasta 23:59 y desde 00:00).</small>`;
   }
   _htPlanAct(act, t) {
-    const S = this._htS, ts = String(t.dataset.t).startsWith("ts:"); if (!S && !ts) return;
+    const S = this._htS; if (!S) return;
     const tg = t.dataset.t, blocks = this._htPlanRef(tg, true); if (!blocks) return;
     const bi = parseInt(t.dataset.b, 10);
     if (act === "htplanadd") blocks.push({ days: [0, 1, 2, 3, 4], start: "07:00", end: "22:00" });
@@ -1168,7 +1231,6 @@ class CasaPanel extends HTMLElement {
     else if (act === "htplandel") blocks.splice(bi, 1);
     else if (act === "htplanday") { const b = blocks[bi], d = parseInt(t.dataset.d, 10); if (b) { b.days = t.checked ? [...new Set([...b.days, d])].sort() : b.days.filter((x) => x !== d); } }
     else if (act === "htplantime") { const b = blocks[bi]; if (b && t.value) b[t.dataset.k] = t.value; }
-    if (ts) { this._dirty = true; this._render(); return; }
     if (tg !== "m" && !blocks.length) delete S.cfg.zones[parseInt(tg.slice(1), 10)].plan;
     S.dirty = true; this._htRefresh(true);
   }
@@ -1549,6 +1611,7 @@ class CasaPanel extends HTMLElement {
       if ((dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
         body += `<div class="chips" style="justify-content:center">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
       }
+      if (dom !== "water_heater") body += this._tsCardHtml(id, a);
       if (dom !== "thermo") body += `<button class="btn chartbtn" data-act="hist" data-id="${esc(id)}">${ico("chart")}Ver gráficas</button>`;
       const info = [dom === "climate_group" ? `${a.members} termostato${a.members > 1 ? "s" : ""}${a.members_on < a.members ? ` (${a.members - a.members_on} sin conexión)` : ""}${st.state === "mixed" ? " · modos distintos" : ""}` : ""].filter(Boolean);
       if (info.length) body += `<div class="muted" style="margin-top:10px;text-align:center">${info.join(" · ")}</div>`;
@@ -1631,7 +1694,7 @@ class CasaPanel extends HTMLElement {
           <input data-act="newtypename" placeholder="Nuevo tipo (p. ej. Radiadores)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="typeadd">Crear tipo</button></div>
       </div>`;
-    P.termostatos = `${this._thermSectionHtml(d, areas)}${this._tschedSectionHtml(d)}<h2>Termostatos agrupados</h2>
+    P.termostatos = `${this._thermSectionHtml(d, areas)}<h2>Termostatos agrupados</h2>
       <p class="muted" style="margin:0 0 10px">Une varios termostatos en uno solo: se muestra la temperatura media y, al cambiar la consigna o el modo, se aplica a todos. Los termostatos agrupados dejan de aparecer sueltos.</p>
       ${d.groups.map((g) => `<div class="card" style="margin-bottom:10px">
         <div class="row" style="margin:0 0 10px;flex-wrap:wrap">
@@ -1839,6 +1902,14 @@ class CasaPanel extends HTMLElement {
       case "hist": this._openHist(id); break;
       case "hclose": this._closeHist(); break;
       case "hbg": if (e.target === t) this._closeHist(); break;
+      case "tsmodal": this._tsOpenModal(id); break;
+      case "tsmode": this._tsMode(id, t.dataset.m); break;
+      case "tsbg": if (e.target === t) this._tsClose(); break;
+      case "tsclose": this._tsClose(); break;
+      case "tssave": this._tsSave(); break;
+      case "tsstep": { const T = this._ts; if (T) { const f = t.dataset.f, v = Math.round((T[f] + 0.5 * +t.dataset.d) * 10) / 10; T[f] = Math.min(35, Math.max(5, v)); this._tsRefresh(); } break; }
+      case "tscopy": { const T = this._ts; if (T) { for (let d = 1; d < 5; d++) T.grid[d] = [...T.grid[0]]; this._tsRefresh(); } break; }
+      case "tsweekend": { const T = this._ts; if (T) { T.grid[5] = Array(24).fill(false); T.grid[6] = Array(24).fill(false); this._tsRefresh(); } break; }
       case "hrange": this._hist.range = t.dataset.k; this._loadHist(); break;
       case "happly": this._hist.range = "custom"; this._loadHist(); break;
       case "zpermit": this._z2mPublish("bridge/request/permit_join", { time: +t.dataset.t }, "permit_join"); break;
@@ -1899,7 +1970,6 @@ class CasaPanel extends HTMLElement {
         }
         break;
       }
-      case "tsopen": { this._tsOpen ||= new Set(); const k = t.dataset.k; if (this._tsOpen.has(k)) this._tsOpen.delete(k); else this._tsOpen.add(k); this._render(); break; }
       case "tdetect": this._tDet = this._thermDetect(this._draft); this._render(); break;
       case "tdetcancel": this._tDet = null; this._render(); break;
       case "tdetadd": {
@@ -1990,9 +2060,7 @@ class CasaPanel extends HTMLElement {
       if (d[i] && Number.isFinite(n)) { d[i][j] = n; S.cfg.demand.steps = d; S.dirty = true; this._htDirtyHint(); }
     }
     else if (act === "htsetting" && this._htS) { const S = this._htS; S.cfg.settings = S.cfg.settings || {}; S.cfg.settings[t.dataset.k] = !!t.checked; S.dirty = true; this._htDirtyHint(); }
-    else if ((act === "htplanday" || act === "htplantime") && (this._htS || String(t.dataset.t).startsWith("ts:"))) this._htPlanAct(act, t);
-    else if (act === "tson") { const e = this._tsEntry(t.dataset.k, true); if (e) { e.on = !!t.checked; this._dirty = true; this._render(); } }
-    else if (act === "tsval") { const e = this._tsEntry(t.dataset.k, true), v = parseFloat(String(t.value).replace(",", ".")); if (e) { if (Number.isFinite(v)) e[t.dataset.f] = v; else delete e[t.dataset.f]; this._markDirty(); } }
+    else if ((act === "htplanday" || act === "htplantime") && this._htS) this._htPlanAct(act, t);
     else if (act === "htseason" && this._htS) { this._htS.cfg.season = t.value; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htcurve" && this._htS) { const c = this._htS.cfg.curve; if (t.value === "") delete c.enabled; else c.enabled = t.value === "1"; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;
