@@ -103,7 +103,7 @@ const HVAC = {
 };
 const ACTION = { heating: "Calentando", cooling: "Enfriando", idle: "En reposo", drying: "Secando", fan: "Ventilando", off: "" };
 const DEFAULT_CFG = { title: "Casa", hidden: [], shown: [], names: {}, rooms: {}, energy: { consumo: null, solar: null }, groups: [], types: [], cats: {}, bg: {} };
-const isClimate = (e) => e.dom === "climate" || e.dom === "climate_group";
+const isClimate = (e) => e.dom === "climate" || e.dom === "climate_group" || e.dom === "thermo";
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const nums = (a) => a.map(Number).filter((n) => Number.isFinite(n));
 const live = (s) => s && s.state !== "unavailable" && s.state !== "unknown";
@@ -369,7 +369,7 @@ class CasaPanel extends HTMLElement {
     for (const id in h.states) {
       if (id.startsWith("climate.")) { const d = h.entities?.[id]?.device_id; if (d) climateDevices.add(d); }
     }
-    const grouped = new Set((c.groups || []).flatMap((g) => g.members || []));
+    const grouped = new Set([...(c.groups || []).flatMap((g) => g.members || []), ...(c.therms || []).flatMap((t) => [t.temp, t.setpoint].filter(Boolean))]);
     const defs = this._catDefs();
     for (const id in h.states) {
       const dom = id.slice(0, id.indexOf("."));
@@ -390,7 +390,23 @@ class CasaPanel extends HTMLElement {
       out.push({ id, dom, st, cat, catAuto, byDefault, visible, name: this._name(id, st), area: this._area(id) });
     }
     for (const g of c.groups || []) { const ge = this._groupEntity(g); if (ge) out.push(ge); }
+    for (const t of c.therms || []) { const te = this._thermEntity(t); if (te) out.push(te); }
     return out.sort((a, b) => a.name.localeCompare(b.name, "es"));
+  }
+  /** Termostato «de par»: una temperatura y una consigna que no son un `climate` (Modbus, ESPHome, PLC…) con la misma tarjeta que uno. */
+  _thermEntity(t) {
+    const h = this._hass, ts = h.states[t.temp], ss = t.setpoint ? h.states[t.setpoint] : null;
+    if (!ts) return null;
+    const cur = parseFloat(ts.state), tgt = ss ? parseFloat(ss.state) : NaN;
+    const live = Number.isFinite(cur), sa = (ss && ss.attributes) || {};
+    const id = "therm:" + t.id, cat = this._cfg.cats?.[id] && this._catDefs()[this._cfg.cats[id]] ? this._cfg.cats[id] : "clima";
+    return {
+      id, dom: "thermo", cat, byDefault: true, visible: true, virtual: true, therm: t, name: t.name || this._name(t.temp, ts),
+      area: t.room ? (h.areas?.[t.room]?.name || t.room) : (this._area(t.temp) || (t.setpoint ? this._area(t.setpoint) : "")),
+      st: { entity_id: id, state: live ? "on" : "unavailable", attributes: { friendly_name: t.name, current_temperature: live ? cur : undefined,
+        temperature: ss && Number.isFinite(tgt) ? tgt : undefined, min_temp: Number.isFinite(+sa.min) ? +sa.min : undefined, max_temp: Number.isFinite(+sa.max) ? +sa.max : undefined,
+        target_temp_step: Number.isFinite(+sa.step) && +sa.step > 0 ? +sa.step : 0.5, hvac_modes: [] } },
+    };
   }
   /** Termostato agrupado: una entidad «virtual» que resume a sus miembros y los gobierna a la vez. */
   _groupEntity(g) {
@@ -418,6 +434,18 @@ class CasaPanel extends HTMLElement {
       st: { entity_id: id, state, attributes: { friendly_name: g.name, current_temperature: cur ?? undefined, temperature: tgt, hvac_modes: modes,
         hvac_action: action, current_humidity: hum ?? undefined, target_temp_step: step, members: ms.length, members_on: on.length } },
     };
+  }
+  /** Sube o baja la consigna de un termostato de par escribiendo su `number`; solo cuando alguien pulsa el botón. */
+  _thermStep(id, dir) {
+    const t = (this._cfg.therms || []).find((x) => "therm:" + x.id === id), h = this._hass;
+    const te = t && this._thermEntity(t); if (!te || !t.setpoint || te.st.attributes.temperature == null) return;
+    const a = te.st.attributes, fahrenheit = h.config?.unit_system?.temperature === "°F";
+    const step = Math.max(fahrenheit ? 1 : 0.5, Number(a.target_temp_step) || 0);
+    let next = Math.round((a.temperature + step * dir) * 10) / 10;
+    if (Number.isFinite(a.min_temp)) next = Math.max(a.min_temp, next);
+    if (Number.isFinite(a.max_temp)) next = Math.min(a.max_temp, next);
+    if (next === a.temperature) { this._flash(next === a.max_temp ? `Máximo: ${next}°` : `Mínimo: ${next}°`); return; }
+    this._svc(t.setpoint.split(".")[0], "set_value", { entity_id: t.setpoint, value: next });
   }
   /** Miembros de un grupo que ahora mismo responden. */
   _liveMembers(g) { return (g.members || []).filter((id) => live(this._hass.states[id])); }
@@ -1035,8 +1063,81 @@ class CasaPanel extends HTMLElement {
     out.forEach((d) => { d.name = (d.area && areaCount[d.area] === 1) ? d.area : (d.label || (d.zt ? d.zt.toUpperCase() : "Zona")); delete d.zt; delete d.area; delete d.label; });
     return out;
   }
+  /** Termostatos de par que se pueden proponer: un sensor de temperatura y una consigna del mismo dispositivo o del mismo prefijo. */
+  _thermDetect(d) {
+    const h = this._hass, st = h.states || {}, reg = h.entities || {};
+    const used = new Set((d.therms || []).flatMap((t) => [t.temp, t.setpoint].filter(Boolean)));
+    const toks = (id) => id.slice(id.indexOf(".") + 1).split("_");
+    const startsWith = (a, b) => b.length <= a.length && b.every((x, i) => a[i] === x);
+    const dev = (id) => (reg[id] || {}).device_id || "";
+    const config = (id) => !!(reg[id] || {}).entity_category || !!(reg[id] || {}).hidden;
+    const ids = Object.keys(st).sort(), isNum = (id) => Number.isFinite(parseFloat(st[id].state));
+    const temps = ids.filter((id) => id.startsWith("sensor.") && !used.has(id) && !config(id) && isNum(id) && (st[id].attributes.device_class === "temperature" || /°[CF]/.test(st[id].attributes.unit_of_measurement || "")));
+    const KW = /^(setpoint|consigna|target|objetivo)$/, NOT = /^(impulsion|supply|flow|acs|dhw|tank|deposito|curva|slope|offset|overshoot|lag|rampa|antihielo|frost|calibracion|calibration|histeresis|hysteresis|limite|limit|min|max|minimo|maximo)$/;
+    const sets = ids.filter((id) => /^(number|input_number)\./.test(id) && !used.has(id) && !config(id) && toks(id).some((x) => KW.test(x)) && !toks(id).some((x) => NOT.test(x)));
+    const taken = new Set(), out = [];
+    for (const sp of sets) {
+      const t = toks(sp), idx = t.findIndex((x) => KW.test(x)), stem = t.slice(0, idx);
+      const cands = (stem.length >= 2 ? temps.filter((x) => !taken.has(x) && startsWith(toks(x), stem)) : temps.filter((x) => !taken.has(x) && dev(sp) && dev(x) === dev(sp))).sort((a, b) => a.length - b.length);
+      if (!cands.length) continue;
+      taken.add(cands[0]);
+      out.push({ temp: cands[0], setpoint: sp, zt: stem.length ? stem[stem.length - 1] : "", area: this._area(cands[0]) || this._area(sp) || "", on: true });
+    }
+    const areaCount = {}; out.forEach((x) => { if (x.area) areaCount[x.area] = (areaCount[x.area] || 0) + 1; });
+    out.forEach((x) => { x.name = (x.area && areaCount[x.area] === 1) ? x.area : (x.zt ? x.zt.toUpperCase() : "Termostato"); delete x.zt; delete x.area; });
+    return out;
+  }
+  _thermSectionHtml(d, areas) {
+    const sel = "width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
+    const fname = (id) => { const s = this._hass.states[id]; return s ? this._name(id, s) : id; };
+    const list = (d.therms || []).map((t) => `<div class="card" style="margin-bottom:8px"><div class="row" style="flex-wrap:wrap;gap:8px">
+        <input data-act="tname" data-tid="${esc(t.id)}" value="${esc(t.name)}" maxlength="60" aria-label="Nombre" style="flex:1;min-width:140px;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+        <select data-act="troom" data-tid="${esc(t.id)}" style="${sel}"><option value="">Estancia: la de sus entidades</option>${areas.map(([id, n]) => `<option value="${esc(id)}" ${t.room === id ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+        <button class="btn sm" data-act="tdel" data-tid="${esc(t.id)}">Quitar</button></div>
+        <small class="muted">Temperatura: ${esc(fname(t.temp))} · Consigna: ${t.setpoint ? esc(fname(t.setpoint)) : "sin consigna (solo muestra la temperatura)"}</small></div>`).join("");
+    const D = this._tDet, det = D ? (D.length ? `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 6px">Termostatos detectados</h3>
+        <p class="muted" style="margin:0 0 8px">Cada consigna se empareja con la sonda de temperatura de su mismo dispositivo o prefijo. Revisa la propuesta: no se guarda nada hasta pulsar «Guardar cambios».</p>
+        ${D.map((x, i) => `<label class="row" style="gap:8px;margin-bottom:6px;cursor:pointer"><input type="checkbox" data-act="tdetpick" data-i="${i}" ${x.on ? "checked" : ""}>
+          <span><b>${esc(x.name)}</b> <small class="muted">${esc(fname(x.temp))} · ${esc(fname(x.setpoint))}</small></span></label>`).join("")}
+        <div class="row" style="gap:8px;margin-top:8px"><button class="btn pri" data-act="tdetadd">Añadir los marcados</button><button class="btn" data-act="tdetcancel">Cancelar</button></div></div>`
+      : `<p class="muted">No se ha encontrado ningún termostato nuevo con sonda y consigna emparejables. Los termostatos «climate» ya salen solos; si los tuyos tienen otros nombres, añádelos desde Dispositivos.</p>`) : "";
+    return `<h2>Termostatos por sonda y consigna</h2>
+      <p class="muted" style="margin:0 0 10px">Para equipos que no son un termostato de Home Assistant (Modbus, ESPHome, PLC…): una sonda de temperatura y su consigna forman un termostato con la misma tarjeta que cualquier otro. Subir o bajar la consigna cambia el valor de esa entidad, solo al pulsar el botón.</p>
+      ${list}${det}<button class="btn" data-act="tdetect">Detectar termostatos</button>`;
+  }
+  /** Control horario de cada termostato: consigna de confort dentro de las franjas y de ahorro fuera. */
+  _tschedSectionHtml(d) {
+    const ents = this._allWith(d).filter((e) => ["climate", "thermo", "climate_group"].includes(e.dom)).sort((a, b) => a.name.localeCompare(b.name, "es"));
+    this._tsOpen ||= new Set();
+    const inp = "width:84px;font:inherit;font-size:14px;padding:6px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
+    const rows = ents.map((e) => {
+      const s = (d.tsched || {})[e.id], open = this._tsOpen.has(e.id), n = (s && s.plan ? s.plan.length : 0);
+      const sum = s && s.on ? `Activo · confort ${s.comfort ?? "—"}° · ahorro ${s.eco ?? "—"}° · ${n} franja${n === 1 ? "" : "s"}` : (n ? "Configurado, desactivado" : "Sin horario");
+      const body = open ? `<div style="margin-top:10px">
+          <label class="row" style="gap:8px;margin-bottom:8px"><input type="checkbox" data-act="tson" data-k="${esc(e.id)}" ${s && s.on ? "checked" : ""}> <b>Aplicar este horario</b></label>
+          <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:8px">
+            <label class="row" style="gap:6px">Confort <input type="number" step="0.5" min="5" max="35" data-act="tsval" data-k="${esc(e.id)}" data-f="comfort" value="${s && s.comfort != null ? s.comfort : ""}" placeholder="21" style="${inp}"> °C</label>
+            <label class="row" style="gap:6px">Ahorro <input type="number" step="0.5" min="5" max="35" data-act="tsval" data-k="${esc(e.id)}" data-f="eco" value="${s && s.eco != null ? s.eco : ""}" placeholder="17" style="${inp}"> °C</label></div>
+          ${this._htPlanHtml("ts:" + e.id, s ? s.plan : [])}
+          <p class="muted" style="margin:6px 0 0">Dentro de las franjas se escribe la consigna de confort y fuera la de ahorro, solo en el momento de cambiar de franja: si la cambias a mano, se respeta hasta la siguiente. Al guardar un horario activo se aplica una vez.</p></div>` : "";
+      return `<div class="card" style="margin-bottom:8px"><div class="row" style="gap:8px;flex-wrap:wrap">
+          <div style="flex:1;min-width:150px"><b>${esc(e.name)}</b>${e.area ? ` <small class="muted">${esc(e.area)}</small>` : ""}<br><small class="muted">${esc(sum)}</small></div>
+          <button class="btn sm" data-act="tsopen" data-k="${esc(e.id)}">${open ? "Cerrar" : "Horario"}</button></div>${body}</div>`;
+    }).join("");
+    return `<h2>Horarios de los termostatos</h2>
+      <p class="muted" style="margin:0 0 10px">Cada termostato (climate, de sonda y consigna, agrupado o virtual) puede tener su horario semanal: confort en las franjas y ahorro fuera.</p>
+      ${rows || '<p class="muted">Todavía no hay termostatos.</p>'}`;
+  }
   /** Horario semanal propio (sin crear ningún `schedule` en Home Assistant). `target`: "m" = máquina, "z<i>" = zona i. */
+  _tsEntry(key, create) {
+    const d = this._draft; if (!d) return null;
+    d.tsched ||= {};
+    if (!d.tsched[key] && create) d.tsched[key] = { on: false, plan: [] };
+    if (d.tsched[key]) d.tsched[key].plan ||= [];
+    return d.tsched[key] || null;
+  }
   _htPlanRef(target, create) {
+    if (String(target).startsWith("ts:")) { const e = this._tsEntry(target.slice(3), create); return e ? e.plan : null; }
     const S = this._htS; if (!S) return null;
     if (target === "m") { if (create && !S.cfg.machine_plan) S.cfg.machine_plan = []; return target === "m" ? S.cfg.machine_plan : null; }
     const z = S.cfg.zones[parseInt(target.slice(1), 10)]; if (!z) return null;
@@ -1059,7 +1160,7 @@ class CasaPanel extends HTMLElement {
       <small class="muted">Una franja no cruza la medianoche: para una noche, haz dos (hasta 23:59 y desde 00:00).</small>`;
   }
   _htPlanAct(act, t) {
-    const S = this._htS; if (!S) return;
+    const S = this._htS, ts = String(t.dataset.t).startsWith("ts:"); if (!S && !ts) return;
     const tg = t.dataset.t, blocks = this._htPlanRef(tg, true); if (!blocks) return;
     const bi = parseInt(t.dataset.b, 10);
     if (act === "htplanadd") blocks.push({ days: [0, 1, 2, 3, 4], start: "07:00", end: "22:00" });
@@ -1067,6 +1168,7 @@ class CasaPanel extends HTMLElement {
     else if (act === "htplandel") blocks.splice(bi, 1);
     else if (act === "htplanday") { const b = blocks[bi], d = parseInt(t.dataset.d, 10); if (b) { b.days = t.checked ? [...new Set([...b.days, d])].sort() : b.days.filter((x) => x !== d); } }
     else if (act === "htplantime") { const b = blocks[bi]; if (b && t.value) b[t.dataset.k] = t.value; }
+    if (ts) { this._dirty = true; this._render(); return; }
     if (tg !== "m" && !blocks.length) delete S.cfg.zones[parseInt(tg.slice(1), 10)].plan;
     S.dirty = true; this._htRefresh(true);
   }
@@ -1406,7 +1508,7 @@ class CasaPanel extends HTMLElement {
   }
   _entity(e) {
     const { id, dom, st } = e, a = st.attributes, na = this._unavailable(e);
-    const icon = ico({ light: "bulb", climate: "temp", climate_group: "temp", water_heater: "drop", cover: "blind", lock: "lock", switch: "plug", fan: "fan", input_boolean: "power", scene: "scene", script: "play", media_player: "music", sensor: "sensor", binary_sensor: "eye" }[dom]);
+    const icon = ico({ light: "bulb", climate: "temp", climate_group: "temp", thermo: "temp", water_heater: "drop", cover: "blind", lock: "lock", switch: "plug", fan: "fan", input_boolean: "power", scene: "scene", script: "play", media_player: "music", sensor: "sensor", binary_sensor: "eye" }[dom]);
     let right = "", body = "";
     const toggle = (on) => `<button class="sw ${on ? "on" : ""}" data-act="toggle" data-id="${esc(id)}" aria-label="Alternar"></button>`;
     if (na) right = `<span class="muted">No disponible</span>`;
@@ -1431,7 +1533,7 @@ class CasaPanel extends HTMLElement {
         <button class="btn round" data-act="cover" data-s="stop_cover" data-id="${esc(id)}" aria-label="Parar">${ico("stop")}</button>
         <button class="btn round" data-act="cover" data-s="close_cover" data-id="${esc(id)}" aria-label="Cerrar">${ico("down")}</button></div>` +
         (a.current_position != null ? `<input type="range" min="0" max="100" value="${a.current_position}" data-act="pos" data-id="${esc(id)}" aria-label="Posición">` : "");
-    } else if (dom === "climate" || dom === "climate_group" || dom === "water_heater") {
+    } else if (dom === "climate" || dom === "climate_group" || dom === "thermo" || dom === "water_heater") {
       const act = ACTION[a.hvac_action] ?? "";
       right = act ? `<span class="badge ${a.hvac_action === "heating" ? "heat" : ""}">${act}</span>` : "";
       const curN = a.current_temperature != null ? Number(a.current_temperature) : NaN;
@@ -1447,7 +1549,7 @@ class CasaPanel extends HTMLElement {
       if ((dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
         body += `<div class="chips" style="justify-content:center">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
       }
-      body += `<button class="btn chartbtn" data-act="hist" data-id="${esc(id)}">${ico("chart")}Ver gráficas</button>`;
+      if (dom !== "thermo") body += `<button class="btn chartbtn" data-act="hist" data-id="${esc(id)}">${ico("chart")}Ver gráficas</button>`;
       const info = [dom === "climate_group" ? `${a.members} termostato${a.members > 1 ? "s" : ""}${a.members_on < a.members ? ` (${a.members - a.members_on} sin conexión)` : ""}${st.state === "mixed" ? " · modos distintos" : ""}` : ""].filter(Boolean);
       if (info.length) body += `<div class="muted" style="margin-top:10px;text-align:center">${info.join(" · ")}</div>`;
     } else if (dom === "sensor") {
@@ -1529,7 +1631,7 @@ class CasaPanel extends HTMLElement {
           <input data-act="newtypename" placeholder="Nuevo tipo (p. ej. Radiadores)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="typeadd">Crear tipo</button></div>
       </div>`;
-    P.termostatos = `<h2>Termostatos agrupados</h2>
+    P.termostatos = `${this._thermSectionHtml(d, areas)}${this._tschedSectionHtml(d)}<h2>Termostatos agrupados</h2>
       <p class="muted" style="margin:0 0 10px">Une varios termostatos en uno solo: se muestra la temperatura media y, al cambiar la consigna o el modo, se aplica a todos. Los termostatos agrupados dejan de aparecer sueltos.</p>
       ${d.groups.map((g) => `<div class="card" style="margin-bottom:10px">
         <div class="row" style="margin:0 0 10px;flex-wrap:wrap">
@@ -1709,7 +1811,9 @@ class CasaPanel extends HTMLElement {
         if (targets.length) this._svc("climate", "set_hvac_mode", { entity_id: targets, hvac_mode: t.dataset.m });
         break;
       }
-      case "temp": {
+      case "temp": if (id.startsWith("therm:")) { this._thermStep(id, +t.dataset.d); break; }
+      // eslint-disable-next-line no-fallthrough
+      case "temp_": {
         const g = id.startsWith("group:") ? this._cfg.groups.find((x) => "group:" + x.id === id) : null;
         const ge = g && this._groupEntity(g);
         const a = ge ? ge.st.attributes : h.states[id].attributes;
@@ -1795,6 +1899,15 @@ class CasaPanel extends HTMLElement {
         }
         break;
       }
+      case "tsopen": { this._tsOpen ||= new Set(); const k = t.dataset.k; if (this._tsOpen.has(k)) this._tsOpen.delete(k); else this._tsOpen.add(k); this._render(); break; }
+      case "tdetect": this._tDet = this._thermDetect(this._draft); this._render(); break;
+      case "tdetcancel": this._tDet = null; this._render(); break;
+      case "tdetadd": {
+        const d = this._draft; d.therms ||= [];
+        (this._tDet || []).filter((x) => x.on).forEach((x, i) => d.therms.push({ id: "t" + Date.now().toString(36) + i, name: x.name, temp: x.temp, setpoint: x.setpoint }));
+        this._tDet = null; this._dirty = true; this._render(); break;
+      }
+      case "tdel": { const d = this._draft; d.therms = (d.therms || []).filter((x) => x.id !== t.dataset.tid); this._dirty = true; this._render(); break; }
       case "gnew":
         (this._draft.groups ||= []).push({ id: "g" + Date.now().toString(36), name: "Nuevo grupo", members: [], room: "" });
         this._dirty = true; this._render(); break;
@@ -1877,7 +1990,9 @@ class CasaPanel extends HTMLElement {
       if (d[i] && Number.isFinite(n)) { d[i][j] = n; S.cfg.demand.steps = d; S.dirty = true; this._htDirtyHint(); }
     }
     else if (act === "htsetting" && this._htS) { const S = this._htS; S.cfg.settings = S.cfg.settings || {}; S.cfg.settings[t.dataset.k] = !!t.checked; S.dirty = true; this._htDirtyHint(); }
-    else if ((act === "htplanday" || act === "htplantime") && this._htS) this._htPlanAct(act, t);
+    else if ((act === "htplanday" || act === "htplantime") && (this._htS || String(t.dataset.t).startsWith("ts:"))) this._htPlanAct(act, t);
+    else if (act === "tson") { const e = this._tsEntry(t.dataset.k, true); if (e) { e.on = !!t.checked; this._dirty = true; this._render(); } }
+    else if (act === "tsval") { const e = this._tsEntry(t.dataset.k, true), v = parseFloat(String(t.value).replace(",", ".")); if (e) { if (Number.isFinite(v)) e[t.dataset.f] = v; else delete e[t.dataset.f]; this._markDirty(); } }
     else if (act === "htseason" && this._htS) { this._htS.cfg.season = t.value; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htcurve" && this._htS) { const c = this._htS.cfg.curve; if (t.value === "") delete c.enabled; else c.enabled = t.value === "1"; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;
@@ -1894,6 +2009,9 @@ class CasaPanel extends HTMLElement {
       for (const i of ids) { if (t.value === "__auto") delete this._draft.cats[i]; else this._draft.cats[i] = t.value; }
       this._dirty = true; this._render();
     }
+    else if (act === "tdetpick" && this._tDet) { const x = this._tDet[parseInt(t.dataset.i, 10)]; if (x) x.on = !!t.checked; }
+    else if (act === "tname") { const x = (this._draft.therms || []).find((y) => y.id === t.dataset.tid); if (x) { x.name = t.value; this._markDirty(); } }
+    else if (act === "troom") { const x = (this._draft.therms || []).find((y) => y.id === t.dataset.tid); if (x) { if (t.value) x.room = t.value; else delete x.room; this._dirty = true; this._render(); } }
     else if (act === "groom") { const g = this._draft.groups.find((x) => x.id === t.dataset.gid); if (g) { g.room = t.value; this._dirty = true; this._render(); } }
     else if (act === "gmem") {
       const gs = this._draft.groups, g = gs.find((x) => x.id === t.dataset.gid);

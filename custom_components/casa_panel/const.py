@@ -19,6 +19,11 @@ DEFAULT_CONFIG = {
     # Termostatos agrupados: un termostato "virtual" que gobierna varios climate.
     # [{"id": "g1", "name": "Radiadores", "members": ["climate.a", "climate.b"], "room": "<area_id>"}]
     "groups": [],
+    # Termostatos «de par»: una temperatura y (opcionalmente) una consigna que no son un `climate` (Modbus, ESPHome, PLC…).
+    # [{"id": "t1", "name": "Z1", "temp": "sensor.x_temperatura", "setpoint": "number.x_setpoint", "room": "<area_id>"}]
+    "therms": [],
+    # Control horario por termostato: {"climate.x" o "therm:<id>": {"on": bool, "comfort": 21, "eco": 17, "plan": [bloques]}}
+    "tsched": {},
     # Tipos de dispositivo propios (cada uno es un panel en el menú) y la clasificación manual.
     # types: [{"id": "t_x", "name": "Radiadores", "icon": "🔥"}]   cats: {entity_id: id_de_tipo}
     "types": [],

@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import heating, profile, services, virtual
+from . import heating, profile, services, tsched, virtual
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -39,6 +39,27 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 _OPT_STR = vol.Any(str, None)
+def _tsched_schema(value):
+    try:
+        return tsched.validate(value)
+    except ValueError as err:
+        raise vol.Invalid(str(err)) from err
+
+
+_ENTITY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+_TEMP_DOMAINS = ("sensor", "number", "input_number")
+_SETPOINT_DOMAINS = ("number", "input_number")
+
+
+def _entity_in(domains):
+    """Un entity_id de uno de esos dominios."""
+    def check(value):
+        if not isinstance(value, str) or not _ENTITY_RE.match(value) or value.split(".")[0] not in domains:
+            raise vol.Invalid(f"debe ser una entidad de {', '.join(domains)}")
+        return value
+    return check
+
+
 _BG_URL_RE = re.compile(r"^/casa_panel_bg/[0-9a-f]{12}\.jpg(\?v=\d{1,12})?$")
 
 
@@ -68,6 +89,22 @@ CONFIG_SCHEMA_WS = vol.Schema(
         ),
         vol.Optional("cats"): {str: vol.All(str, vol.Length(max=40))},
         vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
+        vol.Optional("tsched"): _tsched_schema,
+        vol.Optional("therms"): vol.All(
+            [
+                vol.Schema(
+                    {
+                        vol.Required("id"): vol.All(str, vol.Length(min=1, max=40)),
+                        vol.Required("name"): vol.All(str, vol.Length(max=80)),
+                        vol.Required("temp"): _entity_in(_TEMP_DOMAINS),
+                        vol.Optional("setpoint"): _entity_in(_SETPOINT_DOMAINS),
+                        vol.Optional("room"): vol.All(str, vol.Length(max=80)),
+                    },
+                    extra=vol.PREVENT_EXTRA,
+                )
+            ],
+            vol.Length(max=200),
+        ),
         vol.Optional("groups"): vol.All(
             [
                 vol.Schema(
@@ -114,6 +151,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     shadow = heating.Shadow(hass)
     await shadow.async_load()
     hass.data[DOMAIN]["heating"] = shadow
+    runner = tsched.Runner(hass, lambda: hass.data[DOMAIN]["config"])
+    runner.start()
+    hass.data[DOMAIN]["tsched"] = runner
 
     if not hass.data.get(f"{DOMAIN}_static"):
         await hass.http.async_register_static_paths(
@@ -143,6 +183,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_remove_panel(hass, PANEL_URL)
+    runner = hass.data.get(DOMAIN, {}).get("tsched")
+    if runner is not None:
+        runner.stop()
     shadow = hass.data.get(DOMAIN, {}).get("heating")
     if shadow is not None:
         await shadow.async_close()
@@ -179,8 +222,11 @@ async def ws_set_config(hass, connection, msg):
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid_config", str(err))
         return
+    old_sched = data["config"].get("tsched", {})
     data["config"] = {**DEFAULT_CONFIG, **clean}
     await data["store"].async_save(data["config"])
+    if data.get("tsched") is not None:
+        data["tsched"].config_changed(old_sched, data["config"].get("tsched", {}))
     connection.send_result(msg["id"], {"config": data["config"]})
 
 

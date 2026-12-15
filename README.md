@@ -197,6 +197,11 @@ y Zonas se configuran dentro del panel:
 - Si enlazas una entidad (un `schedule`, un `input_boolean`…), **manda la entidad** sobre el ajuste propio.
 - El panel nunca crea entidades en Home Assistant.
 
+## Termostatos de cualquier equipo y su horario
+
+- **Termostatos por sonda y consigna:** en Instalador › Termostatos, «Detectar termostatos» propone pares de una sonda de temperatura y su consigna (`number`) del mismo dispositivo o prefijo, sin importar la marca (Modbus, ESPHome, PLC…). Los que aceptas salen en Clima y en su estancia con la misma tarjeta que un `climate`. Subir o bajar la consigna escribe esa entidad, solo al pulsar el botón.
+- **Horario por termostato:** cada termostato (`climate`, de sonda y consigna, agrupado o virtual) puede tener su horario semanal con consigna de confort dentro de las franjas y de ahorro fuera. Solo se escribe al cambiar de franja o al guardar un horario nuevo; al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE).

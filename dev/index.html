@@ -76,6 +76,12 @@ if (Z) {
   states["binary_sensor.zigbee2mqtt_bridge_connection_state"] = { entity_id: "binary_sensor.zigbee2mqtt_bridge_connection_state", state: "on", attributes: {} };
   states["sensor.zigbee2mqtt_bridge_version"] = { entity_id: "sensor.zigbee2mqtt_bridge_version", state: "2.14.4", attributes: {} };
 }
+  // Termostatos «de par» (Modbus/ESPHome): sonda + consigna, sin entidad climate
+  for (const [z, t, sp] of [["z1", 22.2, 25], ["z2", 21.7, 21.5]]) {
+    states[`sensor.modbus_roth_${z}_temperatura_actual`] = { entity_id: `sensor.modbus_roth_${z}_temperatura_actual`, state: String(t), attributes: { unit_of_measurement: "°C", friendly_name: `Modbus Roth ${z.toUpperCase()} Temperatura Actual` } };
+    states[`number.modbus_roth_${z}_setpoint`] = { entity_id: `number.modbus_roth_${z}_setpoint`, state: String(sp), attributes: { unit_of_measurement: "°C", min: 5, max: 30, step: 0.5, friendly_name: `Modbus Roth ${z.toUpperCase()} Setpoint` } };
+  }
+  states["number.modbus_roth_z1_setpoint_antihielo"] = { entity_id: "number.modbus_roth_z1_setpoint_antihielo", state: "7", attributes: { unit_of_measurement: "°C", min: 5, max: 10, step: 1, friendly_name: "Antihielo" } };
 window.__pub = []; window.__z = Z;
 const el = document.getElementById("p");
 const mk = () => ({
@@ -211,6 +217,7 @@ const mk = () => ({
       if (s === "turn_off") st.state = "off";
       if (s === "turn_on" && d === "light") { st.state = "on"; if (data.brightness_pct) a.brightness = Math.round(data.brightness_pct * 2.55); }
       if (s === "set_temperature") a.temperature = data.temperature;
+      if (s === "set_value") st.state = String(data.value);
       if (s === "set_hvac_mode") st.state = data.hvac_mode;
       if (s === "open_cover") { st.state = "open"; a.current_position = 100; }
       if (s === "close_cover") { st.state = "closed"; a.current_position = 0; }
