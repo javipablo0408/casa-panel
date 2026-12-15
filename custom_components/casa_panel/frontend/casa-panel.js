@@ -968,7 +968,45 @@ class CasaPanel extends HTMLElement {
         <div class="htgrid">${req.map(f).join("")}</div>
         <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y horario de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></div>`;
     }).join("");
-    return `${zones || `<p class="muted">Aún no hay zonas. Añade una por cada espacio que pide calor por separado.</p>`}<div class="row"><button class="btn" data-act="htaddzone">Añadir zona</button></div>`;
+    const D = S.detect, det = D ? (D.length ? `<div class="card" style="margin-bottom:12px"><h3 style="margin:0 0 6px">Zonas detectadas</h3>
+        <p class="muted" style="margin:0 0 10px">Propuesta a partir de tus entidades: cada consigna se empareja con la sonda de temperatura de su mismo grupo. Revísala antes de añadir; no se guarda nada hasta pulsar «Guardar cambios».</p>
+        ${D.map((d, i) => `<label class="row" style="gap:10px;align-items:flex-start;margin-bottom:8px;cursor:pointer"><input type="checkbox" data-act="htdetpick" data-i="${i}" ${d.on ? "checked" : ""}>
+          <span><b>${esc(d.name)}</b><br><small class="muted">${Object.entries(d.fields).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</small></span></label>`).join("")}
+        <div class="row"><button class="btn pri" data-act="htdetadd">Añadir las marcadas</button><button class="btn" data-act="htdetcancel">Cancelar</button></div></div>`
+      : `<div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0 0 8px">No he encontrado ninguna pareja de sonda de temperatura y consigna que no esté ya en una zona. Las consignas deben llamarse con «setpoint», «consigna» u «objetivo» en su id. Puedes añadir la zona a mano.</p><button class="btn sm" data-act="htdetcancel">Cerrar</button></div>`) : "";
+    return `${det}${zones || `<p class="muted">Aún no hay zonas. Pulsa «Detectar zonas» para proponerlas a partir de tus entidades, o añade una a mano por cada espacio que pide calor por separado.</p>`}<div class="row"><button class="btn pri" data-act="htdetect">Detectar zonas</button><button class="btn" data-act="htaddzone">Añadir zona a mano</button></div>`;
+  }
+  /** Propone zonas: empareja cada consigna con la sonda de temperatura que comparte su prefijo de id (o su dispositivo) y busca las entidades opcionales de la misma zona. No guarda nada. */
+  _htDetectZones() {
+    const h = this._hass, S = this._htS, fieldsDef = S.st.zone_fields, st = h.states || {};
+    const used = new Set(); (S.cfg.zones || []).forEach((z) => Object.values(z).forEach((v) => typeof v === "string" && used.add(v)));
+    const toks = (id) => id.slice(id.indexOf(".") + 1).split("_");
+    const startsWith = (a, b) => b.length <= a.length && b.every((t, i) => a[i] === t);
+    const dev = (id) => ((h.entities || {})[id] || {}).device_id || "";
+    const ids = Object.keys(st).sort();
+    const num = (id) => Number.isFinite(parseFloat(st[id].state));
+    const temps = ids.filter((id) => id.startsWith("sensor.") && !used.has(id) && num(id) && (st[id].attributes.device_class === "temperature" || /°[CF]/.test(st[id].attributes.unit_of_measurement || "")));
+    const KW = /^(setpoint|consigna|target|objetivo)$/, NOT = /haier|impulsion|supply|acs|dhw|tank|deposito|curva|slope|offset|overshoot|lag|rampa/;
+    const sets = ids.filter((id) => /^(number|input_number)\./.test(id) && !used.has(id) && toks(id).some((t) => KW.test(t)) && !NOT.test(id));
+    const taken = new Set(), out = [];
+    for (const sp of sets) {
+      const t = toks(sp), idx = t.findIndex((x) => KW.test(x)), stem = t.slice(0, idx);
+      let cands = stem.length >= 2 ? temps.filter((x) => !taken.has(x) && startsWith(toks(x), stem)) : temps.filter((x) => !taken.has(x) && dev(sp) && dev(x) === dev(sp));
+      if (!cands.length) continue;
+      cands.sort((a, b) => a.length - b.length); const tmp = cands[0]; taken.add(tmp);
+      const zt = stem.length ? stem[stem.length - 1] : "";
+      const fields = { temp: tmp, setpoint: sp };
+      const PAT = { overshoot: /overshoot/, lag: /lag|preheat|precal/, occupied: /en_uso|ocup|occupied|presenc/, ramp_up: /rampa|ramp/, slope: /slope|pendiente/, offset: /offset/ };
+      for (const [k, re] of Object.entries(PAT)) {
+        const doms = (fieldsDef[k] || {}).domains || [];
+        const m = ids.find((id) => !used.has(id) && doms.includes(id.split(".")[0]) && re.test(id) && zt && (toks(id).includes(zt) || startsWith(toks(id), stem)));
+        if (m) fields[k] = m;
+      }
+      out.push({ zt, fields, area: this._area(tmp) || this._area(sp) || "", on: true });
+    }
+    const areaCount = {}; out.forEach((d) => { if (d.area) areaCount[d.area] = (areaCount[d.area] || 0) + 1; });
+    out.forEach((d) => { d.name = (d.area && areaCount[d.area] === 1) ? d.area : (d.zt ? d.zt.toUpperCase() : "Zona"); delete d.zt; delete d.area; });
+    return out;
   }
   _htTabData() {
     const S = this._htS, st = S.st, cfg = S.cfg;
@@ -1632,6 +1670,9 @@ class CasaPanel extends HTMLElement {
       case "htstepadd": { const S = this._htS; if (S) { const d = this._htDemand(S); d.push([(d.length ? d[d.length - 1][0] : 0) + 1, 50]); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }
       case "htstepdel": { const S = this._htS; if (S) { const d = this._htDemand(S); d.splice(parseInt(t.dataset.i, 10), 1); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }
       case "htstepreset": { const S = this._htS; if (S) { delete S.cfg.demand.steps; S.dirty = true; this._htRefresh(true); } break; }
+      case "htdetect": { const S = this._htS; if (S) { S.detect = this._htDetectZones(); this._htRefresh(true); } break; }
+      case "htdetcancel": { const S = this._htS; if (S) { S.detect = null; this._htRefresh(true); } break; }
+      case "htdetadd": { const S = this._htS; if (S && S.detect) { const n = S.detect.filter((d) => d.on); n.forEach((d) => S.cfg.zones.push({ name: d.name, ...d.fields })); S.detect = null; if (n.length) S.dirty = true; this._htRefresh(true); } break; }
       case "htaddzone": { const S = this._htS; if (S) { S.cfg.zones.push({ name: "Zona " + (S.cfg.zones.length + 1) }); S.dirty = true; this._htRefresh(true); } break; }
       case "htdelzone": { const S = this._htS; if (S) { S.cfg.zones.splice(parseInt(t.dataset.i, 10), 1); S.dirty = true; this._htRefresh(true); } break; }
       case "vtcreate": this._vtCreate(); break;
@@ -1718,6 +1759,7 @@ class CasaPanel extends HTMLElement {
     else if (act === "vtroom") this._vtState().f.room = t.value;
     else if (act === "svcsel" && this._svcState) { this._svcState.sel[t.dataset.k] = t.checked; this._svcRefresh(true); }
     else if (act === "svcport" && this._svcState) this._svcState.port = t.value;
+    else if (act === "htdetpick" && this._htS && this._htS.detect) { const d = this._htS.detect[parseInt(t.dataset.i, 10)]; if (d) d.on = !!t.checked; }
     else if (act === "htprofile" && this._htS) { const S = this._htS; S.cfg.profile = t.value; S.cfg.roles = {}; S.dirty = true; this._htRefresh(true); }
     else if (act === "htrole" && this._htS) this._htSet("roles", t.dataset.k, t.value);
     else if (act === "htextra" && this._htS) this._htSet("extras", t.dataset.k, t.value);
