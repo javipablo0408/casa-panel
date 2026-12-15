@@ -217,7 +217,12 @@ Cada perfil de máquina puede traer el diseño de su página: secciones con lect
 - **Activarla:** Instalador › Ajustes › Vista de máquina. Eliges el equipo y el prefijo de sus entidades (el nombre del dispositivo ESPHome, por ejemplo `haier_r290`). Aparece una entrada nueva en el menú lateral cuando se encuentran al menos 3 de sus entidades, así que en una casa sin ese equipo no se ve.
 - **Qué muestra:** tarjetas con valor y unidad (al pulsarlas se abre el histórico de Home Assistant), píldoras de salidas y modos con su indicador, botones del modo de operación, campos numéricos con los límites de cada entidad, interruptores y el estado de fallos.
 - **Controles:** escriben en el equipo al pulsarlos, igual que las luces o las persianas. El modo sombra de la calefacción sigue sin escribir nada.
-- **Otro equipo:** se añade un archivo en `profiles/` con su bloque `panel` (se valida al cargarlo: dominios, tipos, tonos, columnas). No hay que tocar el código del panel.
+- **Otro equipo, sin escribir código:** en Instalador › Ajustes › Vista de máquina, elige un dispositivo de Home Assistant y pulsa **Generar vista**. Agrupa sus entidades por tipo (temperaturas, electricidad, circuito hidráulico, salidas y estados, control, operación), quita el nombre del dispositivo de las etiquetas y propone un color por tarjeta. Después la ajustas: renombrar, cambiar el color, reordenar, quitar elementos o secciones y cambiar las columnas. **Usar esta vista** la guarda en la casa.
+- **Prefijo:** si todas las entidades comparten el nombre del dispositivo, la vista se guarda con ese prefijo y puede reutilizarse en otra casa con otro nombre. Si no comparten nada, usa los identificadores completos y solo vale para esa casa.
+- **Qué no se genera:** botones, termostatos (`climate`) y otros dominios no soportados en la vista; el editor dice cuántos quedan fuera. Los termostatos tienen su propio apartado.
+- **Exportar e importar:** **Exportar perfil** descarga un archivo `perfil.json` de solo vista (`"panel_only": true`, estado «teórico» hasta que alguien lo verifique en una instalación real). **Importar perfil** lo carga en otra casa. No sirve para el cerebro de calefacción, y el asistente de la máquina no lo ofrece.
+- **Perfiles de marca en el repositorio:** un perfil exportado y comprobado en una instalación real se copia a `custom_components/casa_panel/profiles/` y aparece en la lista de equipos de todas las casas tras actualizar. Los perfiles de marca solo deben llevar entidades vistas en una instalación real; no se inventan.
+- **Perfil completo con cerebro:** un perfil como `haier_r290` añade además `roles`, `limits` y `demand`, y su bloque `panel` se valida al cargarlo (dominios, tipos, tonos, columnas).
 
 ## Licencia
 

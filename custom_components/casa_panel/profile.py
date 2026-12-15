@@ -89,7 +89,10 @@ def validate(profile: Any) -> dict[str, Any]:
     """Valida un perfil ya leído de JSON y lo devuelve. Lanza ProfileError con el motivo."""
     if not isinstance(profile, dict):
         raise ProfileError("El perfil debe ser un objeto JSON")
-    for key in ("id", "name", "kind", "status", "roles"):
+    panel_only = profile.get("panel_only") is True
+    if "panel_only" in profile and not isinstance(profile["panel_only"], bool):
+        raise ProfileError("panel_only: debe ser true o false")
+    for key in ("id", "name", "kind", "status", "panel" if panel_only else "roles"):
         if key not in profile:
             raise ProfileError(f"Falta el campo «{key}»")
     if not isinstance(profile["id"], str) or not SLUG_RE.match(profile["id"]):
@@ -100,6 +103,11 @@ def validate(profile: Any) -> dict[str, Any]:
         raise ProfileError(f"kind: debe ser uno de {', '.join(KINDS)}")
     if profile["status"] not in STATUSES:
         raise ProfileError(f"status: debe ser uno de {', '.join(STATUSES)}")
+    if panel_only:   # solo trae la vista de máquina: sin cerebro de calefacción (roles, límites, demanda)
+        extra = [k for k in ("roles", "limits", "demand", "modes") if k in profile]
+        if extra:
+            raise ProfileError(f"Un perfil solo de vista no lleva {', '.join(extra)}")
+        return profile
     modes = profile.get("modes", ["heat"])
     if not isinstance(modes, list) or not modes or any(m not in SEASONS for m in modes):
         raise ProfileError("modes: lista con «heat» y/o «cool»")
@@ -207,8 +215,9 @@ def validate_panel(panel: Any) -> dict[str, Any]:
     for k in ("nav", "title"):
         if not isinstance(panel.get(k), str) or not 0 < len(panel[k]) <= 40:
             raise ProfileError(f"panel.{k}: texto de 1 a 40 caracteres")
-    if not isinstance(panel.get("prefix"), str) or not SLUG_RE.match(panel["prefix"]):
-        raise ProfileError("panel.prefix: solo minúsculas, números y guion bajo (2–40)")
+    pre = panel.get("prefix")
+    if not isinstance(pre, str) or (pre != "" and not SLUG_RE.match(pre)):
+        raise ProfileError("panel.prefix: vacío (ids completos) o solo minúsculas, números y guion bajo (2–40)")
     header = panel.get("header", {})
     if not isinstance(header, dict) or any(not isinstance(v, str) or not _PANEL_ENTITY_RE.match(v) for v in header.values()) or any(k not in ("on", "mode") for k in header):
         raise ProfileError("panel.header: solo «on» y «mode», cada uno una entidad")
@@ -283,6 +292,8 @@ def available(directory: Path = PROFILES_DIR) -> list[dict[str, str]]:
     out = []
     for path in sorted(directory.glob("*.json")):
         p = load(path.stem, directory)
+        if p.get("panel_only"):
+            continue   # solo traen vista de máquina: no sirven para el cerebro de calefacción
         out.append({"id": p["id"], "name": p["name"], "kind": p["kind"], "status": p["status"], "notes": p.get("notes", ""),
                     "roles": {r: {"optional": bool(spec.get("optional")), "example": spec.get("example", "")} for r, spec in p["roles"].items()}})
     return out

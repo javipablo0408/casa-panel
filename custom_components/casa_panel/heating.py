@@ -195,6 +195,8 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
         prof = profile.load(str(cfg.get("profile", "")), directory)
     except profile.ProfileError as err:
         raise ConfigError(f"profile: {err}") from err
+    if prof.get("panel_only"):
+        raise ConfigError("profile: ese perfil solo trae la vista de máquina, no sirve para el cerebro de calefacción")
     problems = profile.check_mapping(prof, {"roles": cfg.get("roles", {})})
     if problems:
         raise ConfigError("Máquina: " + "; ".join(problems))

@@ -214,6 +214,45 @@ def test_machine_panel_command_serves_the_layout_and_hides_the_catalogue_from_no
     kind, r = asyncio.run(run(None, True)); assert kind == "error" and r == "not_ready"
 
 
+def test_a_custom_machine_view_is_validated_by_the_schema_and_served_without_a_prefix_when_it_has_none():
+    import asyncio, inspect
+    from custom_components.casa_panel import ws_machine_panel, CONFIG_SCHEMA_WS, DOMAIN
+    from custom_components.casa_panel.const import DEFAULT_CONFIG
+    panel = {"nav": "Mi bomba", "title": "Mi bomba", "prefix": "", "header": {}, "metrics": [],
+             "sections": [{"title": "T", "cols": 2, "items": [{"type": "metric", "e": "sensor.mi_bomba_temp", "label": "Temp"}]}]}
+    ok = CONFIG_SCHEMA_WS({**DEFAULT_CONFIG, "machine": {"profile": "", "panel": panel}})
+    assert ok["machine"]["panel"]["nav"] == "Mi bomba"
+    for mutate in (lambda p: p.update(prefix="Mal Prefijo"), lambda p: p["sections"][0]["items"][0].update(e="light.sala"), lambda p: p.update(sections=[])):
+        import copy
+        bad = copy.deepcopy(panel); mutate(bad)
+        try:
+            CONFIG_SCHEMA_WS({**DEFAULT_CONFIG, "machine": {"panel": bad}})
+        except Exception as err:  # noqa: BLE001
+            assert "Vista de máquina" in str(err), str(err)
+        else:
+            raise AssertionError("una vista inválida debe rechazarse al guardar")
+    fn = inspect.unwrap(ws_machine_panel)
+
+    class Conn:
+        user = type("U", (), {"is_admin": False})()
+        out = None
+        def send_result(self, _id, r): self.out = r
+        def send_error(self, *a): raise AssertionError(a)
+
+    class Hass:
+        def __init__(self, machine): self.data = {DOMAIN: {"config": {"machine": machine}}}
+        async def async_add_executor_job(self, f, *a): return f(*a)
+
+    async def run(machine):
+        c = Conn(); await fn(Hass(machine), c, {"id": 1}); return c.out
+    r = asyncio.run(run({"panel": panel, "prefix": "ignorado"}))                # ids completos: el prefijo de la casa no se aplica
+    assert r["panel"]["nav"] == "Mi bomba" and r["prefix"] == ""
+    pre = {**panel, "prefix": "mi_bomba"}
+    assert asyncio.run(run({"panel": pre}))["prefix"] == "mi_bomba"
+    assert asyncio.run(run({"panel": pre, "prefix": "otra_casa"}))["prefix"] == "otra_casa"   # con prefijo, la casa puede poner el suyo
+    assert asyncio.run(run({"profile": "haier_r290", "panel": pre}))["panel"]["nav"] == "Mi bomba"   # la vista propia manda sobre el perfil
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

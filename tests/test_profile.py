@@ -294,6 +294,60 @@ def test_a_profile_with_a_broken_panel_does_not_load_but_the_brain_profile_alone
         assert profile.load("haier_r290", Path(d))["id"] == "haier_r290"  # sin panel sigue valiendo para el cerebro
 
 
+def test_panel_only_profiles_carry_a_view_but_never_reach_the_heating_brain():
+    import copy, json, tempfile
+    from pathlib import Path
+    from custom_components.casa_panel import heating
+    panel = {"nav": "Otra bomba", "title": "Otra bomba", "prefix": "otra_bomba", "header": {}, "metrics": [],
+             "sections": [{"title": "Temperaturas", "cols": 2, "items": [{"type": "metric", "e": "sensor.temp_ida", "label": "Ida"}]}]}
+    prof = {"id": "otra_bomba", "name": "Otra bomba", "kind": "heat_pump", "status": "theoretical", "panel_only": True, "panel": panel}
+    assert profile.validate(copy.deepcopy(prof))["panel_only"] is True
+    for extra, why in (({"roles": {}}, "roles"), ({"limits": {}}, "limits"), ({"demand": {}}, "demand")):
+        try:
+            profile.validate({**prof, **extra})
+        except profile.ProfileError as err:
+            assert why in str(err)
+        else:
+            raise AssertionError("un perfil solo de vista no lleva " + why)
+    bad = {k: v for k, v in prof.items() if k != "panel"}
+    try:
+        profile.validate(bad)
+    except profile.ProfileError as err:
+        assert "panel" in str(err)
+    else:
+        raise AssertionError("un perfil solo de vista necesita su panel")
+    try:
+        profile.validate({**prof, "panel_only": "si"})
+    except profile.ProfileError:
+        pass
+    else:
+        raise AssertionError("panel_only debe ser booleano")
+    with tempfile.TemporaryDirectory() as d:
+        shutil_dir = Path(d)
+        for f in (ROOT / "profiles").glob("*.json"):
+            (shutil_dir / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+        (shutil_dir / "otra_bomba.json").write_text(json.dumps(prof), encoding="utf-8")
+        assert "otra_bomba" not in {p["id"] for p in profile.available(shutil_dir)}          # no sale en el asistente del cerebro
+        assert "otra_bomba" in {p["id"] for p in profile.panels(shutil_dir)}                  # sí como vista de máquina
+        try:
+            heating.validate_config({"mode": "shadow", "profile": "otra_bomba", "roles": {"power": "switch.x"}}, shutil_dir)
+        except heating.ConfigError as err:
+            assert "solo trae la vista" in str(err)
+        else:
+            raise AssertionError("no debe poder usarse como perfil del cerebro")
+
+
+def test_a_panel_may_use_full_entity_ids_with_an_empty_prefix():
+    good = {"nav": "X", "title": "X", "prefix": "", "sections": [{"title": "T", "items": [{"type": "metric", "e": "sensor.cualquier_cosa", "label": "A"}]}]}
+    assert profile.validate_panel(good)["prefix"] == ""
+    for bad_prefix in ("Mal", "x", "con espacio", None, 5):
+        try:
+            profile.validate_panel({**good, "prefix": bad_prefix})
+        except profile.ProfileError:
+            continue
+        raise AssertionError(f"prefijo no válido aceptado: {bad_prefix!r}")
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

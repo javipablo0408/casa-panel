@@ -66,6 +66,16 @@ _BG_URL_RE = re.compile(r"^/casa_panel_bg/[0-9a-f]{12}\.jpg(\?v=\d{1,12})?$")
 def _bg_name(room: str) -> str:
     """Nombre de archivo estable y seguro para una estancia (nunca se usa el texto del usuario como ruta)."""
     return hashlib.sha1(room.strip().casefold().encode("utf-8")).hexdigest()[:12] + ".jpg"
+
+
+def _panel_valid(value):
+    """Valida una vista de máquina propia con las mismas reglas que la de un perfil."""
+    try:
+        return profile.validate_panel(value)
+    except profile.ProfileError as err:
+        raise vol.Invalid(f"Vista de máquina: {err}") from err
+
+
 CONFIG_SCHEMA_WS = vol.Schema(
     {
         vol.Optional("title"): vol.All(str, vol.Length(max=60)),
@@ -91,7 +101,8 @@ CONFIG_SCHEMA_WS = vol.Schema(
         vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
         vol.Optional("tsched"): _tsched_schema,
         vol.Optional("machine"): vol.Schema(
-            {vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$")), vol.Optional("prefix"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,60}$"))},
+            {vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$")), vol.Optional("prefix"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,60}$")),
+             vol.Optional("panel"): _panel_valid},   # vista propia (generada desde un dispositivo o importada): manda sobre la del perfil
             extra=vol.PREVENT_EXTRA,
         ),
         vol.Optional("therms"): vol.All(
@@ -270,14 +281,16 @@ async def ws_machine_panel(hass, connection, msg):
         connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
         return
     machine = data["config"].get("machine") or {}
-    pid, panel = machine.get("profile", ""), None
-    if pid:
+    pid, panel = machine.get("profile", ""), machine.get("panel")
+    if panel is None and pid:
         try:
             panel = (await hass.async_add_executor_job(profile.load, pid)).get("panel")
         except profile.ProfileError as err:
             _LOGGER.warning("Vista de máquina: %s", err)
     available = await hass.async_add_executor_job(profile.panels) if connection.user.is_admin else []
-    connection.send_result(msg["id"], {"profile": pid, "panel": panel, "prefix": machine.get("prefix") or (panel or {}).get("prefix", ""), "available": available})
+    ppre = (panel or {}).get("prefix", "")
+    prefix = "" if (panel is not None and ppre == "") else (machine.get("prefix") or ppre)   # una vista de ids completos no lleva prefijo
+    connection.send_result(msg["id"], {"profile": pid, "panel": panel, "prefix": prefix, "available": available})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/get_config"})

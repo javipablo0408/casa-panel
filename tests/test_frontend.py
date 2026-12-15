@@ -32,6 +32,76 @@ def test_device_actions_still_call_the_service_helper():
     assert len(re.findall(r"this\._svc\(", src)) >= 8
 
 
+def _run_generator(items, name):
+    """Ejecuta la función pura buildMachinePanel del frontend con node. None si node no está instalado."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return None
+    src = _source()
+    a, b = src.index("/*MPGEN-START*/"), src.index("/*MPGEN-END*/")
+    # el código y los datos van por la entrada estándar en UTF-8: por la línea de comandos de Windows se estropean los acentos
+    code = src[a:b] + f"\nconsole.log(JSON.stringify(buildMachinePanel({json.dumps(items)}, {json.dumps(name)})));"
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    out.stdout, out.stderr = out.stdout.decode("utf-8"), out.stderr.decode("utf-8", "replace")
+    assert out.returncode == 0, out.stderr[:500]
+    return json.loads(out.stdout)
+
+
+def _item(id, name, unit="", dc="", state="1", options=None):
+    return {"id": id, "name": name, "unit": unit, "dc": dc, "state": state, "options": options}
+
+
+def test_machine_generator_groups_entities_by_type_and_the_result_is_a_valid_panel():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from custom_components.casa_panel import profile
+    items = [
+        _item("sensor.mi_bomba_temp_ida", "Mi bomba Temp ida", "°C", "temperature", "34.2"),
+        _item("sensor.mi_bomba_temp_retorno", "Mi bomba Temp retorno", "°C", "temperature", "29.1"),
+        _item("sensor.mi_bomba_consigna_ida", "Mi bomba Consigna ida", "°C", "temperature", "35"),
+        _item("sensor.mi_bomba_potencia", "Mi bomba Potencia", "W", "power", "1450"),
+        _item("sensor.mi_bomba_presion", "Mi bomba Presión", "bar", "pressure", "1.7"),
+        _item("sensor.mi_bomba_modo_actual", "Mi bomba Modo actual", "", "", "Calefacción"),
+        _item("sensor.mi_bomba_rpm", "Mi bomba Ventilador", "rpm", "", "820"),
+        _item("binary_sensor.mi_bomba_marcha", "Mi bomba Marcha", "", "", "on"),
+        _item("switch.mi_bomba_encendido", "Mi bomba Encendido", "", "", "on"),
+        _item("number.mi_bomba_consigna", "Mi bomba Consigna", "°C", "", "35"),
+        _item("select.mi_bomba_modo", "Mi bomba Modo", "", "", "heat", ["heat", "cool"]),
+        _item("button.mi_bomba_reset", "Mi bomba Reset", "", "", "unknown"),
+        _item("climate.mi_bomba", "Mi bomba", "", "", "heat"),
+    ]
+    r = _run_generator(items, "Mi bomba")
+    if r is None:
+        return   # sin node no se puede ejecutar el frontend; el resto de pruebas sigue valiendo
+    panel = r["panel"]
+    assert r["skipped"] == 2 and r["total"] == 11                       # el botón y el climate no se pintan
+    assert panel["prefix"] == "mi_bomba" and panel["nav"] == "Mi bomba"
+    by = {s["title"]: s for s in panel["sections"]}
+    assert [s["title"] for s in panel["sections"]] == ["Estado", "Temperaturas", "Electricidad", "Circuito hidráulico", "Otras lecturas", "Salidas y estados", "Control", "Operación"]
+    assert [i["e"] for i in by["Temperaturas"]["items"]] == ["sensor.temp_ida", "sensor.temp_retorno", "sensor.consigna_ida"]
+    assert by["Temperaturas"]["items"][1]["tone"] == "blue" and by["Temperaturas"]["items"][2]["tone"] == "accent"
+    assert by["Electricidad"]["items"][0]["dec"] == 0
+    assert by["Estado"]["items"][0]["type"] == "text" and panel["header"] == {"mode": "sensor.modo_actual", "on": "binary_sensor.marcha"}
+    assert [i["type"] for i in by["Control"]["items"]] == ["number", "choice"] and by["Control"]["items"][1]["options"] == {"heat": "heat", "cool": "cool"}
+    assert [i["label"] for i in by["Temperaturas"]["items"]][0] == "Temp ida"            # sin el nombre del dispositivo delante
+    profile.validate_panel(panel)                                                          # el servidor aceptaría lo generado
+    prof = {"id": "mi_bomba", "name": "Mi bomba", "kind": "heat_pump", "status": "theoretical", "panel_only": True, "panel": panel}
+    assert profile.validate(prof)["id"] == "mi_bomba"
+
+
+def test_machine_generator_falls_back_to_full_ids_when_nothing_is_shared():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from custom_components.casa_panel import profile
+    r = _run_generator([_item("sensor.alfa_temp", "Alfa temp", "°C", "temperature", "20"), _item("sensor.beta_pres", "Beta presión", "bar", "pressure", "2"), _item("switch.gamma_on", "Gamma on")], "Equipo raro")
+    if r is None:
+        return
+    assert r["panel"]["prefix"] == "" and r["panel"]["sections"][0]["items"][0]["e"] == "sensor.alfa_temp"
+    profile.validate_panel(r["panel"])
+    assert _run_generator([_item("light.sala", "Sala")], "Nada")["total"] == 0                 # nada que mostrar
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

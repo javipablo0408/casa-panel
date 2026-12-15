@@ -97,11 +97,27 @@ for (const [id, state, attrs, extra] of [
   states[id] = { entity_id: id, state, attributes: attrs };
   entities[id] = { entity_id: id, device_id: "haier", platform: "esphome", area_id: "aerotermia", ...extra };
 }
+// Máquina de demostración (datos inventados solo para el simulador) para probar el generador de vistas.
+for (const [id, state, attrs] of [
+  ["sensor.bomba_demo_temp_ida", "34.2", { unit_of_measurement: "°C", device_class: "temperature", friendly_name: "Bomba demo Temp ida" }],
+  ["sensor.bomba_demo_temp_retorno", "29.8", { unit_of_measurement: "°C", device_class: "temperature", friendly_name: "Bomba demo Temp retorno" }],
+  ["sensor.bomba_demo_consigna_ida", "35", { unit_of_measurement: "°C", device_class: "temperature", friendly_name: "Bomba demo Consigna ida" }],
+  ["sensor.bomba_demo_potencia", "1450", { unit_of_measurement: "W", device_class: "power", friendly_name: "Bomba demo Potencia" }],
+  ["sensor.bomba_demo_presion", "1.7", { unit_of_measurement: "bar", device_class: "pressure", friendly_name: "Bomba demo Presión" }],
+  ["sensor.bomba_demo_modo_actual", "Calefacción", { friendly_name: "Bomba demo Modo actual" }],
+  ["sensor.bomba_demo_rpm", "820", { unit_of_measurement: "rpm", friendly_name: "Bomba demo Ventilador" }],
+  ["binary_sensor.bomba_demo_marcha", "on", { friendly_name: "Bomba demo Marcha" }],
+  ["binary_sensor.bomba_demo_deshielo", "off", { friendly_name: "Bomba demo Deshielo" }],
+  ["switch.bomba_demo_encendido", "on", { friendly_name: "Bomba demo Encendido" }],
+  ["number.bomba_demo_consigna", "35", { min: 20, max: 55, step: 0.5, unit_of_measurement: "°C", friendly_name: "Bomba demo Consigna" }],
+  ["select.bomba_demo_modo", "heat", { options: ["heat", "cool", "auto"], friendly_name: "Bomba demo Modo" }],
+  ["button.bomba_demo_reset", "unknown", { friendly_name: "Bomba demo Reset" }],
+]) { states[id] = { entity_id: id, state, attributes: attrs }; entities[id] = { entity_id: id, device_id: "bomba", platform: "demo" }; }
 window.__pub = []; window.__z = Z;
 const el = document.getElementById("p");
 const mk = () => ({
   states: { ...states }, areas, entities,
-  devices: Z ? Object.fromEntries(Z.devices.slice(1).map((d, i) => ["dev" + i, { id: "dev" + i, identifiers: [["mqtt", "zigbee2mqtt_" + d.ieee_address]], area_id: undefined }])) : {},
+  devices: { haier: { id: "haier", name: "Haier R290" }, bomba: { id: "bomba", name: "Bomba demo" }, ...(Z ? Object.fromEntries(Z.devices.slice(1).map((d, i) => ["dev" + i, { id: "dev" + i, identifiers: [["mqtt", "zigbee2mqtt_" + d.ieee_address]], area_id: undefined }])) : {}) },
   panels: Z ? { "45df7312_zigbee2mqtt": { component_name: "app", title: "Zigbee2MQTT", config: { addon: "45df7312_zigbee2mqtt" } } } : {},
   connection: { subscribeMessage: async (cb, msg) => {
     const t = msg.topic; (Z.subs[t] ||= []).push(cb);
@@ -115,6 +131,7 @@ const mk = () => ({
     if (m.type === "casa_panel/machine_panel") {
       const prof = await (await fetch("../custom_components/casa_panel/profiles/haier_r290.json")).json(), P = prof.panel, mc = stored.machine || {};
       const available = q.get("admin") !== "0" ? [{ id: prof.id, name: prof.name, prefix: P.prefix, nav: P.nav }] : [];
+      if (mc.panel) return { profile: "", panel: mc.panel, prefix: mc.panel.prefix === "" ? "" : (mc.prefix || mc.panel.prefix), available };
       if (mc.profile !== prof.id) return { profile: mc.profile || "", panel: null, prefix: "", available };
       const prefix = mc.prefix || P.prefix;
       if (!window.__mseed || window.__mseed !== prefix) {
