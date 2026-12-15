@@ -26,11 +26,24 @@ LAG_MAX = 180.0        # min
 TEMP_MAX = 40.0        # °C
 CYCLES_MAX = 9999
 
+# Autocalibración de la curva (calefaccion_autonomia.yaml)
+ERR_ALPHA = 0.03       # peso de la medida nueva en la media móvil del error de confort (~3 h a 5 min por medida)
+ERR_REJECT = 4.0       # las lecturas a más de ±4 °C de la consigna se descartan (sensor erróneo)
+ERR_DEADBAND = 0.4     # entre ±0,4 °C de error medio no se toca la curva
+SLOPE_MIN, SLOPE_MAX, SLOPE_STEP = 0.3, 1.2, 0.05
+OFFSET_MIN, OFFSET_MAX, OFFSET_STEP = -3.0, 3.0, 0.5
+# Inercia del suelo radiante
+INERTIA_DEFAULT = 600.0   # minutos por grado cuando aún no se ha medido nada
+INERTIA_TIMEOUT_S = 8 * 3600
+INERTIA_MIN_DEGREES = 0.5
+
 # Rangos de cada valor guardado: los mismos que tenían los helpers.
 RANGES = {
     "ramp_up": (0.0, RAMP_MAX), "ramp_down": (0.0, RAMP_MAX), "overshoot": (0.0, OVERSHOOT_MAX), "lag_min": (0.0, LAG_MAX),
     "cycles": (0, CYCLES_MAX), "cycle_t0": (0.0, TEMP_MAX), "t_cut": (0.0, TEMP_MAX), "t_peak": (0.0, TEMP_MAX),
     "cycle_ts0": (0.0, 4102444800.0), "measuring_since": (0.0, 4102444800.0),
+    "err_ema": (-10.0, 10.0), "slope": (SLOPE_MIN, SLOPE_MAX), "offset": (OFFSET_MIN, OFFSET_MAX), "adjustments": (0, CYCLES_MAX),
+    "inertia_hs": (0.0, 100000.0), "inertia_t0": (0.0, TEMP_MAX), "inertia_ts0": (0.0, 4102444800.0),
 }
 
 
@@ -62,6 +75,14 @@ class ZoneLearn:
     t_peak: float = 20.0           # pico tras el corte
     measuring: bool = False        # midiendo overshoot
     measuring_since: float = 0.0   # hora en que empezó la medición
+    err_ema: float = 0.0           # error de confort medio (temperatura - consigna), media móvil
+    slope: float | None = None     # pendiente de la curva de la zona; None = aún sin inicializar
+    offset: float | None = None    # desplazamiento de la curva de la zona
+    adjustments: int = 0           # veces que la autocalibración ha movido la curva de esta zona
+    inertia_hs: float = INERTIA_DEFAULT  # minutos por grado que tarda la zona en llegar a la consigna
+    inertia_pending: bool = False  # hay una medición de inercia en curso
+    inertia_t0: float = 20.0       # temperatura al subir la consigna
+    inertia_ts0: float = 0.0       # hora en que se subió la consigna
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,10 +98,15 @@ class ZoneLearn:
             if f.name not in data:
                 continue
             raw = data[f.name]
-            if f.name in ("cycle_active", "measuring"):
+            if f.name in ("cycle_active", "measuring", "inertia_pending"):
                 out[f.name] = raw is True
-            elif f.name == "cycles":
-                lo, hi = RANGES["cycles"]
+            elif f.name in ("slope", "offset"):
+                if raw is None:
+                    continue  # sigue sin inicializar
+                lo, hi = RANGES[f.name]
+                out[f.name] = _clamp(_num(raw, lo), lo, hi)
+            elif f.name in ("cycles", "adjustments"):
+                lo, hi = RANGES[f.name]
                 out[f.name] = int(_clamp(_num(raw, 0), lo, hi))
             else:
                 lo, hi = RANGES[f.name]
@@ -135,3 +161,61 @@ def monitor(z: ZoneLearn, temp: float, winter: bool, now_ts: float) -> ZoneLearn
     drop = max((z.t_cut - temp) if winter else (temp - z.t_cut), 0)
     new_down = _ema(round(drop / (MONITOR_MINUTES / 60), 2), z.ramp_down, 2)
     return _replace(z, overshoot=min(new_ov, OVERSHOOT_MAX), ramp_down=min(new_down, RAMP_MAX), measuring=False)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Autocalibración de la curva por zona
+# ---------------------------------------------------------------------------------------------------------------
+def error_ema(z: ZoneLearn, temp: float | None, setpoint: float | None, in_schedule: bool) -> ZoneLearn:
+    """Cada 5 min en invierno: media móvil (~3 h) de (temperatura - consigna) mientras el horario de la zona está en confort."""
+    if temp is None or setpoint is None or not in_schedule:
+        return z
+    err = temp - setpoint
+    if abs(err) > ERR_REJECT:
+        return z
+    return _replace(z, err_ema=_clamp(round(z.err_ema + ERR_ALPHA * (err - z.err_ema), 2), -10, 10))
+
+
+def init_curve(z: ZoneLearn, slope: float, offset: float) -> ZoneLearn:
+    """Primera vez: la curva de la zona parte de la que ya tenía (acotada a los límites del suelo radiante)."""
+    if z.slope is not None and z.offset is not None:
+        return z
+    return _replace(z, slope=_clamp(slope, SLOPE_MIN, SLOPE_MAX), offset=_clamp(offset, OFFSET_MIN, OFFSET_MAX))
+
+
+def autocalibrate(z: ZoneLearn, in_schedule: bool) -> tuple[ZoneLearn, bool]:
+    """Cada 6 h: frío medio sube la curva, calor medio la baja, dentro de ±0,4 °C no se toca. Devuelve (zona, ¿cambió?)."""
+    if z.slope is None or z.offset is None:
+        return z, False
+    paso = 0 if not in_schedule else (1 if z.err_ema < -ERR_DEADBAND else (-1 if z.err_ema > ERR_DEADBAND else 0))
+    s_new = round(_clamp(z.slope + SLOPE_STEP * paso, SLOPE_MIN, SLOPE_MAX), 2)
+    n_new = round(_clamp(z.offset + OFFSET_STEP * paso, OFFSET_MIN, OFFSET_MAX), 1)
+    if paso == 0 or (s_new == z.slope and n_new == z.offset):
+        return z, False
+    return _replace(z, slope=s_new, offset=n_new, adjustments=min(z.adjustments + 1, CYCLES_MAX)), True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Inercia (suelo radiante): cuánto tarda una zona en llegar a la consigna tras subirla
+# ---------------------------------------------------------------------------------------------------------------
+def inertia_start(z: ZoneLearn, temp: float, setpoint: float, now_ts: float) -> ZoneLearn:
+    """Se ha subido la consigna en invierno. Si la zona ya está en ella, no hay nada que medir."""
+    if temp >= setpoint:
+        return z
+    return _replace(z, inertia_pending=True, inertia_t0=_clamp(temp, 0, TEMP_MAX), inertia_ts0=float(now_ts))
+
+
+def inertia_check(z: ZoneLearn, temp: float, setpoint: float, now_ts: float) -> ZoneLearn:
+    """La zona llega a la consigna: media móvil 7/8 de minutos por grado. A las 8 h sin llegar, se abandona."""
+    if not z.inertia_pending:
+        return z
+    if temp >= setpoint:
+        minutes = (now_ts - z.inertia_ts0) / 60
+        degrees = temp - z.inertia_t0
+        z = _replace(z, inertia_pending=False)
+        if degrees > INERTIA_MIN_DEGREES:
+            return _replace(z, inertia_hs=_clamp(round((z.inertia_hs * 7 + round(minutes / degrees)) / 8), 0, 100000))
+        return z
+    if now_ts - z.inertia_ts0 >= INERTIA_TIMEOUT_S:
+        return _replace(z, inertia_pending=False)
+    return z

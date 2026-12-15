@@ -45,10 +45,25 @@ MON_COND = _MON["actions"][1]["repeat"]["sequence"][0]["then"][2]["if"][0]["valu
 MON_VARS_B = _MON["actions"][1]["repeat"]["sequence"][0]["then"][2]["then"][0]["variables"]
 ALPHA_YAML = _END["actions"][0]["variables"]["alpha"]
 
+_auto_doc = yaml.safe_load((FIX / "calefaccion_autonomia.yaml").read_text(encoding="utf-8"))
+_AUTONOMY = {a["id"]: a for a in _auto_doc["automation"]}
+_EMA = _AUTONOMY["curva_error_confort_ema"]
+EMA_ALPHA = _EMA["variables"]["alpha"]
+EMA_VARS = _EMA["actions"][0]["repeat"]["sequence"][0]["variables"]
+EMA_COND = _EMA["actions"][0]["repeat"]["sequence"][1]["if"][0]["value_template"]
+EMA_VALUE = _EMA["actions"][0]["repeat"]["sequence"][1]["then"][0]["data"]["value"]
+_CAL = _AUTONOMY["cerebro_autonomia_autocalibrar_curva"]
+CAL_SEQ = _CAL["actions"][0]["repeat"]["sequence"]
+CAL_VARS_A, CAL_VARS_B, CAL_COND = CAL_SEQ[0]["variables"], CAL_SEQ[1]["variables"], CAL_SEQ[2]["if"][0]["value_template"]
+CAL_SLOPE, CAL_OFFSET = CAL_SEQ[2]["then"][0]["data"]["value"], CAL_SEQ[2]["then"][1]["data"]["value"]
+_INERTIA = _AUTO["1778528368073"]
+IN_THEN = _INERTIA["actions"][2]["then"]
+IN_VARS, IN_COND, IN_VALUE = IN_THEN[0]["variables"], IN_THEN[1]["if"][0]["value_template"], IN_THEN[1]["then"][0]["data"]["value"]
+
 
 def render(hass, tpl, ctx: dict):
     """Renderiza una plantilla con el contexto de variables de la automatización."""
-    if not isinstance(tpl, str) or "{{" not in tpl:
+    if not isinstance(tpl, str) or ("{{" not in tpl and "{%" not in tpl):
         return tpl
     return Template(tpl, hass).async_render(variables=ctx, parse_result=True)
 
@@ -160,6 +175,107 @@ async def run_golden(n: int = 400, seed: int = 20261215, tamper: bool = False) -
                 if bad:
                     count["bad"].append(("monitor", i, winter, temp, cut, peak, m, L, z3))
     return count
+
+
+async def run_autonomy(n: int = 400, seed: int = 20261216, tamper: bool = False) -> dict:
+    rng = random.Random(seed)
+    hass = HomeAssistant(tempfile.mkdtemp())
+    c = {"ema": 0, "ema_applied": 0, "cal": 0, "cal_applied": 0, "inertia": 0, "inertia_applied": 0, "bad": []}
+    with patch.object(dt_util, "utcnow", lambda: NOW), patch.object(dt_util, "now", lambda time_zone=None: NOW):
+        for i in range(n):
+            # --- error de confort (media móvil) ---
+            temp = rng.choice([None, None, pick(rng, 12, 30, 1)] + [pick(rng, 18, 24, 1)] * 6)
+            sp = rng.choice([None] + [pick(rng, 16, 26, 1)] * 9)
+            prev, in_sched = pick(rng, -3, 3, 2), rng.random() < 0.7
+            hass.states.async_remove("sensor.modbus_roth_z1_temperatura_actual"); hass.states.async_remove("number.modbus_roth_z1_setpoint")
+            if temp is not None:
+                put(hass, "sensor.modbus_roth_z1_temperatura_actual", temp)
+            if sp is not None:
+                put(hass, "number.modbus_roth_z1_setpoint", sp)
+            put(hass, "input_number.curva_err_z1_ema", prev)
+            put(hass, "schedule.horario_calefaccion_showroom", "on" if in_sched else "off")
+            ctx = {"alpha": EMA_ALPHA, "repeat": {"item": {"z": "z1", "horario": "schedule.horario_calefaccion_showroom"}}}
+            ctx = run_vars(hass, EMA_VARS, ctx)
+            applies = bool(render(hass, EMA_COND, ctx))
+            exp = render(hass, EMA_VALUE, ctx) if applies else prev
+            got = learning.error_ema(ZoneLearn(err_ema=prev), temp, sp, in_sched).err_ema
+            c["ema"] += 1; c["ema_applied"] += applies
+            if not same(got, exp + (0.01 if tamper else 0)):
+                c["bad"].append(("ema", i, temp, sp, prev, in_sched, exp, got))
+
+            # --- autocalibración ---
+            e = pick(rng, -1.2, 1.2, 2) if rng.random() < 0.85 else rng.choice([-0.4, 0.4, 0.0])
+            s0 = rng.choice([0.3, 1.2, pick(rng, 0.3, 1.2, 2), 0.6]); n0 = rng.choice([-3.0, 3.0, round(rng.uniform(-3, 3), 1), 0.0])
+            in_sched = rng.random() < 0.8
+            put(hass, "input_number.curva_err_z1_ema", e); put(hass, "input_number.curva_slope_z1", s0); put(hass, "input_number.curva_offset_z1", n0)
+            put(hass, "schedule.horario_calefaccion_showroom", "on" if in_sched else "off")
+            ctx = run_vars(hass, CAL_VARS_A, {"repeat": {"item": {"z": "z1", "horario": "schedule.horario_calefaccion_showroom"}}})
+            ctx = run_vars(hass, CAL_VARS_B, ctx)
+            applies = bool(render(hass, CAL_COND, ctx))
+            z = ZoneLearn(err_ema=e, slope=s0, offset=n0)
+            got, changed = learning.autocalibrate(z, in_sched)
+            c["cal"] += 1; c["cal_applied"] += applies
+            ok = changed == applies and (not applies or (same(got.slope, render(hass, CAL_SLOPE, ctx)) and same(got.offset, render(hass, CAL_OFFSET, ctx)) and got.adjustments == 1))
+            ok = ok and (applies or got == z)
+            if not ok:
+                c["bad"].append(("cal", i, e, s0, n0, in_sched, applies, got))
+
+            # --- inercia ---
+            t0 = pick(rng, 12, 24, 1)
+            now_t = round(t0 + rng.choice([0.2, 0.5, 0.51, 1.0, 2.5, 4.0]) + rng.uniform(-0.05, 0.05), 1)
+            secs = rng.choice([90, 600, 1800, 5400, 14400, 28000]) + rng.randint(0, 59)
+            prev_in = rng.choice([600.0, 120.0, float(rng.randint(60, 900))])
+            put(hass, "sensor.modbus_roth_z1_temperatura_actual", now_t); put(hass, "input_number.inercia_showroom_hs", prev_in)
+            ctx = {"zona": "z1", "id_hs": "showroom", "temp_inicio": t0, "hora_inicio": NOW - dt.timedelta(seconds=secs)}
+            ctx = run_vars(hass, IN_VARS, ctx)
+            applies = bool(render(hass, IN_COND, ctx))
+            zi = ZoneLearn(inertia_hs=prev_in, inertia_pending=True, inertia_t0=t0, inertia_ts0=float(NOW_TS - secs))
+            got = learning.inertia_check(zi, now_t, now_t, NOW_TS)  # la zona acaba de llegar a su consigna
+            c["inertia"] += 1; c["inertia_applied"] += applies
+            exp_in = render(hass, IN_VALUE, ctx) if applies else prev_in
+            if got.inertia_pending or not same(got.inertia_hs, exp_in):
+                c["bad"].append(("inertia", i, t0, now_t, secs, prev_in, exp_in, got.inertia_hs))
+    return c
+
+
+def _run_autonomy(**kw) -> dict:
+    return asyncio.run(run_autonomy(**kw))
+
+
+def test_error_ema_autocalibration_and_inertia_match_the_original_automations():
+    c = _run_autonomy()
+    assert not c["bad"], f"{len(c['bad'])} diferencias; la primera: {c['bad'][0]}"
+    assert c["ema_applied"] > 120 and c["cal_applied"] > 120 and c["inertia_applied"] > 100, c
+
+
+def test_the_autonomy_harness_really_detects_differences():
+    assert _run_autonomy(n=60, tamper=True)["bad"]
+
+
+def test_autonomy_constants_are_those_of_the_yaml():
+    assert learning.ERR_ALPHA == EMA_ALPHA
+    assert (learning.SLOPE_MIN, learning.SLOPE_MAX, learning.OFFSET_MIN, learning.OFFSET_MAX) == (0.3, 1.2, -3.0, 3.0)
+
+
+def test_inertia_edge_cases_and_curve_init():
+    z = ZoneLearn()
+    # ya estaba en la consigna: no hay nada que medir
+    assert not learning.inertia_start(z, 21.0, 21.0, 1000).inertia_pending
+    z = learning.inertia_start(z, 18.0, 21.0, 1000)
+    assert z.inertia_pending and z.inertia_t0 == 18.0
+    # ocho horas sin llegar: se abandona sin cambiar nada
+    assert not learning.inertia_check(z, 19.0, 21.0, 1000 + 8 * 3600).inertia_pending
+    assert learning.inertia_check(z, 19.0, 21.0, 1000 + 8 * 3600).inertia_hs == 600.0
+    # sube menos de medio grado: se cierra sin aprender
+    z2 = learning.inertia_check(learning.inertia_start(ZoneLearn(), 20.6, 21.0, 0), 21.0, 21.0, 600)
+    assert not z2.inertia_pending and z2.inertia_hs == 600.0
+    # la curva parte de la que ya tenia, acotada, y no se reinicializa
+    c = learning.init_curve(ZoneLearn(), 5.0, -9.0)
+    assert (c.slope, c.offset) == (1.2, -3.0)
+    assert learning.init_curve(c, 0.6, 0.0) == c
+    # sin inicializar o fuera de horario, no calibra
+    assert learning.autocalibrate(ZoneLearn(err_ema=-2), True) == (ZoneLearn(err_ema=-2), False)
+    assert learning.autocalibrate(learning.init_curve(ZoneLearn(err_ema=-2), 0.6, 0.0), False)[1] is False
 
 
 def _run(**kw) -> dict:

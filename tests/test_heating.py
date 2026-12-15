@@ -645,6 +645,161 @@ def test_stored_learning_is_never_trusted_blindly():
     assert learning.ZoneLearn.from_dict("basura") == learning.ZoneLearn() and learning.ZoneLearn.from_dict(None) == learning.ZoneLearn()
 
 
+class _Ev:
+    """Estado con atributos, como el que llega en un evento de cambio de estado."""
+
+    def __init__(self, state, **attrs):
+        self.state, self.attributes = state, attrs
+
+
+async def _autonomy_in_shadow():
+    import datetime as dtm
+    from unittest.mock import patch
+
+    from homeassistant.util import dt as dt_util
+
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    cfg = _learn_cfg(schedule="schedule.s", slope_value=0.6, offset_value=0.0)
+    await sh.async_set_config(cfg)
+    put = lambda eid, v: hass.states.async_set(eid, v)  # noqa: E731
+    put("switch.caldera", "off"); put("sensor.t", "19.0"); put("number.s", "21.0"); put("schedule.s", "on")
+    t0 = 1_800_000_000
+
+    # --- error de confort: cada 5 min, una vez ---
+    with patch.object(heating.time, "time", lambda: t0):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").err_ema == -0.06, sh._learn_of("Sala")           # 0 + 0,03 * (-2 - 0)
+    with patch.object(heating.time, "time", lambda: t0 + 60):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").err_ema == -0.06, "antes de 5 min no vuelve a medir"
+    put("schedule.s", "off")
+    with patch.object(heating.time, "time", lambda: t0 + 400):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").err_ema == -0.06, "fuera de horario no mide"
+    put("schedule.s", "on")
+
+    # --- autocalibración: solo a las 00:07/06:07/12:07/18:07, una vez por franja ---
+    sh.learn["Sala"] = learning_zone(err_ema=-0.9)
+    def at(h, m):
+        return dtm.datetime(2026, 12, 15, h, m, tzinfo=dtm.UTC)
+    for h, m, expect in ((9, 7, 0), (12, 8, 0), (12, 7, 1)):
+        with patch.object(dt_util, "now", lambda tz=None, _h=h, _m=m: at(_h, _m)), patch.object(heating.time, "time", lambda: t0 + 3600):
+            sh._monitor_tick()
+        assert sh._learn_of("Sala").adjustments == expect, (h, m, sh._learn_of("Sala"))
+    z = sh._learn_of("Sala")
+    assert (z.slope, z.offset) == (0.65, 0.5), z   # parte de 0,6 / 0 y sube un paso por tener frío
+    assert sh.last_autocal["zones"]["Sala"]["slope"] == [0.6, 0.65]
+    with patch.object(dt_util, "now", lambda tz=None: at(12, 7)), patch.object(heating.time, "time", lambda: t0 + 3700):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").adjustments == 1, "la misma franja no se calibra dos veces"
+    # la curva calibrada gobierna donde no hay entidad enlazada
+    seen = []
+    real = heating.brain.decide
+    def spy(zones, plant, params):
+        seen.append(zones); return real(zones, plant, params)
+    cfg_v = heating.validate_config(cfg)
+    with patch.object(heating.brain, "decide", spy):
+        heating.evaluate(cfg_v, sh._get, t0, PARAMS, sh.learn)
+    assert (seen[0][0].slope, seen[0][0].offset) == (0.65, 0.5)
+    # con las puertas cerradas, no calibra
+    sh.learn["Sala"] = learning_zone(err_ema=-0.9)
+    await sh.async_set_config(_learn_cfg(schedule="schedule.s", extras={"curve_autocal": "input_boolean.cal"}))
+    put("input_boolean.cal", "off")
+    with patch.object(dt_util, "now", lambda tz=None: at(18, 7)), patch.object(heating.time, "time", lambda: t0 + 99999):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").slope is None and sh._learn_of("Sala").adjustments == 0
+    # en verano no calibra ni mide el error
+    await sh.async_set_config(_learn_cfg(schedule="schedule.s", season="summer"))
+    with patch.object(dt_util, "now", lambda tz=None: at(0, 7)), patch.object(heating.time, "time", lambda: t0 + 200000):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").slope is None
+    await sh.async_close()
+
+
+def learning_zone(**kw):
+    from custom_components.casa_panel import learning
+    return learning.ZoneLearn(**kw)
+
+
+def test_the_shadow_measures_comfort_error_and_calibrates_the_curve():
+    asyncio.run(_autonomy_in_shadow())
+
+
+async def _inertia_in_shadow():
+    from unittest.mock import patch
+
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    await sh.async_set_config(_learn_cfg())
+    put = lambda eid, v: hass.states.async_set(eid, v)  # noqa: E731
+    put("switch.caldera", "off"); put("sensor.t", "19.0"); put("number.s", "21.0")
+    t0 = 1_800_000_000
+    # subir la consigna empieza la medición; bajarla o dejarla igual no
+    with patch.object(heating.time, "time", lambda: t0):
+        sh._setpoint_changed("number.s", _Ev("21"), _Ev("20"))
+        sh._setpoint_changed("number.s", _Ev("21"), _Ev("21"))
+        sh._setpoint_changed("number.s", _Ev("unavailable"), _Ev("22"))
+        sh._setpoint_changed("number.otra", _Ev("20"), _Ev("22"))
+        assert not sh._learn_of("Sala").inertia_pending
+        sh._setpoint_changed("number.s", _Ev("21"), _Ev("22"))
+    z = sh._learn_of("Sala")
+    assert z.inertia_pending and z.inertia_t0 == 19.0 and z.inertia_ts0 == t0
+    # la zona llega a la consigna (22) tras 90 min y 3 grados: 30 min por grado; media 7/8 con los 600 de partida
+    with patch.object(heating.time, "time", lambda: t0):
+        put("number.s", "22")  # el oyente real de la consigna también arranca la medición (los avisos @callback son síncronos)
+    put("sensor.t", "21.9")
+    with patch.object(heating.time, "time", lambda: t0 + 3000):
+        sh._monitor_tick()
+    assert sh._learn_of("Sala").inertia_pending
+    put("sensor.t", "22.0")
+    with patch.object(heating.time, "time", lambda: t0 + 5400):
+        sh._monitor_tick()
+    z = sh._learn_of("Sala")
+    assert not z.inertia_pending and z.inertia_hs == round((600 * 7 + round(90 / 3)) / 8) == 529, z
+    # un termostato (climate) también sirve como consigna
+    hass.states.async_set("climate.sala", "heat", {"temperature": 22.0, "current_temperature": 19.0})
+    await sh.async_set_config(_learn_cfg(extras={}))
+    sh.cfg["zones"][0].update(setpoint="climate.sala", temp="climate.sala")
+    with patch.object(heating.time, "time", lambda: t0):
+        sh._setpoint_changed("climate.sala", _Ev("heat", temperature=21.0), _Ev("heat", temperature=22.0))
+    assert sh._learn_of("Sala").inertia_pending
+    await sh.async_close()
+
+
+def test_the_shadow_measures_floor_inertia_after_a_setpoint_rise():
+    asyncio.run(_inertia_in_shadow())
+
+
+async def _autonomy_persistence_and_import():
+    hass = HomeAssistant(tempfile.mkdtemp())
+    sh = heating.Shadow(hass)
+    zone = {"err_ema": "input_number.e", "slope": "input_number.sl", "offset": "input_number.of", "inertia": "input_number.i"}
+    await sh.async_set_config(_learn_cfg(**zone))
+    for k, v in {"input_number.e": "-0.33", "input_number.sl": "0.85", "input_number.of": "1.5", "input_number.i": "420"}.items():
+        hass.states.async_set(k, v)
+    assert (await sh.async_import_learning()) == {"Sala": ["err_ema", "inertia_hs", "offset", "slope"]}
+    z = sh._learn_of("Sala")
+    assert (z.err_ema, z.slope, z.offset, z.inertia_hs) == (-0.33, 0.85, 1.5, 420.0), z
+    await sh.async_close()
+    sh2 = heating.Shadow(hass)
+    await sh2.async_load()
+    z = sh2._learn_of("Sala")
+    assert (z.err_ema, z.slope, z.offset, z.inertia_hs) == (-0.33, 0.85, 1.5, 420.0), "sobrevive a un reinicio"
+    await sh2.async_close()
+
+
+def test_autonomy_values_import_and_survive_a_restart():
+    asyncio.run(_autonomy_persistence_and_import())
+
+
+def test_stored_curve_values_are_bounded():
+    from custom_components.casa_panel import learning
+    z = learning.ZoneLearn.from_dict({"slope": 9, "offset": -9, "err_ema": 99, "inertia_hs": -5, "adjustments": "x"})
+    assert (z.slope, z.offset, z.err_ema, z.inertia_hs, z.adjustments) == (1.2, -3.0, 10.0, 0.0, 0), z
+    assert learning.ZoneLearn.from_dict({"slope": None}).slope is None
+
+
 if __name__ == "__main__":
     import sys
 

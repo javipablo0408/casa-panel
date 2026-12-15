@@ -976,7 +976,7 @@ class CasaPanel extends HTMLElement {
   _htTabZones() {
     const S = this._htS, st = S.st;
     const Z = { temp: "Temperatura", setpoint: "Consigna", overshoot: "Overshoot aprendido", lag: "Adelanto de precalentado (min)", occupied: "Zona en uso", schedule: "Horario",
-      ramp_up: "Rampa de subida", ramp_down: "Rampa de bajada aprendida", cycles: "Ciclos aprendidos", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje" };
+      ramp_up: "Rampa de subida", ramp_down: "Rampa de bajada aprendida", cycles: "Ciclos aprendidos", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje", err_ema: "Error de confort medio", inertia: "Inercia (min por grado)" };
     const V = { slope_value: "Pendiente de la curva", offset_value: "Offset de la curva" };
     const zones = (S.cfg.zones || []).map((z, i) => {
       const req = Object.entries(st.zone_fields).filter(([, f]) => f.required), opt = Object.entries(st.zone_fields).filter(([, f]) => !f.required);
@@ -1016,7 +1016,7 @@ class CasaPanel extends HTMLElement {
       cands.sort((a, b) => a.length - b.length); const tmp = cands[0]; taken.add(tmp);
       const zt = stem.length ? stem[stem.length - 1] : "";
       const fields = { temp: tmp, setpoint: sp };
-      const PAT = { overshoot: /overshoot/, lag: /lag|preheat|precal/, occupied: /en_uso|ocup|occupied|presenc/, ramp_up: /rampa_subida|ramp_up|rampa(?!_bajada)/, ramp_down: /rampa_bajada|ramp_down/, cycles: /ciclos_aprendidos|learned_cycles|cycles_learned/, slope: /slope|pendiente/, offset: /offset/ };
+      const PAT = { overshoot: /overshoot/, lag: /lag|preheat|precal/, occupied: /en_uso|ocup|occupied|presenc/, ramp_up: /rampa_subida|ramp_up|rampa(?!_bajada)/, ramp_down: /rampa_bajada|ramp_down/, err_ema: /err.*ema|error.*confort/, inertia: /inercia.*hs|inertia/, cycles: /ciclos_aprendidos|learned_cycles|cycles_learned/, slope: /slope|pendiente/, offset: /offset/ };
       for (const [k, re] of Object.entries(PAT)) {
         const doms = (fieldsDef[k] || {}).domains || [];
         const m = ids.find((id) => !used.has(id) && doms.includes(id.split(".")[0]) && re.test(id) && zt && (toks(id).includes(zt) || startsWith(toks(id), stem)));
@@ -1037,7 +1037,7 @@ class CasaPanel extends HTMLElement {
   _htTabData() {
     const S = this._htS, st = S.st, cfg = S.cfg;
     const X = { winter: "Modo invierno (encendido = invierno)", learning: "Aprendizaje térmico activo", occupancy_learning: "Aprendizaje por ocupación activo", restart_block: "Bloqueo de rearranque de la máquina",
-      machine_schedule: "Horario de la máquina", outdoor_forecast: "Temperatura exterior prevista a 3 h", curve_enabled: "Curva de impulsión activada", curve_value: "Impulsión que calcula tu automatización",
+      machine_schedule: "Horario de la máquina", outdoor_forecast: "Temperatura exterior prevista a 3 h", curve_enabled: "Curva de impulsión activada", curve_autocal: "Autocalibración de la curva activada", curve_value: "Impulsión que calcula tu automatización",
       applied_ts: "Hora de la última consigna escrita", curve_gain: "Curva · ganancia", curve_boost: "Curva · refuerzo de fase", curve_min_winter: "Curva · mínimo invierno", curve_max_winter: "Curva · máximo invierno",
       curve_min_summer: "Curva · mínimo verano", curve_max_summer: "Curva · máximo verano" };
     return `<p class="muted">Entidades de la instalación que el cerebro puede leer. Todas son opcionales: si no enlazas una, usa el valor de la pestaña «Algoritmo» o su valor por defecto. Sirven sobre todo para comparar con una automatización que ya tengas funcionando.</p>
@@ -1099,18 +1099,20 @@ class CasaPanel extends HTMLElement {
   _htLearnHtml() {
     const S = this._htS, LR = S && S.st && S.st.learning; if (!LR) return "";
     const f = (v, d = 2) => (v == null ? "—" : String(Math.round(v * 10 ** d) / 10 ** d));
-    const NAMES = { overshoot: "Overshoot (°C)", lag_min: "Adelanto de precalentado (min)", ramp_up: "Rampa de subida (°C/h)", ramp_down: "Rampa de bajada (°C/h)", cycles: "Ciclos aprendidos" };
+    const NAMES = { overshoot: "Overshoot (°C)", lag_min: "Adelanto de precalentado (min)", ramp_up: "Rampa de subida (°C/h)", ramp_down: "Rampa de bajada (°C/h)", cycles: "Ciclos aprendidos", err_ema: "Error de confort medio (°C)", slope: "Curva · pendiente", offset: "Curva · offset", adjustments: "Ajustes de la curva", inertia_hs: "Inercia (min por grado)" };
     const zones = Object.entries(LR.zones || {});
     const rows = zones.map(([name, z]) => `<div class="card" style="margin-bottom:8px"><b>${esc(name)}</b>
       <div class="htgrid" style="margin-top:6px">${Object.keys(NAMES).map((k) => {
         const own = z.learned[k], h = z.helpers[k], diff = h != null && own != null && Math.abs(own - h) > 0.05 * Math.max(1, Math.abs(h));
-        return `<div><div class="muted">${NAMES[k]}</div><div style="font-size:17px">${f(own, k === "cycles" ? 0 : 2)}${h != null ? ` <small class="${diff ? "warn" : "muted"}">tus helpers: ${f(h, k === "cycles" ? 0 : 2)}</small>` : ""}</div></div>`;
+        return `<div><div class="muted">${NAMES[k]}</div><div style="font-size:17px">${f(own, k === "cycles" || k === "adjustments" || k === "inertia_hs" ? 0 : 2)}${h != null ? ` <small class="${diff ? "warn" : "muted"}">tus helpers: ${f(h, k === "cycles" || k === "inertia_hs" ? 0 : 2)}</small>` : ""}</div></div>`;
       }).join("")}</div>
       <small class="muted">${z.learned.measuring ? "Midiendo overshoot ahora. " : ""}${z.learned.cycle_active ? "Ciclo de calentamiento en curso. " : ""}${z.uses.overshoot === "entity" ? "El cerebro usa tus helpers; el aprendizaje propio corre en paralelo." : "El cerebro usa este aprendizaje propio."}</small></div>`).join("");
+    const ac = LR.autocal || {}, last = ac.last && ac.last.zones ? Object.entries(ac.last.zones).map(([n, v]) => `${esc(n)}: pendiente ${v.slope[0]} → ${v.slope[1]}, offset ${v.offset[0]} → ${v.offset[1]} (error medio ${v.err})`).join(" · ") : "";
+    const autocal = `<p class="muted" style="margin:8px 0 0">Autocalibración de la curva: ${ac.enabled ? "activa (a las 00:07, 06:07, 12:07 y 18:07, solo en invierno; con frío medio sube la curva, con calor la baja, y dentro de ±0,4 °C no la toca)" : "apagada por la entidad «Autocalibración de la curva activada» o «Curva de impulsión activada»"}.${last ? ` Último ajuste: ${last}.` : ""} El cerebro usa la curva calibrada donde la zona no tiene enlazada la suya.</p>`;
     const canImport = zones.some(([, z]) => Object.keys(z.helpers).length);
     return `<h2>Aprendizaje térmico</h2>
       <p class="muted" style="margin:0 0 8px">Casa Panel aprende por su cuenta, sin helpers, el overshoot, el adelanto de precalentado y las rampas de cada zona: empieza un ciclo cuando se enciende la demanda y lo cierra cuando se apaga. ${LR.can_run ? "" : "<b class=\"warn\">No puede aprender: falta enlazar la entidad «Zona de la máquina» (rol de la pestaña Máquina), que marca el inicio y el fin de cada ciclo.</b> "}${LR.enabled ? "" : "El aprendizaje está apagado por la entidad «Aprendizaje térmico activo»."}</p>
-      ${rows || `<p class="muted">Añade zonas para ver lo que se aprende.</p>`}
+      ${rows || `<p class="muted">Añade zonas para ver lo que se aprende.</p>`}${autocal}
       ${canImport ? `<div class="row"><button class="btn" data-act="htimport">Importar lo aprendido por mis helpers</button><small class="muted">Copia sus valores actuales para no empezar de cero. Es seguro repetirlo.</small></div>` : ""}`;
   }
 

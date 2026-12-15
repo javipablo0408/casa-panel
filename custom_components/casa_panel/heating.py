@@ -40,6 +40,8 @@ ZONE_FIELDS: dict[str, tuple[tuple[str, ...], bool]] = {
     # valores aprendidos por tus automatizaciones: sirven para importarlos y para comparar con el aprendizaje propio
     "ramp_down": (("input_number", "number", "sensor"), False),
     "cycles": (("input_number", "number", "sensor"), False),
+    "err_ema": (("input_number", "number", "sensor"), False),
+    "inertia": (("input_number", "number", "sensor"), False),
 }
 # entidades de la instalación que no son de la máquina ni de una zona
 EXTRAS: dict[str, tuple[str, ...]] = {
@@ -50,6 +52,7 @@ EXTRAS: dict[str, tuple[str, ...]] = {
     "machine_schedule": ("schedule",),
     "outdoor_forecast": ("sensor", "input_number", "number"),
     "curve_enabled": ("input_boolean", "binary_sensor", "switch"),
+    "curve_autocal": ("input_boolean", "binary_sensor", "switch"),
     "curve_value": ("sensor", "input_number", "number"),
     "applied_ts": ("input_number", "sensor", "number"),
     "curve_gain": ("input_number", "number"),
@@ -340,7 +343,8 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
             occupied=on(z.get("occupied")),
             learning_cycle=on(z["cycle"]) if z.get("cycle") else (lz.cycle_active if lz else False),
             ramp_up=num(z["ramp_up"], "", 0) if z.get("ramp_up") else (lz.ramp_up if lz else 0.0),
-            slope=num(z.get("slope"), "", z.get("slope_value", 0.6)), offset=num(z.get("offset"), "", z.get("offset_value", 0.0)),
+            slope=num(z["slope"], "", 0.6) if z.get("slope") else (lz.slope if lz and lz.slope is not None else z.get("slope_value", 0.6)),
+            offset=num(z["offset"], "", 0.0) if z.get("offset") else (lz.offset if lz and lz.offset is not None else z.get("offset_value", 0.0)),
         )
         zones.append(brain.Zone(**base, mins_to_start=brain.minutes_to_next(nxt_state or "", _ts(nxt_attrs.get("next_event")), now_ts)))
         zones_curve.append(brain.Zone(**base))
@@ -475,6 +479,9 @@ class Shadow:
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
         self.rev = 0  # sube con cada configuración guardada: sirve para detectar guardados sobre datos viejos
         self.learn: dict[str, learning.ZoneLearn] = {}  # aprendizaje térmico por zona (estado propio)
+        self._last_ema = 0.0      # última vez que se midió el error de confort
+        self._autocal_slot = None  # franja de 6 h en la que ya se calibró la curva
+        self.last_autocal: dict[str, Any] | None = None  # último ajuste de la curva (para mostrarlo)
         self.stats = Stats()
         self.last: dict[str, Any] | None = None
         self.last_cmp: dict[str, Any] | None = None
@@ -543,6 +550,9 @@ class Shadow:
         zone_call = self.cfg["roles"].get("zone_call")
         if zone_call:  # la demanda de las zonas marca el inicio y el fin de cada ciclo de aprendizaje
             self._unsub.append(async_track_state_change_event(self.hass, [zone_call], _demand))
+        sp_ents = sorted({z["setpoint"] for z in self.cfg["zones"]})
+        if sp_ents:  # una subida de consigna en invierno empieza una medición de inercia
+            self._unsub.append(async_track_state_change_event(self.hass, sp_ents, lambda ev: self._setpoint_changed(ev.data["entity_id"], ev.data.get("old_state"), ev.data.get("new_state"))))
         self._unsub.append(async_track_time_interval(self.hass, _minute, dt.timedelta(seconds=60)))
         self.run_once()
 
@@ -621,32 +631,118 @@ class Shadow:
             self._store.async_delay_save(self._data, 10)
 
     def _monitor_tick(self) -> None:
+        """Cada minuto: monitor de overshoot, inercia pendiente, error de confort (5 min) y autocalibración (cada 6 h)."""
         if self.cfg["mode"] != "shadow" or not self.learning_enabled():
             return
         now, winter, changed = time.time(), self._winter(), False
         for z in self.cfg["zones"]:
             cur = self._learn_of(z["name"])
-            if not cur.measuring:
+            temp = self._value(z["temp"], "current_temperature")
+            if temp is None:
+                continue
+            nxt = learning.monitor(cur, temp, winter, now) if cur.measuring else cur
+            if nxt.inertia_pending:
+                sp = self._value(z["setpoint"], "temperature")
+                if sp is not None:
+                    nxt = learning.inertia_check(nxt, temp, sp, now)
+            if nxt != cur:
+                self.learn[z["name"]] = nxt
+                changed = True
+        changed |= self._error_tick(now, winter)
+        changed |= self._autocal_tick(winter)
+        if changed:
+            self._store.async_delay_save(self._data, 10)
+
+    def _in_schedule(self, z: dict[str, Any]) -> bool:
+        """Sin horario enlazado, la zona se considera siempre en confort (el YAML original exigía el horario encendido)."""
+        sched = z.get("schedule")
+        return True if not sched else self._get(sched)[0] == "on"
+
+    def _error_tick(self, now: float, winter: bool) -> bool:
+        if not winter or now - self._last_ema < 300:
+            return False
+        self._last_ema, changed = now, False
+        for z in self.cfg["zones"]:
+            cur = self._learn_of(z["name"])
+            nxt = learning.error_ema(cur, self._value(z["temp"], "current_temperature"), self._value(z["setpoint"], "temperature"), self._in_schedule(z))
+            if nxt != cur:
+                self.learn[z["name"]] = nxt
+                changed = True
+        return changed
+
+    def _gate(self, name: str) -> bool:
+        ent = self.cfg["extras"].get(name)
+        return True if not ent else self._get(ent)[0] == "on"
+
+    def _autocal_tick(self, winter: bool) -> bool:
+        """A las 00:07, 06:07, 12:07 y 18:07 (como el YAML original), con la curva propia activada."""
+        from homeassistant.util import dt as dt_util
+
+        local = dt_util.now()
+        if local.minute != 7 or local.hour % 6 != 0:
+            return False
+        slot = (local.date(), local.hour)
+        if slot == self._autocal_slot:
+            return False
+        self._autocal_slot = slot
+        if not (winter and self._gate("curve_autocal") and self._gate("curve_enabled")):
+            return False
+        changed, steps = False, {}
+        for z in self.cfg["zones"]:
+            cur = self._learn_of(z["name"])
+            if cur.slope is None:  # primera vez: parte de la curva que la zona ya tenía
+                base_s = self._value(z.get("slope")) if z.get("slope") else z.get("slope_value", 0.6)
+                base_o = self._value(z.get("offset")) if z.get("offset") else z.get("offset_value", 0.0)
+                cur = learning.init_curve(cur, 0.6 if base_s is None else base_s, 0.0 if base_o is None else base_o)
+                self.learn[z["name"]] = cur
+                changed = True
+            nxt, moved = learning.autocalibrate(cur, self._in_schedule(z))
+            if moved:
+                self.learn[z["name"]] = nxt
+                steps[z["name"]] = {"slope": [cur.slope, nxt.slope], "offset": [cur.offset, nxt.offset], "err": cur.err_ema}
+                changed = True
+        if steps:
+            self.last_autocal = {"ts": time.time(), "zones": steps}
+        return changed
+
+    def _setpoint_changed(self, eid: str, old, new) -> None:
+        """Una subida de consigna en invierno empieza a medir cuánto tarda la zona en alcanzarla."""
+        if self.cfg["mode"] != "shadow" or old is None or new is None or old.state in BAD or new.state in BAD or not self.learning_enabled() or not self._winter():
+            return
+        attr = "temperature" if eid.startswith("climate.") else None
+        try:
+            before = float(old.attributes.get(attr) if attr else old.state)
+            after = float(new.attributes.get(attr) if attr else new.state)
+        except (TypeError, ValueError):
+            return
+        if not (math.isfinite(before) and math.isfinite(after)) or after <= before:
+            return
+        now, changed = time.time(), False
+        for z in self.cfg["zones"]:
+            if z["setpoint"] != eid:
                 continue
             temp = self._value(z["temp"], "current_temperature")
             if temp is None:
                 continue
-            nxt = learning.monitor(cur, temp, winter, now)
+            cur = self._learn_of(z["name"])
+            nxt = learning.inertia_start(cur, temp, after, now)
             if nxt != cur:
                 self.learn[z["name"]] = nxt
                 changed = True
         if changed:
             self._store.async_delay_save(self._data, 10)
 
-    _HELPER_FIELDS = (("overshoot", "overshoot"), ("lag_min", "lag"), ("ramp_up", "ramp_up"), ("ramp_down", "ramp_down"), ("cycles", "cycles"))
+    _HELPER_FIELDS = (("overshoot", "overshoot"), ("lag_min", "lag"), ("ramp_up", "ramp_up"), ("ramp_down", "ramp_down"), ("cycles", "cycles"),
+                      ("err_ema", "err_ema"), ("slope", "slope"), ("offset", "offset"), ("inertia_hs", "inertia"))
 
     def learning_status(self) -> dict[str, Any]:
         zones = {}
         for z in self.cfg["zones"]:
             helpers = {k: v for k, f in self._HELPER_FIELDS if (v := self._value(z.get(f))) is not None}
             zones[z["name"]] = {"learned": self._learn_of(z["name"]).to_dict(), "helpers": helpers,
-                                "uses": {k: ("entity" if z.get(f) else "own") for k, f in self._HELPER_FIELDS[:3]}}
-        return {"enabled": self.learning_enabled(), "can_run": bool(self.cfg["roles"].get("zone_call")), "zones": zones}
+                                "uses": {k: ("entity" if z.get(f) else "own") for k, f in (self._HELPER_FIELDS[:3] + self._HELPER_FIELDS[6:8])}}
+        return {"enabled": self.learning_enabled(), "can_run": bool(self.cfg["roles"].get("zone_call")), "zones": zones,
+                "autocal": {"enabled": self._gate("curve_autocal") and self._gate("curve_enabled"), "last": self.last_autocal}}
 
     async def async_import_learning(self) -> dict[str, list[str]]:
         """Copia a Casa Panel lo que tus automatizaciones ya han aprendido (los helpers enlazados), para no empezar de cero."""

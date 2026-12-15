@@ -1,0 +1,191 @@
+# =============================================================================
+# CALEFACCION · AUTONOMIA Y ESTACION
+#   - (El cambio invierno/verano es SOLO manual: se retiro el cambio automatico por Tao)
+#   - Aplicar el modo de estacion a la Haier y al Roth master
+#   - Auto-calibracion de la curva (slope / offset) segun el error de confort medido
+#   - Watchdog que mantiene encendidos aprendizaje y curva
+# =============================================================================
+input_number:
+  curva_err_z1_ema:
+    name: "Error confort Z1 (media movil)"
+    min: -10
+    max: 10
+    step: 0.01
+    initial: 0
+    unit_of_measurement: "°C"
+    mode: box
+  curva_err_z2_ema:
+    name: "Error confort Z2 (media movil)"
+    min: -10
+    max: 10
+    step: 0.01
+    initial: 0
+    unit_of_measurement: "°C"
+    mode: box
+
+input_boolean:
+  curva_zonas_inicializadas:
+    name: "Curvas por zona inicializadas"
+    icon: mdi:check-circle-outline
+
+automation:
+  # Antes eran dos automatizaciones (Activar Invierno / Activar Verano)
+  - id: temporada_aplicar_modo
+    alias: "Autonomia · Aplicar modo de estacion a Haier y Roth"
+    description: "Cuando cambia modo_invierno, pone Calefaccion o Refrigeracion en la Haier y el Roth master."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.modo_invierno
+        to: ["on", "off"]
+    variables:
+      invierno: "{{ trigger.to_state.state == 'on' }}"
+    actions:
+      - action: select.select_option
+        target: {entity_id: select.haier_r290_modo_operacion}
+        data: {option: "{{ 'Calefaccion' if invierno else 'Enfriamiento' }}"}
+      - action: select.select_option
+        target: {entity_id: select.modbus_roth_master_modo_calefaccion_refrigeracion}
+        data: {option: "{{ 'Calefaccion' if invierno else 'Refrigeracion' }}"}
+
+  - id: curva_error_confort_ema
+    alias: "Autonomia · Medir error de confort (media movil)"
+    description: >-
+      Cada 5 min, si es invierno y el horario de la zona esta en confort, actualiza la media
+      movil (~3 h) de (temperatura - consigna) de Z1 y Z2. Lecturas fuera de +-4 °C se
+      descartan (sensor erroneo). Es la señal que usa la auto-calibracion.
+    mode: single
+    triggers:
+      - {trigger: time_pattern, minutes: "/5"}
+    conditions:
+      - {condition: state, entity_id: input_boolean.modo_invierno, state: "on"}
+    variables:
+      alpha: 0.03
+      zonas:
+        - {z: z1, horario: schedule.horario_calefaccion_showroom}
+        - {z: z2, horario: schedule.horario_calefaccion_bano}
+    actions:
+      - repeat:
+          for_each: "{{ zonas }}"
+          sequence:
+            - variables:
+                z: "{{ repeat.item.z }}"
+                temp: "{{ states('sensor.modbus_roth_' ~ z ~ '_temperatura_actual') | float(none) }}"
+                cons: "{{ states('number.modbus_roth_' ~ z ~ '_setpoint') | float(none) }}"
+                err: "{{ (temp - cons) if (temp is not none and cons is not none) else none }}"
+                prev: "{{ states('input_number.curva_err_' ~ z ~ '_ema') | float(0) }}"
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ is_state(repeat.item.horario, 'on') and err is not none and err | abs <= 4 }}
+              then:
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.curva_err_{{ z }}_ema"}
+                  data: {value: "{{ (prev + alpha * (err - prev)) | round(2) }}"}
+
+  - id: curva_zonas_inicializar
+    alias: "Autonomia · Inicializar curvas individuales por zona"
+    description: >-
+      Una sola vez (flag curva_zonas_inicializadas): Z1 hereda la curva global actual y Z2
+      (Baño, que se quedaba corto) arranca mas alta. Despues cada zona se auto-calibra sola.
+    mode: single
+    triggers:
+      - {trigger: homeassistant, event: start}
+      - {trigger: time_pattern, minutes: "/10"}
+    conditions:
+      - {condition: state, entity_id: input_boolean.curva_zonas_inicializadas, state: "off"}
+    actions:
+      - action: input_number.set_value
+        target: {entity_id: input_number.curva_slope_z1}
+        data: {value: "{{ [[0.3, states('input_number.curva_slope') | float(0.5)] | max, 1.2] | min }}"}
+      - action: input_number.set_value
+        target: {entity_id: input_number.curva_offset_z1}
+        data: {value: "{{ [[-3, states('input_number.curva_offset') | float(0)] | max, 3] | min }}"}
+      - action: input_number.set_value
+        target: {entity_id: input_number.curva_slope_z2}
+        data: {value: 0.6}
+      - action: input_number.set_value
+        target: {entity_id: input_number.curva_offset_z2}
+        data: {value: 0}
+      - action: input_boolean.turn_on
+        target: {entity_id: input_boolean.curva_zonas_inicializadas}
+
+  - id: cerebro_autonomia_autocalibrar_curva
+    alias: "Autonomia · Auto-calibrar curva por zona"
+    description: >-
+      Cada zona ajusta SU slope/offset con pasos pequeños segun SU error de confort medio
+      (media movil): frio -> sube, calor -> baja, entre +-0.4 °C no toca. La impulsion enviada
+      a la maquina es la de la zona mas desfavorable (ver sensor consigna_impulsion_calculada).
+      Limites suelo radiante: slope 0.3-1.2, offset -3..+3. Cada 6 h.
+    mode: single
+    triggers:
+      - {trigger: time_pattern, hours: "/6", minutes: "7"}
+    conditions:
+      - {condition: state, entity_id: input_boolean.modo_invierno, state: "on"}
+      - {condition: state, entity_id: input_boolean.curva_autocalibracion_activa, state: "on"}
+      - {condition: state, entity_id: input_boolean.aprendizaje_termico_activo, state: "on"}
+      - {condition: state, entity_id: input_boolean.curva_impulsion_activa, state: "on"}
+      - {condition: state, entity_id: input_boolean.curva_zonas_inicializadas, state: "on"}
+    variables:
+      zonas:
+        - {z: z1, horario: schedule.horario_calefaccion_showroom}
+        - {z: z2, horario: schedule.horario_calefaccion_bano}
+    actions:
+      - repeat:
+          for_each: "{{ zonas }}"
+          sequence:
+            - variables:
+                z: "{{ repeat.item.z }}"
+                en_horario: "{{ is_state(repeat.item.horario, 'on') }}"
+                e: "{{ states('input_number.curva_err_' ~ z ~ '_ema') | float(0) }}"
+                s0: "{{ states('input_number.curva_slope_' ~ z) | float(0.6) }}"
+                n0: "{{ states('input_number.curva_offset_' ~ z) | float(0) }}"
+            - variables:
+                paso: >-
+                  {% if not en_horario %}0{% elif e < -0.4 %}1{% elif e > 0.4 %}-1{% else %}0{% endif %}
+                s_new: "{{ [[0.3, s0 + 0.05 * paso] | max, 1.2] | min | round(2) }}"
+                n_new: "{{ [[-3, n0 + 0.5 * paso] | max, 3] | min | round(1) }}"
+            - if:
+                - condition: template
+                  value_template: "{{ paso != 0 and (s_new != s0 or n_new != n0) }}"
+              then:
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.curva_slope_{{ z }}"}
+                  data: {value: "{{ s_new }}"}
+                - action: input_number.set_value
+                  target: {entity_id: "input_number.curva_offset_{{ z }}"}
+                  data: {value: "{{ n_new }}"}
+                - action: input_number.set_value
+                  target: {entity_id: input_number.curva_autocal_ts}
+                  data: {value: "{{ as_timestamp(now()) | int }}"}
+                - action: input_number.set_value
+                  target: {entity_id: input_number.curva_autocal_ajustes}
+                  data: {value: "{{ (states('input_number.curva_autocal_ajustes') | int(0)) + 1 }}"}
+                - action: persistent_notification.create
+                  data:
+                    title: "Cerebro · auto-calibracion {{ z }}"
+                    notification_id: "cerebro_autocal_{{ z }}"
+                    message: >-
+                      Curva {{ z }} ajustada ({{ 'subir' if paso > 0 else 'bajar' }}):
+                      S {{ s0 }}→{{ s_new }}, N {{ n0 }}→{{ n_new }} · error medio {{ e }} °C
+
+  - id: cerebro_autonomia_watchdog
+    alias: "Autonomia · Mantener aprendizaje y curva ON"
+    description: "Si alguien apaga aprendizaje, curva o autocalibracion, los vuelve a encender (cada 15 min o tras 2 min apagados)."
+    mode: single
+    triggers:
+      - {trigger: time_pattern, minutes: "/15"}
+      - trigger: state
+        entity_id:
+          - input_boolean.aprendizaje_termico_activo
+          - input_boolean.curva_impulsion_activa
+          - input_boolean.curva_autocalibracion_activa
+        to: "off"
+        for: {minutes: 2}
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id:
+            - input_boolean.aprendizaje_termico_activo
+            - input_boolean.curva_impulsion_activa
+            - input_boolean.curva_autocalibracion_activa

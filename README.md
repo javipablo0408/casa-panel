@@ -168,7 +168,21 @@ integración, así que una casa nueva no necesita crear ningún `input_number` n
   empezar de cero.
 - Con la entidad «Aprendizaje térmico activo» enlazada, se respeta; sin ella, aprende siempre.
 - La matemática es la de tus automatizaciones y se verifica con `tests/test_learning_golden.py`.
-- Aún no se porta la autocalibración de la curva ni el modo activo.
+
+### Autocalibración de la curva e inercia
+
+- **Error de confort:** cada 5 minutos, en invierno y con el horario de la zona en confort, mantiene una media móvil
+  (~3 h) de «temperatura - consigna». Las lecturas a más de ±4 °C se descartan. Sin horario enlazado, la zona se
+  considera siempre en confort.
+- **Autocalibración:** a las 00:07, 06:07, 12:07 y 18:07 (solo en invierno), cada zona ajusta su propia pendiente y
+  offset: con frío medio (< -0,4 °C) los sube un paso (0,05 y 0,5), con calor medio (> 0,4 °C) los baja, y dentro de
+  ese margen no los toca. Límites del suelo radiante: pendiente 0,3–1,2 y offset -3..+3. Parte de la curva que la zona
+  ya tenía. Se activa con «Curva de impulsión activada» y, opcionalmente, «Autocalibración de la curva activada».
+- **Inercia:** cuando se sube la consigna en invierno, mide cuántos minutos por grado tarda la zona en alcanzarla
+  (media móvil 7/8; se abandona a las 8 h). De momento solo se muestra: el cerebro no la usa.
+- Todo se verifica contra tus automatizaciones reales con `tests/test_learning_golden.py`.
+- El modo sombra sigue sin escribir nada: la curva calibrada solo afecta al cálculo que se compara con tu sistema.
+- Aún no existe el modo activo.
 
 ## Licencia
 
