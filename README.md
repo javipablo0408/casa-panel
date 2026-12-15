@@ -49,6 +49,8 @@ Necesita Supervisor (Home Assistant OS o Supervised). Se hace en segundo plano y
 
 En **Instalador › Termostatos** eliges un **tipo de instalación**, un nombre, las salidas y las sondas, y el termostato se crea al instante. Cada tipo ofrece **sus modos** y fija valores de partida pensados para ese caso (todos editables):
 
+> **Por ahora el asistente solo ofrece radiadores y suelo radiante.** Fancoil y aire acondicionado siguen soportados por el backend y sus pruebas, pero están ocultos (`VT_ENABLED` en `casa-panel.js`).
+
 | Tipo | Modos | Tolerancia | Ciclo mínimo | Rango | Consigna calor / frío |
 |---|---|---|---|---|---|
 | Radiadores | Calefacción | 0,3° | 3 min | 7–30° | 21° |

@@ -61,6 +61,8 @@ const VT_KINDS = {
   ac: { label: "Aire acondicionado", modes: ["heat", "cool"], f: { cold: 0.5, hot: 0.5, cycle: 300, min: 16, max: 30, theat: 21, tcool: 24 },
     note: "Calefacción y refrigeración. Ciclo mínimo de 5 min para proteger el compresor. Solo sirve si el aire se enciende con un interruptor, enchufe o relé; no puede mandar a un aparato que ya sea una entidad de clima." },
 };
+/** Tipos que ofrece el asistente por ahora. Fancoil y aire siguen soportados por el backend: añadirlos aquí los vuelve a mostrar. */
+const VT_ENABLED = ["radiator", "floor"];
 const INSTALL_TABS = {
   resumen: { label: "Resumen", desc: "Estado de la instalación y puesta en marcha" },
   estancias: { label: "Estancias", desc: "Crea estancias y ponles un fondo de pantalla" },
@@ -689,7 +691,7 @@ class CasaPanel extends HTMLElement {
       ${list ? `<div class="card" style="margin-bottom:12px">${list}</div>` : (V.loaded ? `<p class="muted">Todavía no hay termostatos virtuales.</p>` : `<p class="muted">Cargando…</p>`)}
       <div class="card"><div style="font-weight:600;margin-bottom:10px">Nuevo termostato virtual</div>
         <label class="fld">Tipo de instalación
-          <select data-act="vtkind" style="${fld}">${Object.entries(VT_KINDS).map(([k, d]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${d.label}</option>`).join("")}</select>
+          <select data-act="vtkind" style="${fld}">${Object.entries(VT_KINDS).filter(([k]) => VT_ENABLED.includes(k) || k === f.kind).map(([k, d]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${d.label}</option>`).join("")}</select>
           <span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.75">${esc(kd.note)}</span></label>
         ${kd.modes.length > 1 ? `<div class="fld">Modos que tendrá
           <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:4px">${kd.modes.map((m) => `<label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;letter-spacing:0;text-transform:none;font-size:14px;color:inherit;margin:0;cursor:pointer"><input type="checkbox" data-act="vtmode" data-id="${m}" ${has(m) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${VT_MODES[m]}</label>`).join("")}</div></div>` : ""}
