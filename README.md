@@ -151,3 +151,7 @@ tests/                          pruebas del backend contra HA real
 - Las entidades se agrupan por **áreas de HA**; asegúrate de tenerlas bien definidas en cada casa.
 - Dispositivos con controles muy específicos (p. ej. aerotermia con muchos parámetros) aparecen como entidades genéricas. El siguiente paso previsto son «tarjetas especializadas» opcionales por tipo de dispositivo, activables desde el instalador.
 - La configuración es global a la instalación (no por usuario).
+
+## Licencia
+
+MIT, ver [LICENSE](LICENSE).
