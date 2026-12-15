@@ -26,8 +26,8 @@ BAD = ("unavailable", "unknown", "", None)
 
 # campo de zona → (dominios admitidos, obligatorio)
 ZONE_FIELDS: dict[str, tuple[tuple[str, ...], bool]] = {
-    "temp": (("sensor", "number", "input_number"), True),
-    "setpoint": (("number", "input_number", "sensor"), True),
+    "temp": (("sensor", "number", "input_number", "climate"), True),
+    "setpoint": (("number", "input_number", "sensor", "climate"), True),
     "overshoot": (("input_number", "number", "sensor"), False),
     "lag": (("input_number", "number", "sensor"), False),
     "occupied": (("binary_sensor", "input_boolean", "switch"), False),
@@ -297,8 +297,16 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
             return None, attrs or {}
         return st, attrs or {}
 
-    def num(eid, label, default, *, need=False):
-        st, _ = state(eid, label, need=need)
+    def num(eid, label, default, *, need=False, attr=None):
+        st, attrs = state(eid, label, need=need)
+        if eid and attr and eid.startswith("climate."):
+            # un termostato (climate) no tiene la temperatura en su estado, sino en un atributo
+            if st is None:
+                return default
+            value = attrs.get(attr)
+            if value is None and need:
+                problems.append(f"{label}: «{eid}» no informa de «{attr}»")
+            return brain.fnum(value, default)
         return brain.fnum(st, default)
 
     def on(eid) -> bool:
@@ -312,8 +320,8 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
     zones, zones_curve = [], []
     for z in cfg["zones"]:
         nm = z["name"]
-        temp = num(z["temp"], f"{nm} · temperatura", brain.D_TEMP, need=True)
-        sp = num(z["setpoint"], f"{nm} · consigna", brain.D_SETPOINT, need=True)
+        temp = num(z["temp"], f"{nm} · temperatura", brain.D_TEMP, need=True, attr="current_temperature")
+        sp = num(z["setpoint"], f"{nm} · consigna", brain.D_SETPOINT, need=True, attr="temperature")
         nxt_state, nxt_attrs = state(z.get("schedule"), "")
         base = dict(
             name=nm, temp=temp, setpoint=sp, overshoot=num(z.get("overshoot"), "", 0), lag_min=num(z.get("lag"), "", 0),

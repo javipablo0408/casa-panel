@@ -969,11 +969,11 @@ class CasaPanel extends HTMLElement {
         <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y horario de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></div>`;
     }).join("");
     const D = S.detect, det = D ? (D.length ? `<div class="card" style="margin-bottom:12px"><h3 style="margin:0 0 6px">Zonas detectadas</h3>
-        <p class="muted" style="margin:0 0 10px">Propuesta a partir de tus entidades: cada consigna se empareja con la sonda de temperatura de su mismo grupo. Revísala antes de añadir; no se guarda nada hasta pulsar «Guardar cambios».</p>
+        <p class="muted" style="margin:0 0 10px">Propuesta a partir de tus entidades: cada consigna se empareja con la sonda de temperatura de su mismo grupo, y cada termostato (climate) con temperatura es una zona por sí solo. Revísala antes de añadir; no se guarda nada hasta pulsar «Guardar cambios».</p>
         ${D.map((d, i) => `<label class="row" style="gap:10px;align-items:flex-start;margin-bottom:8px;cursor:pointer"><input type="checkbox" data-act="htdetpick" data-i="${i}" ${d.on ? "checked" : ""}>
           <span><b>${esc(d.name)}</b><br><small class="muted">${Object.entries(d.fields).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</small></span></label>`).join("")}
         <div class="row"><button class="btn pri" data-act="htdetadd">Añadir las marcadas</button><button class="btn" data-act="htdetcancel">Cancelar</button></div></div>`
-      : `<div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0 0 8px">No he encontrado ninguna pareja de sonda de temperatura y consigna que no esté ya en una zona. Las consignas deben llamarse con «setpoint», «consigna» u «objetivo» en su id. Puedes añadir la zona a mano.</p><button class="btn sm" data-act="htdetcancel">Cerrar</button></div>`) : "";
+      : `<div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0 0 8px">No he encontrado ninguna zona nueva: ni termostatos con temperatura ni parejas de sonda y consigna (la consigna debe llevar «setpoint», «consigna» u «objetivo» en su id) que no estén ya en una zona. Puedes añadir la zona a mano.</p><button class="btn sm" data-act="htdetcancel">Cerrar</button></div>`) : "";
     return `${det}${zones || `<p class="muted">Aún no hay zonas. Pulsa «Detectar zonas» para proponerlas a partir de tus entidades, o añade una a mano por cada espacio que pide calor por separado.</p>`}<div class="row"><button class="btn pri" data-act="htdetect">Detectar zonas</button><button class="btn" data-act="htaddzone">Añadir zona a mano</button></div>`;
   }
   /** Propone zonas: empareja cada consigna con la sonda de temperatura que comparte su prefijo de id (o su dispositivo) y busca las entidades opcionales de la misma zona. No guarda nada. */
@@ -1004,8 +1004,14 @@ class CasaPanel extends HTMLElement {
       }
       out.push({ zt, fields, area: this._area(tmp) || this._area(sp) || "", on: true });
     }
+    // termostatos (climate): llevan la temperatura y la consigna en sus atributos, asi que cada uno es una zona por si solo
+    for (const id of ids.filter((x) => x.startsWith("climate.") && !used.has(x))) {
+      const a = st[id].attributes || {};
+      if (st[id].state === "unavailable" || !Number.isFinite(parseFloat(a.current_temperature))) continue;
+      out.push({ zt: "", fields: { temp: id, setpoint: id }, area: this._area(id), label: a.friendly_name || id.split(".")[1].replace(/_/g, " "), on: true });
+    }
     const areaCount = {}; out.forEach((d) => { if (d.area) areaCount[d.area] = (areaCount[d.area] || 0) + 1; });
-    out.forEach((d) => { d.name = (d.area && areaCount[d.area] === 1) ? d.area : (d.zt ? d.zt.toUpperCase() : "Zona"); delete d.zt; delete d.area; });
+    out.forEach((d) => { d.name = (d.area && areaCount[d.area] === 1) ? d.area : (d.label || (d.zt ? d.zt.toUpperCase() : "Zona")); delete d.zt; delete d.area; delete d.label; });
     return out;
   }
   _htTabData() {

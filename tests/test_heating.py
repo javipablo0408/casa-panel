@@ -426,6 +426,30 @@ def test_config_and_counters_survive_a_restart():
     asyncio.run(_persistence())
 
 
+def test_a_thermostat_can_be_a_zone_and_its_temperatures_come_from_its_attributes():
+    cfg = heating.validate_config({"mode": "shadow", "profile": "generic", "roles": {"power": "switch.caldera"},
+                                   "zones": [{"name": "Salon", "temp": "climate.radiador_salon", "setpoint": "climate.radiador_salon"}]})
+    prof = profile.params_from_profile(profile.load("generic"))
+    st = {"switch.caldera": ("off", {}), "climate.radiador_salon": ("heat", {"current_temperature": 17.5, "temperature": 22})}
+    r = heating.evaluate(cfg, fake(st), NOW, prof)
+    z = r["zones"][0]
+    assert r["valid"] and z["temp"] == 17.5 and z["setpoint"] == 22 and z["asks"], r
+    # apagado: el estado es «off» pero la temperatura sigue ahí; sin conexion se avisa
+    st["climate.radiador_salon"] = ("off", {"current_temperature": 21.0, "temperature": 7})
+    assert heating.evaluate(cfg, fake(st), NOW, prof)["zones"][0]["temp"] == 21.0
+    st["climate.radiador_salon"] = ("unavailable", {})
+    r = heating.evaluate(cfg, fake(st), NOW, prof)
+    assert not r["valid"] and any("temperatura" in p for p in r["problems"]), r["problems"]
+    # sin el atributo tambien se avisa, no se inventa un valor
+    st["climate.radiador_salon"] = ("heat", {"temperature": 22})
+    r = heating.evaluate(cfg, fake(st), NOW, prof)
+    assert not r["valid"] and any("current_temperature" in p for p in r["problems"]), r["problems"]
+    # un sensor normal sigue leyendose por su estado
+    cfg2 = heating.validate_config({"mode": "shadow", "profile": "generic", "roles": {"power": "switch.caldera"},
+                                    "zones": [{"name": "Casa", "temp": "sensor.t", "setpoint": "number.s"}]})
+    assert heating.evaluate(cfg2, fake({"switch.caldera": ("off", {}), "sensor.t": ("18", {"current_temperature": 99}), "number.s": ("21", {})}), NOW, prof)["zones"][0]["temp"] == 18
+
+
 if __name__ == "__main__":
     import sys
 
