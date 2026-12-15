@@ -209,6 +209,16 @@ y Zonas se configuran dentro del panel:
 
 El panel muestra y controla también `number`, `input_number`, `select`, `input_select`, `button` e `input_button`: los parámetros de una aerotermia, un PLC o cualquier equipo. Los números suben y bajan con su propio paso y límites, los selectores ofrecen sus opciones y los botones piden confirmación antes de pulsarse. Las entidades de diagnóstico o configuración, y los sensores sin datos, siguen ocultos por defecto; en cada estancia el instalador ve un aviso con cuántas quedan ocultas y cómo mostrarlas (Instalador › Dispositivos, buscar la estancia y «Mostrar los N»).
 
+
+## Vista de máquina (aerotermia y otros equipos)
+
+Cada perfil de máquina puede traer el diseño de su página: secciones con lecturas, salidas y modos activos, controles y diagnóstico. Casa Panel lo pinta con el mismo aspecto para cualquier instalación.
+
+- **Activarla:** Instalador › Ajustes › Vista de máquina. Eliges el equipo y el prefijo de sus entidades (el nombre del dispositivo ESPHome, por ejemplo `haier_r290`). Aparece una entrada nueva en el menú lateral cuando se encuentran al menos 3 de sus entidades, así que en una casa sin ese equipo no se ve.
+- **Qué muestra:** tarjetas con valor y unidad (al pulsarlas se abre el histórico de Home Assistant), píldoras de salidas y modos con su indicador, botones del modo de operación, campos numéricos con los límites de cada entidad, interruptores y el estado de fallos.
+- **Controles:** escriben en el equipo al pulsarlos, igual que las luces o las persianas. El modo sombra de la calefacción sigue sin escribir nada.
+- **Otro equipo:** se añade un archivo en `profiles/` con su bloque `panel` (se valida al cargarlo: dominios, tipos, tonos, columnas). No hay que tocar el código del panel.
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE).

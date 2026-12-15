@@ -24,6 +24,8 @@ DEFAULT_CONFIG = {
     "therms": [],
     # Control horario por termostato: {"climate.x" o "therm:<id>": {"on": bool, "comfort": 21, "eco": 17, "plan": [bloques]}}
     "tsched": {},
+    # Vista de máquina (aerotermia…): perfil con diseño de panel y prefijo de sus entidades. {"profile": "haier_r290", "prefix": "haier_r290"}
+    "machine": {},
     # Tipos de dispositivo propios (cada uno es un panel en el menú) y la clasificación manual.
     # types: [{"id": "t_x", "name": "Radiadores", "icon": "🔥"}]   cats: {entity_id: id_de_tipo}
     "types": [],

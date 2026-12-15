@@ -233,6 +233,25 @@ option{background:#1a1c20;color:#f7f8fa}
 .dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:var(--warm)}.dot.ok{background:var(--green)}.dot.opt{background:rgba(255,255,255,.25)}
 .inst h2:first-of-type{margin-top:0}
 .hback{position:absolute;inset:0;z-index:30;overflow:auto;background:rgba(6,8,11,.72);backdrop-filter:blur(6px);padding:18px 14px}
+.mhead{display:flex;align-items:center;gap:14px;padding:16px 20px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass)}
+.mdot{width:14px;height:14px;border-radius:50%;background:#555;flex:none}.mdot.on{background:#4fd18b;box-shadow:0 0 12px #4fd18b99}
+.mtitle{font-size:18px;font-weight:500}.mchip{padding:4px 12px;border:1px solid var(--b);border-radius:8px;background:rgba(255,255,255,.05);font-size:13px}
+.mgrid{display:grid;gap:10px;grid-template-columns:repeat(var(--c,3),minmax(0,1fr))}
+.mpair{display:grid;gap:18px;grid-template-columns:1fr 1fr}
+.mtile{padding:14px 18px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass);cursor:pointer}.mtile:hover{background:rgba(255,255,255,.07)}
+.mlab{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec)}
+.mval{font-size:30px;font-weight:300;margin-top:4px}.mval small{font-size:13px;color:var(--sec);margin-left:4px}.mval.txt{font-size:18px;padding-top:6px}
+.mval.warm{color:#e8a05a}.mval.blue{color:#5eb4ff}.mval.accent{color:#4fd18b}
+.mlabel{font-size:12px;letter-spacing:.2em;text-transform:uppercase;font-weight:600;margin:24px 0 10px;padding-top:14px;border-top:1px solid var(--b)}
+.mpill{display:flex;align-items:center;gap:10px;padding:13px 18px;border:1px solid var(--b);border-radius:999px;background:var(--glass);font-size:13px;color:var(--sec)}
+.mpill i{width:8px;height:8px;border-radius:50%;background:#555;flex:none}.mpill.on{color:#4fd18b;border-color:#4fd18b55}.mpill.on i{background:#4fd18b}
+.mcard{padding:14px 18px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass)}.mwide{margin-bottom:10px}
+.mrow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 0}.mname{font-size:14px}.mv{color:var(--sec)}
+.mchips{display:flex;flex-wrap:wrap;gap:6px}.msub{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--sec);margin:10px 0 2px}
+.mnum{width:100%;font:inherit;font-size:20px;padding:8px 12px;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.04);color:var(--text)}
+.mnote{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--sec);margin-top:10px}
+.mfault{display:flex;align-items:center;gap:10px;padding:13px 18px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass)}.mfault i{width:8px;height:8px;border-radius:50%;background:#4fd18b}.mfault.bad i{background:#ff6b6b}.mfault b{margin-left:auto}
+@media(max-width:720px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.mpair{grid-template-columns:1fr}}
 .tsmodal{max-width:760px}
 .tsrow{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin-top:10px;padding:12px 14px;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.03);color:var(--text);font:inherit;font-size:15px;cursor:pointer;text-align:left}
 .tsrow:hover{background:rgba(255,255,255,.07)}.tsrow small{color:var(--sec);font-size:12px}
@@ -342,6 +361,11 @@ class CasaPanel extends HTMLElement {
       this._admin = !!this._hass.user?.is_admin;
       this._error = "No se pudo leer la configuración del panel (¿está cargada la integración?).";
     }
+    this._render();
+    this._loadMachine();
+  }
+  async _loadMachine() {
+    try { this._mp = await this._hass.callWS({ type: "casa_panel/machine_panel" }); } catch (_) { this._mp = null; }
     this._render();
   }
 
@@ -482,6 +506,7 @@ class CasaPanel extends HTMLElement {
   }
   _signature() {
     if (this._view === "instalador") return null;
+    if (this._view === "maquina") return this._mpSignature();
     return this._entitiesForView().map((e) => {
       const a = e.st.attributes;
       return `${e.id}|${e.st.state}|${a.brightness}|${a.temperature}|${a.current_temperature}|${a.current_position}|${a.hvac_action}`;
@@ -489,6 +514,7 @@ class CasaPanel extends HTMLElement {
   }
   _maybeRender() {
     if (!this._cfg || this._busy || this._hist || this._ts) return;
+    if (this._view === "maquina" && this.shadowRoot.activeElement && this.shadowRoot.activeElement.classList.contains("mnum")) return;
     const s = this._signature();
     if (s === null || s === this._sig) return;
     this._render();
@@ -501,12 +527,14 @@ class CasaPanel extends HTMLElement {
     const all = this._visible();
     const defs = this._catDefs();
     const cats = this._catOrder().filter((k) => all.some((e) => e.cat === k));
-    if (this._view !== "inicio" && this._view !== "instalador" && !cats.includes(this._view)) this._view = "inicio";
+    const mpOk = this._mpActive();
+    if (this._view !== "inicio" && this._view !== "instalador" && !(this._view === "maquina" && mpOk) && !cats.includes(this._view)) this._view = "inicio";
     this._navOpen ??= this._wide();
     const roomNames = [...new Set(all.filter((e) => e.area).map((e) => e.area))].sort((x, y) => x.localeCompare(y, "es"));
     const item = (act, attrs, icon, label, on) => `<button class="ni ${on ? "on" : ""}" data-act="${act}" ${attrs}>${icon ? `<span class="ic">${ico(icon)}</span>` : ""}${label}</button>`;
     const side = item("nav", 'data-v="inicio"', "home", "Inicio", this._view === "inicio" && this._room === null) +
       cats.map((k) => item("nav", `data-v="${k}"`, defs[k].icon, esc(defs[k].label), this._view === k)).join("") +
+      (mpOk ? item("nav", 'data-v="maquina"', "temp", esc(this._mp.panel.nav), this._view === "maquina") : "") +
       (roomNames.length ? `<div class="sec">Estancias</div>` + roomNames.map((n) => item("room", `data-r="${esc(n)}"`, "", esc(n), this._view === "inicio" && this._room === n)).join("") : "") +
       (this._admin ? `<div class="sec">Ajustes</div>` + item("nav", 'data-v="instalador"', "tool", "Instalador", this._view === "instalador") : "");
     let body, hero;
@@ -514,6 +542,9 @@ class CasaPanel extends HTMLElement {
     if (this._view === "instalador") {
       body = this._renderInstaller();
       hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>Instalador</h1><p>${esc((INSTALL_TABS[this._itab] || INSTALL_TABS.resumen).desc)}</p></div>`;
+    } else if (this._view === "maquina" && mpOk) {
+      body = this._renderMachine();
+      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>${esc(this._mp.panel.nav)}</h1><p>${esc(this._mp.panel.title)}</p></div>`;
     } else if (this._view === "inicio" && this._room !== null) {
       body = this._renderRoom(all.filter((e) => (e.area || "Sin asignar") === this._room));
       hero = back("room", 'data-r=""') + `<div class="hero"><h1>${esc(this._room)}</h1><p>Estancia</p></div>`;
@@ -1126,6 +1157,90 @@ class CasaPanel extends HTMLElement {
       <p class="muted" style="margin:0 0 10px">Para equipos que no son un termostato de Home Assistant (Modbus, ESPHome, PLC…): una sonda de temperatura y su consigna forman un termostato con la misma tarjeta que cualquier otro. Subir o bajar la consigna cambia el valor de esa entidad, solo al pulsar el botón.</p>
       ${list}${det}<button class="btn" data-act="tdetect">Detectar termostatos</button>`;
   }
+  /* ---------- vista de máquina (aerotermia…) guiada por el perfil ---------- */
+  _mpId(e) { const i = e.indexOf("."); return `${e.slice(0, i)}.${this._mp.prefix}_${e.slice(i + 1)}`; }
+  _mpAll() {
+    const P = this._mp && this._mp.panel; if (!P) return [];
+    return [...Object.values(P.header || {}), ...(P.metrics || []).map((m) => m.e), ...P.sections.flatMap((x) => x.items.map((i) => i.e))];
+  }
+  _mpActive() {
+    if (!this._mp || !this._mp.panel || !this._hass) return false;
+    const st = this._hass.states; let n = 0;
+    for (const e of this._mpAll()) if (st[this._mpId(e)] && ++n >= 3) return true;
+    return false;
+  }
+  _mpSignature() { const st = this._hass.states; return this._mpAll().map((e) => { const s = st[this._mpId(e)]; return s ? s.state : "-"; }).join("|"); }
+  _mpVal(item) {
+    const s = this._hass.states[this._mpId(item.e)];
+    if (!s || s.state === "unavailable" || s.state === "unknown") return { s, text: "—", ok: false };
+    const n = parseFloat(s.state), dec = item.dec ?? 1;
+    if (["text", "fault"].includes(item.type) || !Number.isFinite(n) || item.type === "text") return { s, text: s.state, ok: true };
+    return { s, text: n.toLocaleString("es", { minimumFractionDigits: dec, maximumFractionDigits: dec }), ok: true };
+  }
+  _mpTile(it) {
+    const v = this._mpVal(it), id = this._mpId(it.e), u = it.unit ?? (v.s && v.s.attributes.unit_of_measurement) ?? "";
+    return `<div class="mtile" data-act="mhist" data-id="${esc(id)}" data-n="${esc(it.label)}" role="button" tabindex="0"><div class="mlab">${esc(it.label)}</div>
+      <div class="mval ${esc(it.tone || "neutral")} ${it.type === "text" ? "txt" : ""}">${esc(v.text)}${v.ok && u && it.type !== "text" ? `<small>${esc(u)}</small>` : ""}</div></div>`;
+  }
+  _mpItem(it) {
+    const id = this._mpId(it.e), s = this._hass.states[id], a = (s && s.attributes) || {}, na = !s || s.state === "unavailable";
+    switch (it.type) {
+      case "pill": return `<div class="mpill ${s && s.state === "on" ? "on" : ""}"><i></i>${esc(it.label)}</div>`;
+      case "fault": { const v = this._mpVal(it), bad = v.ok && !/^(0|0\.0|none|ninguno)?$/i.test(String(v.text).trim()); return `<div class="mfault ${bad ? "bad" : ""}"><i></i><span>${esc(it.label)}</span><b>${esc(v.text)}</b></div>`; }
+      case "choice": {
+        const cur = s ? s.state : "", opts = (a.options || []);
+        return `<div class="mcard mwide"><div class="mrow"><span class="mname">${esc(it.label)}</span><span class="mchips">${Object.entries(it.options).filter(([k]) => !opts.length || opts.includes(k))
+          .map(([k, l]) => `<button class="btn sm ${cur === k ? "on" : ""}" data-act="mchoice" data-id="${esc(id)}" data-o="${esc(k)}" ${na ? "disabled" : ""}>${esc(l)}</button>`).join("")}</span></div></div>`;
+      }
+      case "number": {
+        const v = parseFloat(s && s.state), min = it.min ?? a.min, max = it.max ?? a.max, step = it.step ?? a.step ?? 1;
+        return `<div class="mcard"><div class="mname" style="margin-bottom:8px">${esc(it.label)}</div><div class="row" style="gap:8px">
+          <input class="mnum" type="number" data-act="mnum" data-id="${esc(id)}" ${Number.isFinite(+min) ? `min="${min}"` : ""} ${Number.isFinite(+max) ? `max="${max}"` : ""} step="${step}" value="${Number.isFinite(v) ? v : ""}" ${na ? "disabled" : ""} aria-label="${esc(it.label)}">
+          <span class="muted">${esc(a.unit_of_measurement || "")}</span></div>${it.note ? `<div class="mnote">${esc(it.note)}</div>` : ""}</div>`;
+      }
+      default: return this._mpTile(it);
+    }
+  }
+  _mpSection(sec) {
+    const vals = sec.items.filter((i) => i.type === "value"), sws = sec.items.filter((i) => i.type === "switch"), rest = sec.items.filter((i) => i.type !== "value" && i.type !== "switch");
+    let html = "";
+    if (rest.length) {
+      const wide = rest.filter((i) => i.type === "choice"), cells = rest.filter((i) => i.type !== "choice");
+      html += wide.map((i) => this._mpItem(i)).join("");
+      if (cells.length) html += `<div class="mgrid" style="--c:${sec.cols || 3}">${cells.map((i) => this._mpItem(i)).join("")}</div>`;
+    }
+    if (vals.length || sws.length) {
+      const row = (i) => { const v = this._mpVal(i), u = i.unit ?? (v.s && v.s.attributes.unit_of_measurement) ?? ""; return `<div class="mrow"><span class="mname">${esc(i.label)}</span><span class="mv">${esc(v.text)}${v.ok && u ? ` ${esc(u)}` : ""}</span></div>`; };
+      let g = null;
+      const sw = (i) => { const s = this._hass.states[this._mpId(i.e)], head = i.group && i.group !== g ? `<div class="msub">${esc(i.group)}</div>` : ""; g = i.group || g;
+        return `${head}<div class="mrow"><span class="mname">${esc(i.label)}</span><button class="sw ${s && s.state === "on" ? "on" : ""}" data-act="mtoggle" data-id="${esc(this._mpId(i.e))}" aria-label="${esc(i.label)}" ${!s || s.state === "unavailable" ? "disabled" : ""}></button></div>`; };
+      html += `<div class="mgrid" style="--c:2">${vals.length ? `<div class="mcard">${vals.map(row).join("")}</div>` : ""}${sws.length ? `<div class="mcard">${sws.map(sw).join("")}</div>` : ""}</div>`;
+    }
+    return `<div class="mlabel">${esc(sec.title)}</div>${html}`;
+  }
+  _renderMachine() {
+    const P = this._mp.panel, st = this._hass.states, h = P.header || {};
+    const on = h.on ? st[this._mpId(h.on)] : null, mode = h.mode ? st[this._mpId(h.mode)] : null;
+    const head = `<div class="mhead"><span class="mdot ${on && on.state === "on" ? "on" : ""}"></span><span class="mtitle">${esc(P.title)}</span><span class="sp"></span>
+      <span class="muted">${on ? (on.state === "on" ? "En marcha" : on.state === "off" ? "Parada" : "—") : ""}</span>${mode && !["unavailable", "unknown"].includes(mode.state) ? `<span class="mchip">${esc(mode.state)}</span>` : ""}</div>`;
+    const metrics = (P.metrics || []).length ? `<div class="mgrid" style="--c:3;margin-top:10px">${P.metrics.map((m) => this._mpTile(m)).join("")}</div>` : "";
+    let out = "", i = 0;
+    while (i < P.sections.length) {
+      if (P.sections[i].half && P.sections[i + 1] && P.sections[i + 1].half) { out += `<div class="mpair"><div>${this._mpSection(P.sections[i])}</div><div>${this._mpSection(P.sections[i + 1])}</div></div>`; i += 2; }
+      else { out += this._mpSection(P.sections[i]); i++; }
+    }
+    return `<div class="machine">${head}${metrics}${out}</div>`;
+  }
+  _mpSetupHtml(d) {
+    const M = d.machine || {}, A = (this._mp && this._mp.available) || [], sel = A.find((x) => x.id === M.profile);
+    const found = this._mp && this._mp.panel && (M.profile === this._mp.profile) ? this._mpAll().filter((e) => this._hass.states[this._mpId(e)]).length : null;
+    const total = this._mp && this._mp.panel ? this._mpAll().length : 0;
+    return `<h2>Vista de máquina</h2>
+      <div class="card"><p class="muted" style="margin:0 0 10px">Una página con todas las lecturas y controles de un equipo (aerotermia, etc.), con el diseño de su perfil. Se encuentra sola por el prefijo de sus entidades.</p>
+        <label class="fld">Equipo<select data-act="mprofile"><option value="">Ninguno</option>${A.map((x) => `<option value="${esc(x.id)}" ${x.id === M.profile ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+        <label class="fld">Prefijo de sus entidades<input data-act="mprefix" value="${esc(M.prefix || "")}" placeholder="${esc(sel ? sel.prefix : "p. ej. haier_r290")}" maxlength="60"></label>
+        <p class="muted" style="margin:6px 0 0">${found != null ? `Con el prefijo guardado se encuentran ${found} de ${total} entidades.${found < 3 ? " Con menos de 3 la vista no aparece: revisa el prefijo (el nombre del dispositivo ESPHome)." : ""}` : "Guarda los cambios para ver cuántas entidades se encuentran."}</p></div>`;
+  }
   /* ---------- programación horaria de cada termostato ---------- */
   /** «on» (confort) u «off» (eco) ahora mismo según un horario. */
   _tsSlot(e, d = new Date()) {
@@ -1681,7 +1796,7 @@ class CasaPanel extends HTMLElement {
         <div class="rn">${x.t}<small>${esc(x.d)}</small></div>${goto(x.go, x.ok ? "Revisar" : "Abrir")}</div>`).join("")}</div>
       ${na.length ? `<h2>Dispositivos sin conexión</h2><div class="card"><p class="warn" style="margin:0">${na.slice(0, 12).map((e) => esc(e.name)).join(", ")}${na.length > 12 ? "…" : ""}</p></div>` : ""}
       ${naHidden ? `<p class="muted">${naHidden} sensores técnicos sin datos están ocultos por defecto (filtro «Sin datos» en Dispositivos).</p>` : ""}`;
-    P.ajustes = `<h2>General</h2>
+    P.ajustes = `${this._mpSetupHtml(d)}<h2>General</h2>
       <div class="card"><label class="fld">Nombre del panel<input data-act="title" value="${esc(d.title)}" maxlength="60"></label>
         <label class="fld">Sensor de consumo total (W)<select data-act="en" data-k="consumo">${opt(power.map((e) => [e.id, e.name]), d.energy.consumo || "", "Automático")}</select></label>
         <label class="fld">Sensor de producción solar (W)<select data-act="en" data-k="solar">${opt(power.map((e) => [e.id, e.name]), d.energy.solar || "", "Ninguno")}</select></label></div>`;
@@ -1827,7 +1942,7 @@ class CasaPanel extends HTMLElement {
     try {
       const r = await this._hass.callWS({ type: "casa_panel/set_config", config: this._draft });
       this._cfg = { ...DEFAULT_CFG, ...r.config }; this._draft = null; this._dirty = false;
-      this._flash("Guardado");
+      this._flash("Guardado"); this._loadMachine();
     } catch (e) { this._flash("Error al guardar: " + (e.message || e.code)); }
   }
   _flash(msg) {
@@ -1926,6 +2041,9 @@ class CasaPanel extends HTMLElement {
       case "hist": this._openHist(id); break;
       case "hclose": this._closeHist(); break;
       case "hbg": if (e.target === t) this._closeHist(); break;
+      case "mhist": this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true })); break;
+      case "mchoice": this._svc("select", "select_option", { entity_id: id, option: t.dataset.o }); break;
+      case "mtoggle": this._svc("switch", "toggle", { entity_id: id }); break;
       case "tsmodal": this._tsOpenModal(id); break;
       case "tsmode": this._tsMode(id, t.dataset.m); break;
       case "tsbg": if (e.target === t) this._tsClose(); break;
@@ -2035,6 +2153,9 @@ class CasaPanel extends HTMLElement {
   _onChange(e) {
     const t = e.target, act = t.dataset.act, id = t.dataset.id;
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
+    else if (act === "mnum") { const v = parseFloat(t.value); if (Number.isFinite(v)) { this._busy = false; this._svc("number", "set_value", { entity_id: id, value: v }); } }
+    else if (act === "mprofile") { const d = this._draft; d.machine = { ...(d.machine || {}), profile: t.value }; if (!t.value) delete d.machine.prefix; this._markDirty(); }
+    else if (act === "mprefix") { const d = this._draft; d.machine = { ...(d.machine || {}) }; const v = t.value.trim().toLowerCase().replace(/[^a-z0-9_]/g, ""); if (v) d.machine.prefix = v; else delete d.machine.prefix; this._markDirty(); }
     else if (act === "selopt") { this._busy = false; this._svc(id.split(".")[0], "select_option", { entity_id: id, option: t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);

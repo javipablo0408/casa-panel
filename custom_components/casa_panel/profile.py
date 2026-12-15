@@ -171,6 +171,81 @@ def validate(profile: Any) -> dict[str, Any]:
     return profile
 
 
+PANEL_TYPES = ("metric", "text", "pill", "choice", "number", "switch", "value", "fault")
+PANEL_TONES = ("neutral", "warm", "blue", "accent")
+_PANEL_ENTITY_RE = re.compile(r"^(sensor|binary_sensor|number|select|switch)\.[a-z0-9_]{1,80}$")
+
+
+def _panel_item(item: Any, where: str) -> None:
+    if not isinstance(item, dict):
+        raise ProfileError(f"{where}: cada elemento debe ser un objeto")
+    e, t = item.get("e"), item.get("type", "metric")
+    if not isinstance(e, str) or not _PANEL_ENTITY_RE.match(e):
+        raise ProfileError(f"{where}: «e» debe ser dominio.sufijo (sensor, binary_sensor, number, select o switch)")
+    if t not in PANEL_TYPES:
+        raise ProfileError(f"{where}: type debe ser uno de {', '.join(PANEL_TYPES)}")
+    dom = e.split(".")[0]
+    need = {"pill": ("binary_sensor",), "choice": ("select",), "number": ("number",), "switch": ("switch",)}.get(t)
+    if need and dom not in need:
+        raise ProfileError(f"{where}: un elemento «{t}» necesita una entidad {need[0]}")
+    if not isinstance(item.get("label", ""), str) or len(item.get("label", "")) > 60:
+        raise ProfileError(f"{where}: label no válido")
+    if item.get("tone", "neutral") not in PANEL_TONES:
+        raise ProfileError(f"{where}: tone debe ser uno de {', '.join(PANEL_TONES)}")
+    if "dec" in item and (isinstance(item["dec"], bool) or not isinstance(item["dec"], int) or not 0 <= item["dec"] <= 3):
+        raise ProfileError(f"{where}: dec debe ser un entero de 0 a 3")
+    if t == "choice":
+        opts = item.get("options")
+        if not isinstance(opts, dict) or not opts or not all(isinstance(k, str) and isinstance(v, str) for k, v in opts.items()):
+            raise ProfileError(f"{where}: «choice» necesita options {{valor: etiqueta}}")
+
+
+def validate_panel(panel: Any) -> dict[str, Any]:
+    """Valida el diseño de la vista de máquina que lleva un perfil."""
+    if not isinstance(panel, dict):
+        raise ProfileError("panel: debe ser un objeto")
+    for k in ("nav", "title"):
+        if not isinstance(panel.get(k), str) or not 0 < len(panel[k]) <= 40:
+            raise ProfileError(f"panel.{k}: texto de 1 a 40 caracteres")
+    if not isinstance(panel.get("prefix"), str) or not SLUG_RE.match(panel["prefix"]):
+        raise ProfileError("panel.prefix: solo minúsculas, números y guion bajo (2–40)")
+    header = panel.get("header", {})
+    if not isinstance(header, dict) or any(not isinstance(v, str) or not _PANEL_ENTITY_RE.match(v) for v in header.values()) or any(k not in ("on", "mode") for k in header):
+        raise ProfileError("panel.header: solo «on» y «mode», cada uno una entidad")
+    for i, it in enumerate(panel.get("metrics", [])):
+        _panel_item(it, f"panel.metrics[{i}]")
+    sections = panel.get("sections")
+    if not isinstance(sections, list) or not sections or len(sections) > 20:
+        raise ProfileError("panel.sections: lista de 1 a 20 secciones")
+    total = len(panel.get("metrics", []))
+    for si, sec in enumerate(sections):
+        w = f"panel.sections[{si}]"
+        if not isinstance(sec, dict) or not isinstance(sec.get("title"), str) or not sec["title"] or not isinstance(sec.get("items"), list) or not sec["items"]:
+            raise ProfileError(f"{w}: necesita title e items")
+        if sec.get("cols", 3) not in (1, 2, 3, 4):
+            raise ProfileError(f"{w}: cols debe ser 1, 2, 3 o 4")
+        for ii, it in enumerate(sec["items"]):
+            _panel_item(it, f"{w}.items[{ii}]")
+        total += len(sec["items"])
+    if total > 200:
+        raise ProfileError("panel: demasiados elementos (máximo 200)")
+    return panel
+
+
+def panels(directory: Path = PROFILES_DIR) -> list[dict[str, str]]:
+    """Perfiles que traen vista de máquina."""
+    out = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            prof = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(prof, dict) and "panel" in prof:
+                validate_panel(prof["panel"])
+                out.append({"id": str(prof["id"]), "name": str(prof["name"]), "prefix": prof["panel"]["prefix"], "nav": prof["panel"]["nav"]})
+        except (OSError, json.JSONDecodeError, ProfileError, KeyError):
+            continue
+    return out
+
+
 def params_from_profile(profile: dict[str, Any]) -> Params:
     """Construye los parámetros del cerebro: los valores por omisión con lo que el perfil redefine."""
     validate(profile)
@@ -198,6 +273,8 @@ def load(profile_id: str, directory: Path = PROFILES_DIR) -> dict[str, Any]:
     validate(profile)
     if profile["id"] != profile_id:
         raise ProfileError(f"{path.name}: el id del archivo no coincide con «{profile['id']}»")
+    if "panel" in profile:
+        validate_panel(profile["panel"])
     return profile
 
 

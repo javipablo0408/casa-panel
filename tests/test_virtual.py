@@ -587,6 +587,7 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "heating_import_learning": {},
         "tsched_set": {"key": "climate.a", "entry": {"on": False, "comfort": 21, "eco": 17, "plan": []}},
         "tsched_mode": {"key": "climate.a", "mode": "eco"},
+        "machine_panel": {},
         "heating_reset": {},
     }
     seen = set()

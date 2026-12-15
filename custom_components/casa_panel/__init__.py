@@ -90,6 +90,10 @@ CONFIG_SCHEMA_WS = vol.Schema(
         vol.Optional("cats"): {str: vol.All(str, vol.Length(max=40))},
         vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
         vol.Optional("tsched"): _tsched_schema,
+        vol.Optional("machine"): vol.Schema(
+            {vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$")), vol.Optional("prefix"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,60}$"))},
+            extra=vol.PREVENT_EXTRA,
+        ),
         vol.Optional("therms"): vol.All(
             [
                 vol.Schema(
@@ -128,6 +132,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_set_config)
     websocket_api.async_register_command(hass, ws_tsched_set)
+    websocket_api.async_register_command(hass, ws_machine_panel)
     websocket_api.async_register_command(hass, ws_tsched_mode)
     websocket_api.async_register_command(hass, ws_upload_bg)
     websocket_api.async_register_command(hass, ws_delete_bg)
@@ -254,6 +259,25 @@ async def ws_tsched_mode(hass, connection, msg):
     else:
         await runner.apply_now(key, "on" if mode == "comfort" else "off", cur["comfort"] if mode == "comfort" else cur["eco"])
     connection.send_result(msg["id"], {"entry": cur})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/machine_panel"})
+@websocket_api.async_response
+async def ws_machine_panel(hass, connection, msg):
+    """Diseño de la vista de máquina elegida (cualquier usuario) y, para el instalador, los diseños disponibles."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    machine = data["config"].get("machine") or {}
+    pid, panel = machine.get("profile", ""), None
+    if pid:
+        try:
+            panel = (await hass.async_add_executor_job(profile.load, pid)).get("panel")
+        except profile.ProfileError as err:
+            _LOGGER.warning("Vista de máquina: %s", err)
+    available = await hass.async_add_executor_job(profile.panels) if connection.user.is_admin else []
+    connection.send_result(msg["id"], {"profile": pid, "panel": panel, "prefix": machine.get("prefix") or (panel or {}).get("prefix", ""), "available": available})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/get_config"})

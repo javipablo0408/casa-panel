@@ -234,6 +234,66 @@ def test_block_release_uses_the_real_age():
     assert not brain.block_expired(False, 99999)
 
 
+# ----------------------------------------------------------------------------- vista de máquina
+
+def test_the_haier_profile_ships_a_valid_machine_panel():
+    prof = profile.load("haier_r290", ROOT / "profiles")
+    panel = profile.validate_panel(prof["panel"])
+    titles = [s["title"] for s in panel["sections"]]
+    assert titles[:6] == ["Temperaturas", "Compresor", "Circuito hidráulico", "Salidas activas", "Modos activos", "Control"]
+    assert {p["id"]: p["prefix"] for p in profile.panels(ROOT / "profiles")} == {"haier_r290": "haier_r290"}
+    ents = [i["e"] for sec in panel["sections"] for i in sec["items"]]
+    assert len(ents) >= 50  # el diseño completo de la aerotermia (una lectura puede salir en dos secciones, como en el panel original)
+
+
+def test_machine_panel_rejects_bad_layouts():
+    import copy
+    good = profile.load("haier_r290", ROOT / "profiles")["panel"]
+
+    def bad(mutate, expect):
+        p = copy.deepcopy(good); mutate(p)
+        try:
+            profile.validate_panel(p)
+        except profile.ProfileError as err:
+            assert expect in str(err), str(err)
+        else:
+            raise AssertionError(f"debía rechazarse: {expect}")
+
+    bad(lambda p: p["sections"][0]["items"][0].update(e="light.sala"), "dominio.sufijo")
+    bad(lambda p: p["sections"][0]["items"][0].update(e="sensor.Bad Name"), "dominio.sufijo")
+    bad(lambda p: p["sections"][0]["items"][0].update(type="grafico"), "type")
+    bad(lambda p: p["sections"][0]["items"][0].update(tone="rojo"), "tone")
+    bad(lambda p: p["sections"][0]["items"][0].update(dec=True), "dec")
+    bad(lambda p: p["sections"][0]["items"][0].update(dec=9), "dec")
+    bad(lambda p: p["sections"][0].update(cols=7), "cols")
+    bad(lambda p: p["sections"][3]["items"][0].update(e="sensor.x_y"), "binary_sensor")  # una píldora exige binary_sensor
+    bad(lambda p: p["sections"][5]["items"][0].update(options={}), "options")
+    bad(lambda p: p.update(prefix="Mal Prefijo"), "prefix")
+    bad(lambda p: p.update(sections=[]), "sections")
+    bad(lambda p: p.update(header={"on": "sensor.a_b", "otro": "sensor.a_b"}), "header")
+    bad(lambda p: p.update(nav=""), "nav")
+    bad(lambda p: p["sections"][0].update(items=p["sections"][0]["items"] * 30), "demasiados")
+
+
+def test_a_profile_with_a_broken_panel_does_not_load_but_the_brain_profile_alone_is_fine():
+    import json, tempfile
+    from pathlib import Path
+    prof = json.loads((ROOT / "profiles" / "haier_r290.json").read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as d:
+        prof["panel"]["sections"][0]["cols"] = 9
+        (Path(d) / "haier_r290.json").write_text(json.dumps(prof), encoding="utf-8")
+        try:
+            profile.load("haier_r290", Path(d))
+        except profile.ProfileError as err:
+            assert "cols" in str(err)
+        else:
+            raise AssertionError("un panel roto debe rechazarse al cargar")
+        assert profile.panels(Path(d)) == []  # y no se ofrece en el asistente
+        del prof["panel"]
+        (Path(d) / "haier_r290.json").write_text(json.dumps(prof), encoding="utf-8")
+        assert profile.load("haier_r290", Path(d))["id"] == "haier_r290"  # sin panel sigue valiendo para el cerebro
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

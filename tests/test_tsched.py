@@ -184,6 +184,36 @@ def test_ws():
     asyncio.run(_ws_flow())
 
 
+def test_machine_panel_command_serves_the_layout_and_hides_the_catalogue_from_non_admins():
+    import asyncio, inspect
+    from custom_components.casa_panel import ws_machine_panel, DOMAIN
+    fn = inspect.unwrap(ws_machine_panel)
+
+    class Conn:
+        def __init__(self, admin): self.user = type("U", (), {"is_admin": admin})(); self.out = None
+        def send_result(self, _id, r): self.out = ("ok", r)
+        def send_error(self, _id, code, msg): self.out = ("error", code)
+
+    class Hass:
+        def __init__(self, cfg): self.data = {DOMAIN: {"config": cfg}} if cfg is not None else {}
+        async def async_add_executor_job(self, f, *a): return f(*a)
+
+    async def run(cfg, admin):
+        c = Conn(admin); await fn(Hass(cfg), c, {"id": 1}); return c.out
+
+    # sin equipo elegido: sin diseño
+    kind, r = asyncio.run(run({"machine": {}}, True)); assert kind == "ok" and r["panel"] is None and r["available"][0]["id"] == "haier_r290"
+    # con equipo: diseño y prefijo; el catálogo solo lo ve el instalador
+    cfg = {"machine": {"profile": "haier_r290", "prefix": "mi_haier"}}
+    kind, r = asyncio.run(run(cfg, False)); assert kind == "ok" and r["panel"]["nav"] == "Aerotermia" and r["prefix"] == "mi_haier" and r["available"] == []
+    # prefijo vacío: el del perfil
+    kind, r = asyncio.run(run({"machine": {"profile": "haier_r290"}}, False)); assert r["prefix"] == "haier_r290"
+    # un equipo que no existe no rompe el panel
+    kind, r = asyncio.run(run({"machine": {"profile": "no_existe"}}, False)); assert kind == "ok" and r["panel"] is None
+    # integración no cargada
+    kind, r = asyncio.run(run(None, True)); assert kind == "error" and r == "not_ready"
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

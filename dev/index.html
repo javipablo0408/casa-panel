@@ -112,6 +112,30 @@ const mk = () => ({
   config: { unit_system: { temperature: "°C" } },
   callWS: async (m) => {
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
+    if (m.type === "casa_panel/machine_panel") {
+      const prof = await (await fetch("../custom_components/casa_panel/profiles/haier_r290.json")).json(), P = prof.panel, mc = stored.machine || {};
+      const available = q.get("admin") !== "0" ? [{ id: prof.id, name: prof.name, prefix: P.prefix, nav: P.nav }] : [];
+      if (mc.profile !== prof.id) return { profile: mc.profile || "", panel: null, prefix: "", available };
+      const prefix = mc.prefix || P.prefix;
+      if (!window.__mseed || window.__mseed !== prefix) {
+        window.__mseed = prefix;
+        const VAL = { potencia_electrica: 0, potencia_termica: 0, modo_unidad_exterior: "2.0", temp_exterior_tao: 13, temp_entrada_agua_twi: 26.1, temp_salida_agua_two: 33.1, lectura_temp_consigna_zona_1: 45, temp_deposito_inercia_volano: 29.7, temp_descarga_compresor: 31.4,
+          temp_succion_compresor: 22.5, temp_ipm: 17, frecuencia_compresor: 0, velocidad_ventilador: 0, lectura_control_carga_compresor: 30, corriente_compresor: 0, corriente_entrada_total: 0, super_aqua_caudal_agua: 0, presion_agua: 1.6, alta_presion: 5.4, baja_presion: 5.4,
+          set_temp_zona_1: 45, set_temp_zona_2: 24, set_temp_acs: 45, control_carga_compresor: 30, lectura_modo_operacion_actual: "2.0", codigo_fallo_actual: "0", subcodigo_fallo_actual: "0", lectura_temp_consigna_zona_2: 24, lectura_fuente_calefaccion_respaldo: "Ninguna", sensor_thi: 17, sensor_tho: 12, lectura_duracion_modo_turbo: "0 min" };
+        const ON = ["indicador_encendido_zona1", "estado_real_on_off", "on_off_control"];
+        const items = [...Object.values(P.header).map((e) => ({ e })), ...P.metrics, ...P.sections.flatMap((x) => x.items)];
+        for (const it of items) {
+          const [d, ...r] = it.e.split("."), rest = r.join("."), id = `${d}.${prefix}_${rest}`; let state, a = { friendly_name: id };
+          if (d === "sensor") { state = String(VAL[rest] ?? 0); if (/temp|sensor_th/.test(rest)) a.unit_of_measurement = "°C"; if (/potencia/.test(rest)) a.unit_of_measurement = "W"; if (/presion/.test(rest)) a.unit_of_measurement = "bar"; if (/frecuencia/.test(rest)) a.unit_of_measurement = "Hz"; if (/ventilador/.test(rest)) a.unit_of_measurement = "rpm"; if (/corriente/.test(rest)) a.unit_of_measurement = "A"; if (/caudal/.test(rest)) a.unit_of_measurement = "l/h"; if (/^(lectura_)?control_carga/.test(rest)) a.unit_of_measurement = "%"; }
+          else if (d === "number") { state = String(VAL[rest] ?? 0); a = { ...a, min: rest.includes("acs") ? 30 : rest.includes("carga") ? 0 : 5, max: rest.includes("acs") ? 80 : rest.includes("carga") ? 100 : 60, step: rest.includes("carga") ? 1 : 0.5, unit_of_measurement: rest.includes("carga") ? "%" : "°C" }; }
+          else if (d === "select") { state = "Automatico"; a.options = ["Calefaccion", "Enfriamiento", "ACS", "Automatico"]; }
+          else state = ON.includes(rest) ? "on" : "off";
+          states[id] = { entity_id: id, state, attributes: a };
+        }
+        setTimeout(() => { el.hass = mk(); }, 50);
+      }
+      return { profile: prof.id, panel: P, prefix, available };
+    }
     if (m.type === "casa_panel/tsched_set") {
       const e = m.entry; window.__tsSet = m;
       if (e.on && !(e.plan && e.plan.length && e.comfort != null && e.eco != null)) throw new Error("para activar el horario hacen falta las dos consignas y al menos una franja");
