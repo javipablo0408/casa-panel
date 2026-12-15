@@ -56,11 +56,97 @@ EXTRAS: dict[str, tuple[str, ...]] = {
     "curve_max_summer": ("input_number", "number"),
 }
 CURVE_SITE_KEYS = ("curve_gain", "curve_boost", "curve_min_winter", "curve_max_winter", "curve_min_summer", "curve_max_summer")
-DEFAULT_CONFIG: dict[str, Any] = {"mode": "off", "profile": "", "roles": {}, "extras": {}, "zones": []}
+SEASONS = ("entity", "winter", "summer")  # de dónde sale la estación: de una entidad, o fija
+CURVE_DEFAULTS = {"gain": 1.0, "boost": 2.0, "min_winter": 28.0, "max_winter": 45.0, "min_summer": 12.0, "max_summer": 18.0}
+CURVE_RANGES = {"gain": (0.0, 5.0), "boost": (0.0, 10.0), "min_winter": (-10.0, 90.0), "max_winter": (-10.0, 90.0), "min_summer": (-10.0, 90.0), "max_summer": (-10.0, 90.0)}
+ZONE_VALUES = {"slope_value": (0.0, 2.0, 0.6), "offset_value": (-10.0, 10.0, 0.0)}  # valores propios de la zona si no hay entidad
+DEFAULT_CONFIG: dict[str, Any] = {"mode": "off", "profile": "", "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {}}
+
+# Variables del algoritmo que el instalador puede ajustar por casa: (clave en `limits`) → (grupo, etiqueta corta, paso del campo).
+_GROUPS = {
+    "tank": "Depósito de inercia", "write": "Escritura de la impulsión", "supply": "Límites de impulsión",
+    "curve": "Curva de impulsión", "demand": "Límite de demanda de la máquina",
+}
+_LIMIT_META = {
+    "buffer_start_winter": ("tank", "Invierno · arrancar si el depósito está por debajo de", 0.5),
+    "buffer_run_winter": ("tank", "Invierno · ya en marcha, seguir mientras esté por debajo de", 0.5),
+    "buffer_wait_winter": ("tank", "Invierno · hay margen para esperar si está por encima de", 0.5),
+    "buffer_start_summer": ("tank", "Verano · arrancar si el depósito está por encima de", 0.5),
+    "buffer_run_summer": ("tank", "Verano · ya en marcha, seguir mientras esté por encima de", 0.5),
+    "buffer_wait_summer": ("tank", "Verano · hay margen para esperar si está por debajo de", 0.5),
+    "write_interval_s": ("write", "Tiempo mínimo entre escrituras de la consigna", 60),
+    "write_step": ("write", "Paso de la consigna y diferencia mínima para reescribirla", 0.1),
+    "restart_block_s": ("write", "Bloqueo de rearranque tras parar con el depósito caliente", 60),
+    "fixed_supply_winter": ("supply", "Impulsión fija en invierno (sin curva)", 0.5),
+    "fixed_supply_summer": ("supply", "Impulsión fija en verano (sin curva)", 0.5),
+    "supply_min_winter": ("supply", "Impulsión mínima en invierno", 0.5),
+    "supply_max_winter": ("supply", "Impulsión máxima en invierno", 0.5),
+    "supply_min_summer": ("supply", "Impulsión mínima en verano", 0.5),
+    "supply_max_summer": ("supply", "Impulsión máxima en verano", 0.5),
+}
+_CURVE_META = {
+    "gain": ("Ganancia sobre el déficit de la zona", "", 0.1, "Cuánto sube la consigna de la curva por cada grado que falta."),
+    "boost": ("Refuerzo en la fase de subida", "°C", 0.5, "Suma extra mientras la zona está muy por debajo de su consigna o en ciclo de aprendizaje."),
+    "min_winter": ("Mínimo de la curva en invierno", "°C", 0.5, "La curva nunca baja de aquí."),
+    "max_winter": ("Máximo de la curva en invierno", "°C", 0.5, "La curva nunca sube de aquí."),
+    "min_summer": ("Mínimo de la curva en verano", "°C", 0.5, "La curva nunca baja de aquí."),
+    "max_summer": ("Máximo de la curva en verano", "°C", 0.5, "La curva nunca sube de aquí."),
+}
+_DEMAND_META = {
+    "max": ("Límite máximo", "%", 1, "Tope del límite de demanda."),
+    "min": ("Límite mínimo", "%", 1, "Suelo del límite de demanda."),
+    "urgent_bonus": ("Extra si hay una zona urgente", "%", 1, "Se suma al escalón cuando alguna zona está muy por debajo de su consigna."),
+    "margin_gain": ("Sensibilidad a la previsión exterior", "", 1, "Cuánto ajusta el límite la diferencia con la temperatura exterior prevista."),
+}
+
+
+def catalog() -> list[dict[str, Any]]:
+    """Variables ajustables, con su rango y descripción, para que el Instalador pinte el formulario."""
+    out: list[dict[str, Any]] = []
+    for key, (lo, hi, unit, desc) in profile.LIMITS.items():
+        group, label, step = _LIMIT_META[key]
+        out.append({"scope": "params", "key": key, "group": group, "label": label, "unit": unit, "min": lo, "max": hi, "step": step, "help": desc})
+    for key, (label, unit, step, desc) in _CURVE_META.items():
+        lo, hi = CURVE_RANGES[key]
+        out.append({"scope": "curve", "key": key, "group": "curve", "label": label, "unit": unit, "min": lo, "max": hi, "step": step, "help": desc})
+    for key, (label, unit, step, desc) in _DEMAND_META.items():
+        out.append({"scope": "demand", "key": key, "group": "demand", "label": label, "unit": unit, "min": 0, "max": 100, "step": step, "help": desc})
+    return out
+
+
+def effective_profile(prof: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """El perfil con los ajustes de esta casa encima. Es lo que realmente usa el cerebro."""
+    eff = {**prof, "limits": {**prof.get("limits", {}), **cfg.get("params", {})}, "demand": {**prof.get("demand", {}), **cfg.get("demand", {})}}
+    return eff
+
+
+def defaults_for(prof: dict[str, Any]) -> dict[str, Any]:
+    """Valores por defecto que ve el instalador: los del perfil (y, donde no los define, los del cerebro)."""
+    p = profile.params_from_profile(prof)
+    return {
+        "params": {k: getattr(p, k) for k in profile.LIMITS},
+        "demand": {"steps": [list(x) for x in p.demand_steps], "max": p.demand_max, "min": p.demand_min,
+                   "urgent_bonus": p.demand_urgent_bonus, "margin_gain": p.demand_margin_gain},
+        "curve": dict(CURVE_DEFAULTS),
+    }
 
 
 class ConfigError(ValueError):
     """Configuración de calefacción no válida; el mensaje va al instalador."""
+
+
+def _bad(msg: str):
+    raise ConfigError(msg)
+
+
+def _number(value: Any, where: str, lo: float, hi: float) -> float:
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ConfigError(f"{where}: tiene que ser un número")
+    if not lo <= value <= hi:
+        raise ConfigError(f"{where}: {value} está fuera de {lo:g}–{hi:g}")
+    return float(value)
 
 
 def _entity(value: Any, where: str, domains: tuple[str, ...]) -> str:
@@ -78,7 +164,7 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
     mode = cfg.get("mode", "off")
     if mode not in ("off", "shadow"):
         raise ConfigError("mode: solo «off» o «shadow» (el modo activo aún no existe)")
-    out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": []}
+    out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {}}
     if mode == "off":
         if not cfg.get("profile"):
             return out
@@ -122,17 +208,63 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
                 zone[field] = _entity(z[field], f"zones[{i}].{field}", domains)
             elif required:
                 raise ConfigError(f"zones[{i}].{field}: obligatorio")
-        unknown = set(z) - set(ZONE_FIELDS) - {"name"}
+        for key, (lo, hi, _d) in ZONE_VALUES.items():
+            if z.get(key) not in (None, ""):
+                zone[key] = _number(z[key], f"zones[{i}].{key}", lo, hi)
+        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name"}
         if unknown:
             raise ConfigError(f"zones[{i}]: campos desconocidos: {', '.join(sorted(unknown))}")
         out["zones"].append(zone)
     if mode == "shadow" and not out["zones"]:
         raise ConfigError("zones: añade al menos una zona")
-    used = [e for e in out["roles"].values()] + list(out["extras"].values()) + [v for z in out["zones"] for k, v in z.items() if k != "name"]
-    # Una misma entidad puede servir a varias zonas, pero no puede ser a la vez de la máquina y de otra cosa.
     if len(set(out["roles"].values())) != len(out["roles"].values()):
         raise ConfigError("Una misma entidad no puede ocupar dos roles de la máquina")
-    del used
+    # Ajustes del algoritmo propios de esta casa: se validan sobre el perfil ya con ellos aplicados.
+    season = cfg.get("season", "entity")
+    if season not in SEASONS:
+        raise ConfigError(f"season: debe ser uno de {', '.join(SEASONS)}")
+    out["season"] = season
+    params = cfg.get("params", {})
+    if not isinstance(params, dict):
+        raise ConfigError("params: debe ser un objeto")
+    for key, val in params.items():
+        if key not in profile.LIMITS:
+            raise ConfigError(f"params.{key}: variable desconocida")
+        lo, hi, _u, _d = profile.LIMITS[key]
+        out["params"][key] = _number(val, f"params.{key}", lo, hi)
+    demand = cfg.get("demand", {})
+    if not isinstance(demand, dict):
+        raise ConfigError("demand: debe ser un objeto")
+    for key, val in demand.items():
+        if key == "steps":
+            if not isinstance(val, list):
+                raise ConfigError("demand.steps: lista de pares [umbral, límite]")
+            out["demand"]["steps"] = [[_number(r[0], "demand.steps umbral", 0, 1000), _number(r[1], "demand.steps límite", 0, 100)] if isinstance(r, (list, tuple)) and len(r) == 2
+                                      else _bad("demand.steps: cada fila es [umbral, límite]") for r in val]
+        elif key in ("max", "min", "urgent_bonus", "margin_gain"):
+            out["demand"][key] = _number(val, f"demand.{key}", 0, 100)
+        else:
+            raise ConfigError(f"demand.{key}: variable desconocida")
+    curve = cfg.get("curve", {})
+    if not isinstance(curve, dict):
+        raise ConfigError("curve: debe ser un objeto")
+    for key, val in curve.items():
+        if key == "enabled":
+            if not isinstance(val, bool):
+                raise ConfigError("curve.enabled: debe ser verdadero o falso")
+            out["curve"]["enabled"] = val
+        elif key in CURVE_RANGES:
+            out["curve"][key] = _number(val, f"curve.{key}", *CURVE_RANGES[key])
+        else:
+            raise ConfigError(f"curve.{key}: variable desconocida")
+    site = {**CURVE_DEFAULTS, **{k: v for k, v in out["curve"].items() if k != "enabled"}}
+    for sea in ("winter", "summer"):
+        if site[f"min_{sea}"] >= site[f"max_{sea}"]:
+            raise ConfigError(f"curve: el mínimo de {'invierno' if sea == 'winter' else 'verano'} debe ser menor que el máximo")
+    try:
+        profile.validate(effective_profile(prof, out))
+    except profile.ProfileError as err:
+        raise ConfigError(f"Ajustes de la máquina: {err}") from err
     return out
 
 
@@ -173,8 +305,9 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         st, _ = state(eid, "")
         return st == "on"
 
+    season = cfg.get("season", "entity")
     winter_ent = extras.get("winter")
-    winter = on(winter_ent) if winter_ent else True
+    winter = True if season == "winter" else False if season == "summer" else (on(winter_ent) if winter_ent else True)
 
     zones, zones_curve = [], []
     for z in cfg["zones"]:
@@ -185,7 +318,7 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         base = dict(
             name=nm, temp=temp, setpoint=sp, overshoot=num(z.get("overshoot"), "", 0), lag_min=num(z.get("lag"), "", 0),
             occupied=on(z.get("occupied")), learning_cycle=on(z.get("cycle")), ramp_up=num(z.get("ramp_up"), "", 0),
-            slope=num(z.get("slope"), "", 0.6), offset=num(z.get("offset"), "", 0),
+            slope=num(z.get("slope"), "", z.get("slope_value", 0.6)), offset=num(z.get("offset"), "", z.get("offset_value", 0.0)),
         )
         zones.append(brain.Zone(**base, mins_to_start=brain.minutes_to_next(nxt_state or "", _ts(nxt_attrs.get("next_event")), now_ts)))
         zones_curve.append(brain.Zone(**base))
@@ -217,18 +350,17 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
 
     # Curva de impulsión: la propia (si hay con qué calcularla) y la que publica la instalación, para compararlas.
     curve_flag = extras.get("curve_enabled")
-    curve_on = on(curve_flag) if curve_flag else bool(sup_ent)
+    own = cfg.get("curve", {})
+    curve_on = on(curve_flag) if curve_flag else own.get("enabled", bool(sup_ent))
     yaml_curve = None
     if extras.get("curve_value"):
         st, _ = state(extras["curve_value"], "")
         yaml_curve = brain.fnum(st, None) if st is not None else None
     own_curve = None
-    if curve_on and zones_curve and all(extras.get(k) for k in CURVE_SITE_KEYS):
-        site = brain.CurveSite(
-            gain=num(extras["curve_gain"], "", 1.0), boost=num(extras["curve_boost"], "", 2.0),
-            min_winter=num(extras["curve_min_winter"], "", 28.0), max_winter=num(extras["curve_max_winter"], "", 45.0),
-            min_summer=num(extras["curve_min_summer"], "", 12.0), max_summer=num(extras["curve_max_summer"], "", 18.0),
-        )
+    if curve_on and zones_curve:
+        # Cada variable de la curva sale de una entidad si está enlazada y disponible; si no, del valor de esta casa.
+        mine = {**CURVE_DEFAULTS, **{k: v for k, v in own.items() if k != "enabled"}}
+        site = brain.CurveSite(**{k: num(extras.get(f"curve_{k}"), "", mine[k]) for k in CURVE_DEFAULTS})
         own_curve = brain.flow_temperature(zones_curve, winter, t_out, site, params)
     used_curve = (own_curve if own_curve is not None else yaml_curve) if curve_on else None
 
@@ -341,14 +473,14 @@ class Shadow:
     def _apply_profile(self) -> None:
         self.profile, self.params = None, brain.Params()
         if self.cfg["mode"] == "shadow":
-            self.profile = profile.load(self.cfg["profile"])
+            self.profile = effective_profile(profile.load(self.cfg["profile"]), self.cfg)
             self.params = profile.params_from_profile(self.profile)
 
     def _entities(self) -> set[str]:
         c = self.cfg
         ents = set(c["roles"].values()) | set(c["extras"].values())
         for z in c["zones"]:
-            ents |= {v for k, v in z.items() if k != "name"}
+            ents |= {v for k, v in z.items() if k in ZONE_FIELDS}
         return ents
 
     def _listen(self) -> None:

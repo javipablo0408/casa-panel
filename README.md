@@ -97,6 +97,17 @@ El algoritmo de calefacción de la instalación de referencia (demanda por zonas
 - **Los valores aprendidos** (rampas, overshoot, adelanto de precalentado) **no** van en el perfil: cada casa aprende los suyos.
 - **Añadir una máquina:** copia `generic.json`, ajusta roles y límites con la ficha técnica y déjala como `theoretical` hasta comprobarla en una instalación real. Una máquina que no se ha visto no se mapea de memoria.
 
+### Configurar el algoritmo desde el Instalador
+
+**Instalador › Calefacción** tiene cinco subpestañas: **En vivo**, **Máquina**, **Zonas**, **Algoritmo** y **Datos de la casa**. Cada variable del algoritmo se puede indicar por casa, sin helpers de YAML:
+
+- **Máquina:** perfil y entidades de cada rol (marcha, consigna de impulsión, temperaturas, modo…).
+- **Zonas:** sonda y consigna de cada zona, y de forma opcional pendiente y offset de su curva, datos aprendidos y horario.
+- **Algoritmo:** estación (por entidad o fija), curva de impulsión (activada, desactivada o automática) y todos los umbrales: depósito, escritura de la consigna, límites de impulsión, curva y tabla del límite de demanda. Lo que se deja vacío usa el valor del perfil, que se ve en gris. Cada valor propio tiene su botón «Restablecer».
+- **Datos de la casa:** entidades opcionales para comparar con una automatización que ya funcione. Si una entidad de la curva está enlazada y disponible, manda sobre el valor de la casa; si no, se usa el valor de la casa.
+
+Los ajustes se validan en el servidor sobre el perfil ya con ellos aplicados: fuera de rango, no numérico (`nan`, texto, booleano), impulsión mínima mayor que la máxima, impulsión fija fuera de sus límites, tabla de demanda no creciente… se rechazan con el motivo. Una casa solo guarda lo que cambia respecto al perfil.
+
 ### Modo sombra
 
 En **Instalador › Calefacción** se enlaza la máquina (eligiendo un perfil), las zonas y, si se quiere, los datos de la instalación (estación, aprendizaje, horario, curva). Al activar el **modo sombra** el cerebro lee esas entidades cada 30 s y ante cada cambio, calcula qué haría y lo compara con lo que hace el sistema actual: marcha y paro, impulsión y, si hay con qué calcularla, la curva. La pestaña enseña los contadores (ciclos, % de coincidencia), el último cálculo lado a lado y las últimas diferencias. Los contadores se guardan y sobreviven a un reinicio.
@@ -132,7 +143,7 @@ tests/                          pruebas del backend contra HA real
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
 - Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
-- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales y comandos, 9 del motor de decisión, 2 del frontend, 22 del cerebro y los perfiles, 2 de la prueba dorada y 12 del modo sombra: 91 en total).
+- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales y comandos, 9 del motor de decisión, 2 del frontend, 22 del cerebro y los perfiles, 2 de la prueba dorada y 21 del modo sombra y los ajustes de la casa: 100 en total).
 - Estado de verificación: el frontend se probó en navegador con el simulador y con una instalación real (solo lectura). Las pruebas de `tests/test_casa_panel.py` **aún no se han ejecutado** (necesitan Linux y el plugin oficial, que va por detrás de HA). **La instalación de servicios y la creación de termostatos virtuales no se han probado de punta a punta contra un HA real**: solo contra simuladores, y los datos que envían sí se validaron contra los esquemas reales de los flujos de HA 2026.12.2.
 
 ## Limitaciones actuales

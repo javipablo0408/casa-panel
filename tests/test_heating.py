@@ -160,6 +160,132 @@ def test_stats_count_only_valid_cycles_and_keep_a_short_recent_list():
     assert again.cycles == 50 and again.as_dict()["machine_agree_pct"] == 50.0  # sobrevive a un reinicio
 
 
+# ----------------------------------------------------------------------------- variables propias de la casa
+
+def _site_cfg(**over):
+    """Una casa sin helpers de YAML: todo se indica en el panel."""
+    c = {"mode": "shadow", "profile": "haier_r290",
+         "roles": {"power": "switch.m", "supply_setpoint": "number.s", "outdoor_temp": "sensor.e", "buffer_temp": "sensor.d"},
+         "zones": [{"name": "Salón", "temp": "sensor.t", "setpoint": "number.c"}]}
+    c.update(over)
+    return c
+
+
+def _site_states(**kw):
+    st = {"switch.m": ("off", {}), "number.s": ("35", {}), "sensor.e": ("5", {}), "sensor.d": ("20", {}), "sensor.t": ("19", {}), "number.c": ("21", {})}
+    st.update(kw)
+    return st
+
+
+def _params_of(cfg):
+    return profile.params_from_profile(heating.effective_profile(profile.load("haier_r290"), cfg))
+
+
+def test_without_any_override_the_profile_values_are_used():
+    cfg = heating.validate_config(_site_cfg())
+    assert cfg["params"] == {} and cfg["curve"] == {} and cfg["season"] == "entity"
+    assert _params_of(cfg) == brain.Params()
+    d = heating.defaults_for(profile.load("haier_r290"))
+    assert d["params"]["buffer_start_winter"] == 25 and d["curve"]["max_winter"] == 45 and d["demand"]["steps"] == [[0.3, 30], [1.0, 40], [2.0, 50]]
+
+
+def test_house_values_override_the_profile_and_change_the_decision():
+    cold_buffer = _site_states(**{"sensor.d": ("30", {})})  # 30 °C: por encima del umbral de arranque de 25
+    base = heating.validate_config(_site_cfg())
+    assert heating.evaluate(base, fake(cold_buffer), NOW, _params_of(base))["would"]["machine_on"] is False
+    mine = heating.validate_config(_site_cfg(params={"buffer_start_winter": 32}))
+    assert heating.evaluate(mine, fake(cold_buffer), NOW, _params_of(mine))["would"]["machine_on"] is True
+
+
+def test_house_curve_values_are_used_without_any_helper_entity():
+    cfg = heating.validate_config(_site_cfg(curve={"enabled": True, "gain": 2.0, "boost": 0.0, "min_winter": 30, "max_winter": 38}))
+    r = heating.evaluate(cfg, fake(_site_states()), NOW, _params_of(cfg))
+    assert r["curve"]["own"] is not None and 30 <= r["curve"]["own"] <= 38 and r["would"]["supply"] == r["curve"]["own"]
+    capped = heating.validate_config(_site_cfg(curve={"enabled": True, "min_winter": 28, "max_winter": 30}))
+    assert heating.evaluate(capped, fake(_site_states(**{"sensor.t": ("5", {})})), NOW, _params_of(capped))["would"]["supply"] <= 30
+    off = heating.validate_config(_site_cfg(curve={"enabled": False}))
+    assert heating.evaluate(off, fake(_site_states()), NOW, _params_of(off))["would"]["supply"] == 35.0  # impulsión fija del perfil
+
+
+def test_an_entity_beats_the_house_value_only_when_it_is_available():
+    cfg = heating.validate_config(_site_cfg(curve={"enabled": True, "max_winter": 40}, extras={"curve_max_winter": "input_number.techo"}))
+    hot = _site_states(**{"sensor.t": ("5", {})})
+    assert heating.evaluate(cfg, fake({**hot, "input_number.techo": ("33", {})}), NOW, _params_of(cfg))["would"]["supply"] <= 33
+    assert 33 < heating.evaluate(cfg, fake({**hot, "input_number.techo": ("unavailable", {})}), NOW, _params_of(cfg))["would"]["supply"] <= 40
+
+
+def test_season_can_be_fixed_or_come_from_an_entity():
+    for season, winter in (("winter", True), ("summer", False)):
+        cfg = heating.validate_config(_site_cfg(season=season, extras={"winter": "input_boolean.inv"}))
+        assert heating.evaluate(cfg, fake(_site_states(**{"input_boolean.inv": ("off" if winter else "on", {})})), NOW, _params_of(cfg))["winter"] is winter
+    ent = heating.validate_config(_site_cfg(extras={"winter": "input_boolean.inv"}))
+    assert heating.evaluate(ent, fake(_site_states(**{"input_boolean.inv": ("off", {})})), NOW, _params_of(ent))["winter"] is False
+    raises(lambda: heating.validate_config(_site_cfg(season="otoño")), "season")
+
+
+def test_zone_slope_and_offset_values_are_used_when_there_is_no_entity():
+    steep = heating.validate_config(_site_cfg(zones=[{"name": "Salón", "temp": "sensor.t", "setpoint": "number.c", "slope_value": 1.5, "offset_value": 2}], curve={"enabled": True}))
+    flat = heating.validate_config(_site_cfg(zones=[{"name": "Salón", "temp": "sensor.t", "setpoint": "number.c", "slope_value": 0.2, "offset_value": 0}], curve={"enabled": True}))
+    a = heating.evaluate(steep, fake(_site_states()), NOW, _params_of(steep))["curve"]["own"]
+    b = heating.evaluate(flat, fake(_site_states()), NOW, _params_of(flat))["curve"]["own"]
+    assert a > b
+
+
+def test_invalid_house_values_are_rejected_with_a_reason():
+    def bad(text, **over):
+        raises(lambda: heating.validate_config(_site_cfg(**over)), text)
+    bad("params.inventado", params={"inventado": 1})
+    bad("fuera de", params={"buffer_start_winter": 500})
+    bad("tiene que ser un número", params={"buffer_start_winter": "alto"})
+    bad("tiene que ser un número", params={"write_interval_s": float("nan")})
+    bad("tiene que ser un número", params={"write_interval_s": True})
+    bad("menor que supply_max_winter", params={"supply_min_winter": 50, "supply_max_winter": 40})
+    bad("fixed_supply_winter", params={"fixed_supply_winter": 80})
+    bad("params: debe ser un objeto", params=[1])
+    bad("curve.inventado", curve={"inventado": 1})
+    bad("fuera de", curve={"gain": 99})
+    bad("verdadero o falso", curve={"enabled": "sí"})
+    bad("mínimo de invierno", curve={"min_winter": 45, "max_winter": 30})
+    bad("demand.steps", demand={"steps": "mucho"})
+    bad("cada fila", demand={"steps": [[1]]})
+    bad("crecientes", demand={"steps": [[1, 40], [0.5, 30]]})
+    bad("demand.min", demand={"min": 80})
+    bad("demand.inventado", demand={"inventado": 1})
+    bad("fuera de", zones=[{"name": "Z", "temp": "sensor.t", "setpoint": "number.c", "slope_value": 9}])
+    bad("tiene que ser un número", zones=[{"name": "Z", "temp": "sensor.t", "setpoint": "number.c", "offset_value": "x"}])
+
+
+def test_catalog_covers_every_limit_and_defaults_are_inside_their_ranges():
+    cat = heating.catalog()
+    assert {c["key"] for c in cat if c["scope"] == "params"} == set(profile.LIMITS)
+    for prof_id in ("haier_r290", "generic"):
+        d = heating.defaults_for(profile.load(prof_id))
+        for c in cat:
+            val = d[c["scope"]][c["key"]]
+            assert c["min"] <= val <= c["max"], (prof_id, c["key"], val)
+    assert all(c["group"] in heating._GROUPS and c["label"] and c["step"] > 0 for c in cat)
+
+
+async def _overrides_roundtrip():
+    hass = HomeAssistant(tempfile.mkdtemp())
+    shadow = heating.Shadow(hass)
+    await shadow.async_set_config(_site_cfg(params={"buffer_start_winter": 32}, curve={"max_winter": 40}))
+    assert shadow.params.buffer_start_winter == 32 and shadow.status()["config"]["params"] == {"buffer_start_winter": 32.0}
+    for k, v in _site_states().items():
+        hass.states.async_set(k, v[0])
+    shadow.run_once()
+    assert shadow.last["valid"]
+    await shadow.async_close()
+    again = heating.Shadow(hass)
+    await again.async_load()
+    assert again.params.buffer_start_winter == 32 and again.cfg["curve"]["max_winter"] == 40
+    await again.async_close()
+
+
+def test_overrides_are_applied_saved_and_reloaded():
+    asyncio.run(_overrides_roundtrip())
+
+
 # ----------------------------------------------------------------------------- extremo a extremo con un HA real de pruebas
 
 async def _run_scenarios(n: int, seed: int):
@@ -215,7 +341,7 @@ def test_adapter_end_to_end_matches_the_original_templates():
 def test_the_module_has_no_way_to_call_services():
     src = (Path(heating.__file__)).read_text(encoding="utf-8")
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    for banned in (r"\.services\b", r"\basync_call\(", r"\bservice_call\b", r"turn_on", r"turn_off", r"set_value", r"async_set\("):
+    for banned in (r"\.services\b", r"\basync_call\(", r"\bservice_call\b", r"\bturn_on\b", r"\bturn_off\b", r"\bset_value\b", r"\bset_temperature\b", r"\bselect_option\b", r"async_set\("):
         assert not re.search(banned, code), f"heating.py contiene «{banned}»"
 
 

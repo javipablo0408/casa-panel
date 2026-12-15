@@ -122,12 +122,27 @@ const mk = () => ({
         { id: "haier_r290", name: "Aerotermia Haier R290 (volante de inercia, suelo radiante)", kind: "heat_pump", status: "verified", notes: "", roles: { power: { optional: false, example: "switch.haier_r290_on_off_control" }, supply_setpoint: { optional: false, example: "number.haier_r290_set_temp_zona_1" }, outdoor_temp: { optional: false, example: "sensor.haier_r290_temp_exterior_tao" }, buffer_temp: { optional: false, example: "sensor.haier_r290_temp_deposito_inercia_volano" }, mode: { optional: true, example: "" }, eco: { optional: true, example: "" } } },
         { id: "generic", name: "Genérico (marcha/paro y, si la hay, consigna de impulsión)", kind: "generic", status: "theoretical", notes: "Perfil conservador.", roles: { power: { optional: false, example: "" }, supply_setpoint: { optional: true, example: "" } } },
       ];
+      const DEF = { params: { buffer_start_winter: 25, buffer_run_winter: 50, buffer_wait_winter: 35, write_interval_s: 1200, write_step: 0.5, fixed_supply_winter: 35, supply_min_winter: 20, supply_max_winter: 55 },
+        demand: { steps: [[0.3, 30], [1, 40], [2, 50]], max: 60, min: 30, urgent_bonus: 10, margin_gain: 3 }, curve: { gain: 1, boost: 2, min_winter: 28, max_winter: 45, min_summer: 12, max_summer: 18 } };
+      const CAT = [
+        { scope: "params", key: "buffer_start_winter", group: "tank", label: "Invierno · arrancar si el depósito está por debajo de", unit: "°C", min: 0, max: 90, step: 0.5, help: "Invierno: arranca si el depósito está por debajo de esto" },
+        { scope: "params", key: "buffer_run_winter", group: "tank", label: "Invierno · ya en marcha, seguir mientras esté por debajo de", unit: "°C", min: 0, max: 90, step: 0.5, help: "Ya en marcha, sigue mientras el depósito esté por debajo" },
+        { scope: "params", key: "write_interval_s", group: "write", label: "Tiempo mínimo entre escrituras de la consigna", unit: "s", min: 0, max: 86400, step: 60, help: "Tiempo mínimo entre escrituras de la consigna de impulsión" },
+        { scope: "params", key: "supply_min_winter", group: "supply", label: "Impulsión mínima en invierno", unit: "°C", min: -10, max: 90, step: 0.5, help: "Impulsión mínima que se le escribe en invierno" },
+        { scope: "params", key: "supply_max_winter", group: "supply", label: "Impulsión máxima en invierno", unit: "°C", min: -10, max: 90, step: 0.5, help: "Impulsión máxima que se le escribe en invierno" },
+        { scope: "curve", key: "gain", group: "curve", label: "Ganancia sobre el déficit de la zona", unit: "", min: 0, max: 5, step: 0.1, help: "Cuánto sube la consigna de la curva por cada grado que falta." },
+        { scope: "curve", key: "max_winter", group: "curve", label: "Máximo de la curva en invierno", unit: "°C", min: -10, max: 90, step: 0.5, help: "La curva nunca sube de aquí." },
+        { scope: "demand", key: "max", group: "demand", label: "Límite máximo", unit: "%", min: 0, max: 100, step: 1, help: "Tope del límite de demanda." },
+      ];
       const status = () => {
         const on = H.cfg.mode === "shadow", n = H.cycles;
         return { config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
           roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
           zone_fields: { temp: { domains: ["sensor", "number"], required: true }, setpoint: { domains: ["number", "input_number"], required: true }, overshoot: { domains: ["input_number"], required: false }, schedule: { domains: ["schedule"], required: false } },
           extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
+          zone_values: { slope_value: { min: 0, max: 2, default: 0.6 }, offset_value: { min: -10, max: 10, default: 0 } },
+          groups: { tank: "Depósito de inercia", write: "Escritura de la impulsión", supply: "Límites de impulsión", curve: "Curva de impulsión", demand: "Límite de demanda de la máquina" },
+          defaults: { haier_r290: DEF, generic: { ...DEF, params: { ...DEF.params, fixed_supply_winter: 40 } } }, catalog: CAT,
           last: on ? { ts: Date.now() / 1000, valid: n % 5 !== 4, problems: n % 5 === 4 ? ["Temperatura exterior: «sensor.haier_r290_temp_exterior_tao» no está disponible"] : [], winter: true,
             zones: H.cfg.zones.map((z, i) => ({ name: z.name, asks: i === 0, urgent: false, deficit: 1.5, in_use: true, temp: 19.5, setpoint: 21 })),
             would: { machine_on: true, supply: 40, write_supply: false, demand: true, weight: 1.5, demand_limit: 40, block_restart: false, pump: true }, actual: { machine_on: n % 3 !== 0, supply: 39.5 }, curve: { own: 40, installation: 40 } } : null,

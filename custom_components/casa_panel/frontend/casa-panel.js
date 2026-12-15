@@ -865,15 +865,17 @@ class CasaPanel extends HTMLElement {
     if (want && !this._htS) this._htStart();
     else if (!want && this._htS) this._htStop();
   }
-  _htStart() { const S = (this._htS = { st: null, cfg: null, dirty: false, err: null, timer: null, busy: false }); this._htLoad(S); }
+  _htStart() { const S = (this._htS = { st: null, cfg: null, dirty: false, err: null, timer: null, busy: false, sub: "live" }); this._htLoad(S); }
   _htStop() { const S = this._htS; if (!S) return; this._htS = null; clearTimeout(S.timer); }
   async _htLoad(S) {
+    let first = false;
     try {
       S.st = await this._hass.callWS({ type: "casa_panel/heating_get" }); S.err = null;
-      if (!S.cfg) S.cfg = JSON.parse(JSON.stringify(S.st.config));
+      first = !S.cfg;
+      if (!S.cfg) S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config)));
     } catch (e) { S.err = "No se pudo leer la calefacción: " + (e.message || e.code || "error"); }
     if (this._htS !== S) return;
-    this._htRefresh(!S.dirty && !this._htEditing());
+    this._htRefresh(first || !S.st);  // el sondeo solo repinta el estado en vivo: así no se cierran los desplegables ni se pierde lo que se escribe
     clearTimeout(S.timer);
     S.timer = setTimeout(() => this._htLoad(S), 10000);
   }
@@ -894,11 +896,12 @@ class CasaPanel extends HTMLElement {
   async _htSave(mode) {
     const S = this._htS; if (!S || S.busy) return;
     S.busy = true;
-    const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v));
-    const cfg = { mode, profile: S.cfg.profile || "", roles: clean(S.cfg.roles), extras: clean(S.cfg.extras), zones: (S.cfg.zones || []).map(clean) };
+    const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== "" && v != null && !(typeof v === "number" && Number.isNaN(v))));
+    const cfg = { mode, profile: S.cfg.profile || "", roles: clean(S.cfg.roles), extras: clean(S.cfg.extras), zones: (S.cfg.zones || []).map(clean),
+      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve) };
     try {
       S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_set", config: cfg })) };
-      S.cfg = JSON.parse(JSON.stringify(S.st.config)); S.dirty = false; S.err = null;
+      S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.dirty = false; S.err = null;
       this._flash(mode === "shadow" ? "Modo sombra activado: solo observa y compara" : "Cerebro apagado");
     } catch (e) { S.err = e.message || e.code || "No se pudo guardar"; this._flash(S.err); }
     S.busy = false; this._htRefresh(true);
@@ -921,45 +924,88 @@ class CasaPanel extends HTMLElement {
     const bad = value && !this._hass.states[value];
     return `<input list="${this._htList(domains)}" data-act="${act}" ${attrs} value="${esc(value || "")}" placeholder="${esc(ph || domains[0] + ".…")}" autocomplete="off" spellcheck="false"${bad ? ' title="Esta entidad no existe en esta casa" style="border-color:var(--warm)"' : ""}>`;
   }
+  _htNorm(c) { c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
+  _htDemand(S) { const d = S.cfg.demand.steps || (S.st.defaults[S.cfg.profile] || { demand: { steps: [] } }).demand.steps; return d.map((r) => [r[0], r[1]]); }
   _htHtml() {
     const S = this._htS;
     if (!S || !S.st) return S && S.err ? `<p class="warn">${esc(S.err)}</p>` : `<p class="muted">Consultando…</p>`;
     this._htSeen = new Set(); this._htLists = [];
-    const st = S.st, cfg = S.cfg, on = st.config.mode === "shadow";
-    const prof = st.profiles.find((p) => p.id === cfg.profile);
+    const st = S.st, cfg = S.cfg, on = st.config.mode === "shadow", prof = st.profiles.find((p) => p.id === cfg.profile);
+    const SUBS = { live: "En vivo", machine: "Máquina", zones: "Zonas", algo: "Algoritmo", data: "Datos de la casa" };
+    const nav = `<div class="itabs" role="tablist" style="margin-top:0">${Object.entries(SUBS).map(([k, v]) =>
+      `<button class="itab ${S.sub === k ? "on" : ""}" data-act="htsub" data-v="${k}">${v}${k === "zones" && cfg.zones.length ? ` <small>${cfg.zones.length}</small>` : ""}</button>`).join("")}</div>`;
+    const head = `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
+      <div class="card"><div class="rrow"><span class="dot ${on ? "ok" : "opt"}"></span><div class="rn">Cerebro de calefacción · <b>${on ? "modo sombra" : "apagado"}</b>
+        <small>Calcula con las entidades de esta casa y se compara con lo que hace tu sistema actual. <b>No enciende ni apaga nada ni escribe ninguna consigna.</b></small></div></div>
+        <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn pri" data-act="htsave" ${S.busy || !cfg.profile ? "disabled" : ""}>Guardar y activar el modo sombra</button>
+          <button class="btn" data-act="htoff" ${S.busy || (!on && !S.dirty) ? "disabled" : ""}>Apagar</button><button class="btn" data-act="htreset">Reiniciar contadores</button>
+          <span class="muted htdirty">${S.dirty ? "Cambios sin guardar" : ""}</span></div></div>`;
+    const body = { live: () => this._htTabLive(), machine: () => this._htTabMachine(prof), zones: () => this._htTabZones(), algo: () => this._htTabAlgo(prof), data: () => this._htTabData() }[S.sub]();
+    return `${head}${nav}${body}${this._htLists.join("")}`;
+  }
+  _htTabLive() { return `<div class="htlive">${this._htLiveHtml()}</div>`; }
+  _htTabMachine(prof) {
+    const S = this._htS, st = S.st, cfg = S.cfg;
+    const roleRows = prof ? Object.entries(prof.roles).map(([r, m]) => `<label class="htf"><span>${esc(st.roles[r].label)}${m.optional ? ' <small class="muted">(opcional)</small>' : ""}</span>
+        ${this._htInput(st.roles[r].domains, "htrole", `data-k="${esc(r)}"`, cfg.roles[r], m.example)}</label>`).join("") : "";
+    return `<div class="card">
+        <label class="htf"><span>Perfil de máquina</span><select data-act="htprofile"><option value="">Elige un perfil…</option>${st.profiles.map((p) => `<option value="${esc(p.id)}" ${p.id === cfg.profile ? "selected" : ""}>${esc(p.name)} · ${p.status === "verified" ? "verificado" : "teórico"}</option>`).join("")}</select></label>
+        ${prof && prof.status !== "verified" ? `<p class="warn" style="margin:8px 0 0">Este perfil es teórico: no está comprobado en ninguna instalación real. Confirma sus límites con la ficha técnica de la máquina. ${esc(prof.notes || "")}</p>` : ""}
+        ${prof ? `<p class="muted" style="margin:10px 0 6px">Entidades de la máquina. Escribe para buscar; los campos opcionales pueden quedar vacíos y el cerebro se adapta a lo que haya.</p><div class="htgrid">${roleRows}</div>` : `<p class="muted" style="margin:8px 0 0">Elige un perfil para enlazar las entidades de la máquina.</p>`}</div>`;
+  }
+  _htTabZones() {
+    const S = this._htS, st = S.st;
+    const Z = { temp: "Temperatura", setpoint: "Consigna", overshoot: "Overshoot aprendido", lag: "Adelanto de precalentado (min)", occupied: "Zona en uso", schedule: "Horario",
+      ramp_up: "Rampa de subida", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje" };
+    const V = { slope_value: "Pendiente de la curva", offset_value: "Offset de la curva" };
+    const zones = (S.cfg.zones || []).map((z, i) => {
+      const req = Object.entries(st.zone_fields).filter(([, f]) => f.required), opt = Object.entries(st.zone_fields).filter(([, f]) => !f.required);
+      const f = ([k, m]) => `<label class="htf"><span>${esc(Z[k] || k)}</span>${this._htInput(m.domains, "htzone", `data-i="${i}" data-k="${esc(k)}"`, z[k])}</label>`;
+      const vals = Object.entries(st.zone_values).map(([k, m]) => `<label class="htf"><span>${esc(V[k] || k)} <small class="muted">(si no hay entidad · por defecto ${m.default})</small></span>
+        <input type="number" step="0.05" min="${m.min}" max="${m.max}" data-act="htzone" data-i="${i}" data-k="${esc(k)}" value="${z[k] ?? ""}" placeholder="${m.default}"></label>`).join("");
+      return `<div class="card" style="margin-bottom:10px"><div class="row" style="margin-bottom:8px"><input data-act="htzone" data-i="${i}" data-k="name" value="${esc(z.name)}" maxlength="40" aria-label="Nombre de la zona" style="max-width:240px">
+          <button class="btn sm" data-act="htdelzone" data-i="${i}">Quitar zona</button></div>
+        <div class="htgrid">${req.map(f).join("")}</div>
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y horario de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></div>`;
+    }).join("");
+    return `${zones || `<p class="muted">Aún no hay zonas. Añade una por cada espacio que pide calor por separado.</p>`}<div class="row"><button class="btn" data-act="htaddzone">Añadir zona</button></div>`;
+  }
+  _htTabData() {
+    const S = this._htS, st = S.st, cfg = S.cfg;
     const X = { winter: "Modo invierno (encendido = invierno)", learning: "Aprendizaje térmico activo", occupancy_learning: "Aprendizaje por ocupación activo", restart_block: "Bloqueo de rearranque de la máquina",
       machine_schedule: "Horario de la máquina", outdoor_forecast: "Temperatura exterior prevista a 3 h", curve_enabled: "Curva de impulsión activada", curve_value: "Impulsión que calcula tu automatización",
       applied_ts: "Hora de la última consigna escrita", curve_gain: "Curva · ganancia", curve_boost: "Curva · refuerzo de fase", curve_min_winter: "Curva · mínimo invierno", curve_max_winter: "Curva · máximo invierno",
       curve_min_summer: "Curva · mínimo verano", curve_max_summer: "Curva · máximo verano" };
-    const Z = { temp: "Temperatura", setpoint: "Consigna", overshoot: "Overshoot aprendido", lag: "Adelanto de precalentado (min)", occupied: "Zona en uso", schedule: "Horario",
-      ramp_up: "Rampa de subida", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje" };
-    const roleRows = prof ? Object.entries(prof.roles).map(([r, m]) => `<label class="htf"><span>${esc(st.roles[r].label)}${m.optional ? ' <small class="muted">(opcional)</small>' : ""}</span>
-        ${this._htInput(st.roles[r].domains, "htrole", `data-k="${esc(r)}"`, cfg.roles[r], m.example)}</label>`).join("") : "";
-    const extraRows = Object.entries(st.extras).map(([k, d]) => `<label class="htf"><span>${esc(X[k] || k)}</span>${this._htInput(d, "htextra", `data-k="${esc(k)}"`, cfg.extras[k])}</label>`).join("");
-    const zones = (cfg.zones || []).map((z, i) => {
-      const req = Object.entries(st.zone_fields).filter(([, f]) => f.required), opt = Object.entries(st.zone_fields).filter(([, f]) => !f.required);
-      const f = ([k, m]) => `<label class="htf"><span>${esc(Z[k] || k)}</span>${this._htInput(m.domains, "htzone", `data-i="${i}" data-k="${esc(k)}"`, z[k])}</label>`;
-      return `<div class="card" style="margin-bottom:10px"><div class="row" style="margin-bottom:8px"><input data-act="htzone" data-i="${i}" data-k="name" value="${esc(z.name)}" maxlength="40" aria-label="Nombre de la zona" style="max-width:240px">
-          <button class="btn sm" data-act="htdelzone" data-i="${i}">Quitar zona</button></div>
-        <div class="htgrid">${req.map(f).join("")}</div>
-        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Datos aprendidos y horario de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${opt.map(f).join("")}</div></details></div>`;
-    }).join("");
-    const html = `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
-      <div class="card"><div class="rrow"><span class="dot ${on ? "ok" : "opt"}"></span><div class="rn">Cerebro de calefacción · <b>${on ? "modo sombra" : "apagado"}</b>
-        <small>En modo sombra el cerebro calcula con las entidades de esta casa y se compara con lo que hace tu sistema actual. <b>No enciende ni apaga nada ni escribe ninguna consigna.</b></small></div></div></div>
-      <h2>Estado en vivo</h2><div class="htlive">${this._htLiveHtml()}</div>
-      <h2>Máquina</h2><div class="card">
-        <label class="htf"><span>Perfil de máquina</span><select data-act="htprofile"><option value="">Elige un perfil…</option>${st.profiles.map((p) => `<option value="${esc(p.id)}" ${p.id === cfg.profile ? "selected" : ""}>${esc(p.name)} · ${p.status === "verified" ? "verificado" : "teórico"}</option>`).join("")}</select></label>
-        ${prof && prof.status !== "verified" ? `<p class="warn" style="margin:8px 0 0">Este perfil es teórico: no está comprobado en ninguna instalación real. Confirma sus límites con la ficha técnica de la máquina. ${esc(prof.notes || "")}</p>` : ""}
-        ${prof ? `<div class="htgrid" style="margin-top:10px">${roleRows}</div>` : `<p class="muted" style="margin:8px 0 0">Elige un perfil para enlazar las entidades de la máquina.</p>`}</div>
-      <h2>Zonas</h2>${zones || `<p class="muted">Aún no hay zonas.</p>`}
-      <div class="row"><button class="btn" data-act="htaddzone">Añadir zona</button></div>
-      <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">Otros datos de la instalación (opcionales: estación, aprendizaje, horario, curva…)</summary><div class="htgrid card" style="margin-top:8px">${extraRows}</div></details>
-      <div class="row" style="margin-top:16px;flex-wrap:wrap"><button class="btn pri" data-act="htsave" ${S.busy || !cfg.profile ? "disabled" : ""}>Guardar y activar el modo sombra</button>
-        <button class="btn" data-act="htoff" ${S.busy || !on && !S.dirty ? "disabled" : ""}>Apagar</button><button class="btn" data-act="htreset">Reiniciar contadores</button>
-        <span class="muted htdirty">${S.dirty ? "Cambios sin guardar" : ""}</span></div>
-      ${this._htLists.join("")}`;
-    return html;
+    return `<p class="muted">Entidades de la instalación que el cerebro puede leer. Todas son opcionales: si no enlazas una, usa el valor de la pestaña «Algoritmo» o su valor por defecto. Sirven sobre todo para comparar con una automatización que ya tengas funcionando.</p>
+      <div class="htgrid card">${Object.entries(st.extras).map(([k, d]) => `<label class="htf"><span>${esc(X[k] || k)}</span>${this._htInput(d, "htextra", `data-k="${esc(k)}"`, cfg.extras[k])}</label>`).join("")}</div>`;
+  }
+  _htNumField(c, prof) {
+    const S = this._htS, def = ((S.st.defaults[prof] || {})[c.scope] || {})[c.key], cur = S.cfg[c.scope][c.key], over = cur !== undefined;
+    return `<label class="htf"><span>${esc(c.label)}${c.unit ? ` <small class="muted">(${esc(c.unit)})</small>` : ""}</span>
+      <span class="row" style="gap:6px"><input type="number" data-act="htnum" data-s="${c.scope}" data-k="${esc(c.key)}" min="${c.min}" max="${c.max}" step="${c.step}" value="${over ? cur : ""}" placeholder="${def ?? ""}" ${over ? 'style="border-color:var(--c)"' : ""}>
+        ${over ? `<button class="btn sm" data-act="htunset" data-s="${c.scope}" data-k="${esc(c.key)}" title="Volver al valor del perfil (${def})">Restablecer</button>` : ""}</span>
+      <small class="muted">${esc(c.help)}${over ? ` Valor del perfil: ${def}.` : ""}</small></label>`;
+  }
+  _htTabAlgo(prof) {
+    const S = this._htS, st = S.st, cfg = S.cfg;
+    if (!prof) return `<p class="muted">Elige primero un perfil en la pestaña «Máquina».</p>`;
+    const cat = st.catalog, byGroup = (g) => cat.filter((c) => c.group === g && c.scope !== "demand");
+    const dem = cat.filter((c) => c.scope === "demand"), steps = this._htDemand(S), custom = !!cfg.demand.steps;
+    const group = (g) => `<h2>${esc(st.groups[g])}</h2><div class="card"><div class="htgrid">${byGroup(g).map((c) => this._htNumField(c, cfg.profile)).join("")}</div></div>`;
+    return `<p class="muted">Variables del algoritmo de esta casa. Lo que dejes vacío usa el valor del perfil «${esc(prof.name)}» (se ve en gris). Se aplica al guardar y se comprueba antes: un valor fuera de rango o incoherente se rechaza con el motivo.</p>
+      <h2>Estación y curva</h2><div class="card"><div class="htgrid">
+        <label class="htf"><span>Estación</span><select data-act="htseason"><option value="entity" ${cfg.season === "entity" ? "selected" : ""}>La indica una entidad (pestaña «Datos de la casa»)</option>
+          <option value="winter" ${cfg.season === "winter" ? "selected" : ""}>Siempre invierno (calefacción)</option><option value="summer" ${cfg.season === "summer" ? "selected" : ""}>Siempre verano (refrigeración)</option></select></label>
+        <label class="htf"><span>Curva de impulsión</span><select data-act="htcurve"><option value="" ${cfg.curve.enabled === undefined ? "selected" : ""}>Automática (activa si la máquina tiene consigna de impulsión)</option>
+          <option value="1" ${cfg.curve.enabled === true ? "selected" : ""}>Activada</option><option value="0" ${cfg.curve.enabled === false ? "selected" : ""}>Desactivada: impulsión fija</option></select></label></div></div>
+      ${group("curve")}${group("supply")}${group("tank")}${group("write")}
+      <h2>${esc(st.groups.demand)}</h2><div class="card"><p class="muted" style="margin:0 0 8px">El límite sube con la suma de lo que le falta a las zonas que piden calor. Cada fila: «si el déficit total es menor que… el límite es…».</p>
+        <div class="stepsgrid">${steps.map((r, i) => `<div class="row" style="gap:8px;margin-bottom:6px"><span class="muted">Déficit &lt;</span>
+          <input type="number" step="0.1" min="0" data-act="htstep" data-i="${i}" data-j="0" value="${r[0]}" style="width:90px" aria-label="Déficit">
+          <span class="muted">→ límite</span><input type="number" step="1" min="0" max="100" data-act="htstep" data-i="${i}" data-j="1" value="${r[1]}" style="width:80px" aria-label="Límite"><span class="muted">%</span>
+          <button class="btn sm" data-act="htstepdel" data-i="${i}" ${steps.length < 2 ? "disabled" : ""}>Quitar</button></div>`).join("")}</div>
+        <div class="row" style="margin-bottom:10px"><button class="btn sm" data-act="htstepadd">Añadir escalón</button>${custom ? `<button class="btn sm" data-act="htstepreset">Restablecer la tabla del perfil</button>` : ""}</div>
+        <div class="htgrid">${dem.map((c) => this._htNumField(c, cfg.profile)).join("")}</div></div>`;
   }
   _htLiveHtml() {
     const S = this._htS, st = S && S.st; if (!st) return "";
@@ -1581,6 +1627,11 @@ class CasaPanel extends HTMLElement {
       case "htsave": this._htSave("shadow"); break;
       case "htoff": this._htSave("off"); break;
       case "htreset": this._htReset(); break;
+      case "htsub": { const S = this._htS; if (S) { S.sub = t.dataset.v; this._htRefresh(true); } break; }
+      case "htunset": { const S = this._htS; if (S) { delete S.cfg[t.dataset.s][t.dataset.k]; S.dirty = true; this._htRefresh(true); } break; }
+      case "htstepadd": { const S = this._htS; if (S) { const d = this._htDemand(S); d.push([(d.length ? d[d.length - 1][0] : 0) + 1, 50]); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }
+      case "htstepdel": { const S = this._htS; if (S) { const d = this._htDemand(S); d.splice(parseInt(t.dataset.i, 10), 1); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }
+      case "htstepreset": { const S = this._htS; if (S) { delete S.cfg.demand.steps; S.dirty = true; this._htRefresh(true); } break; }
       case "htaddzone": { const S = this._htS; if (S) { S.cfg.zones.push({ name: "Zona " + (S.cfg.zones.length + 1) }); S.dirty = true; this._htRefresh(true); } break; }
       case "htdelzone": { const S = this._htS; if (S) { S.cfg.zones.splice(parseInt(t.dataset.i, 10), 1); S.dirty = true; this._htRefresh(true); } break; }
       case "vtcreate": this._vtCreate(); break;
@@ -1670,7 +1721,26 @@ class CasaPanel extends HTMLElement {
     else if (act === "htprofile" && this._htS) { const S = this._htS; S.cfg.profile = t.value; S.cfg.roles = {}; S.dirty = true; this._htRefresh(true); }
     else if (act === "htrole" && this._htS) this._htSet("roles", t.dataset.k, t.value);
     else if (act === "htextra" && this._htS) this._htSet("extras", t.dataset.k, t.value);
-    else if (act === "htzone" && this._htS) { const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)]; if (z) { const v = t.value.trim(); if (v) z[t.dataset.k] = v; else if (t.dataset.k !== "name") delete z[t.dataset.k]; this._htS.dirty = true; this._htDirtyHint(); } }
+    else if (act === "htzone" && this._htS) {
+      const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)];
+      if (z) {
+        const k = t.dataset.k, v = t.value.trim();
+        if (k.endsWith("_value")) { const n = parseFloat(v); if (v !== "" && Number.isFinite(n)) z[k] = n; else delete z[k]; }
+        else if (v) z[k] = v; else if (k !== "name") delete z[k];
+        this._htS.dirty = true; this._htDirtyHint();
+      }
+    }
+    else if (act === "htnum" && this._htS) {
+      const S = this._htS, sc = t.dataset.s, k = t.dataset.k, v = t.value.trim(), n = parseFloat(v);
+      if (v === "" || !Number.isFinite(n)) delete S.cfg[sc][k]; else S.cfg[sc][k] = n;
+      S.dirty = true; this._htRefresh(true);
+    }
+    else if (act === "htstep" && this._htS) {
+      const S = this._htS, d = this._htDemand(S), i = parseInt(t.dataset.i, 10), j = parseInt(t.dataset.j, 10), n = parseFloat(t.value);
+      if (d[i] && Number.isFinite(n)) { d[i][j] = n; S.cfg.demand.steps = d; S.dirty = true; this._htDirtyHint(); }
+    }
+    else if (act === "htseason" && this._htS) { this._htS.cfg.season = t.value; this._htS.dirty = true; this._htDirtyHint(); }
+    else if (act === "htcurve" && this._htS) { const c = this._htS.cfg.curve; if (t.value === "") delete c.enabled; else c.enabled = t.value === "1"; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "hfrom" && this._hist) this._hist.from = t.value;
     else if (act === "hto" && this._hist) this._hist.to = t.value;
     else if (act === "ticon") { const ty = this._draft.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.icon = t.value; this._markDirty(); } }

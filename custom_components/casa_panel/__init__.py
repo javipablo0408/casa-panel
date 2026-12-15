@@ -347,9 +347,11 @@ async def ws_heating_get(hass, connection, msg):
     if shadow is None:
         return
     profiles = await hass.async_add_executor_job(profile.available)
+    defaults = await hass.async_add_executor_job(lambda: {p["id"]: heating.defaults_for(profile.load(p["id"])) for p in profiles})
     roles = {k: {"label": r.label, "domains": list(r.domains)} for k, r in profile.ROLES.items()}
     connection.send_result(msg["id"], {
-        **shadow.status(), "profiles": profiles, "roles": roles,
+        **shadow.status(), "profiles": profiles, "roles": roles, "defaults": defaults, "catalog": heating.catalog(), "groups": heating._GROUPS,
+        "zone_values": {k: {"min": lo, "max": hi, "default": d} for k, (lo, hi, d) in heating.ZONE_VALUES.items()},
         "zone_fields": {k: {"domains": list(d), "required": req} for k, (d, req) in heating.ZONE_FIELDS.items()},
         "extras": {k: list(d) for k, d in heating.EXTRAS.items()},
     })
