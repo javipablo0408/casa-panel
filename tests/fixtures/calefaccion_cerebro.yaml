@@ -1,0 +1,282 @@
+# =============================================================================
+# CALEFACCION · CEREBRO TERMICO  (V9.21 reorganizado)
+#   - cerebro_termico     : decide L2, bomba, arranque Haier y consigna de impulsion
+#   - haier_liberar_bloqueo : quita el bloqueo de arranque tras 20 min
+#   - bomba_impulsion_retardo : enciende la bomba 5 min despues de la demanda
+#
+# Cambios respecto a la version anterior:
+#   * Se elimina "Aprendizaje: aplicar consigna impulsion" (duplicaba la escritura
+#     de la consigna). Su caso "al instante al dar marcha L2" ahora es el trigger
+#     `marcha_l2` de este mismo cerebro.
+#   * Se elimina la escritura a number.haier_r290_demand_limit (la entidad no existe).
+#     Si la recuperas, anade al final de la rama "then" de arranque:
+#       - action: number.set_value
+#         target: {entity_id: number.<tu_entidad_demand_limit>}
+#         data: {value: "{{ demand_limit }}"}
+#   * El `delay: 20 min` del bloqueo se movia a su propia automatizacion: en modo
+#     `restart` (y disparo cada minuto) ese delay se cancelaba siempre.
+# =============================================================================
+automation:
+  - id: "1778528352140"
+    alias: "Calefaccion · Cerebro termico"
+    description: >-
+      Consigna de impulsion con curva Loxone, demanda por zonas (Z1/Z2),
+      precalentado aprendido, L2 por demanda y arranque/paro de la Haier.
+      Cambios a la Haier maximo cada 20 min (o al instante al dar marcha L2).
+    mode: restart
+    triggers:
+      - {trigger: state, entity_id: schedule.horario_calefaccion_on_off_aerotermi, id: cambio_horario}
+      - {trigger: time_pattern, minutes: "/1", id: monitor_continuo}
+      - {trigger: time_pattern, hours: "/1", id: prevision_tiempo}
+      - {trigger: state, entity_id: input_boolean.modo_invierno, id: cambio_modo_estacion}
+      - trigger: state
+        entity_id:
+          - sensor.modbus_roth_z1_temperatura_actual
+          - sensor.modbus_roth_z2_temperatura_actual
+          - binary_sensor.z1_en_uso
+          - binary_sensor.z2_en_uso
+          - schedule.horario_calefaccion_showroom
+          - schedule.horario_calefaccion_bano
+          - input_boolean.aprendizaje_ocupacion_activo
+          - input_boolean.aprendizaje_termico_activo
+        id: monitor_continuo
+      - {trigger: state, entity_id: switch.0x70d07efffe6efa17_l2, to: "on", id: marcha_l2}
+    actions:
+      - choose:
+          # ---- Fin de horario: apagar todo -------------------------------
+          - conditions:
+              - condition: trigger
+                id: cambio_horario
+              - condition: template
+                value_template: "{{ trigger.to_state.state == 'off' }}"
+            sequence:
+              - action: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.0x70d07efffe6efa17_l2
+                    - switch.haier_r290_on_off_control
+                    - switch.haier_r290_modo_eco
+              - action: input_boolean.turn_off
+                target:
+                  entity_id:
+                    - input_boolean.bomba_impulsion_activa
+                    - input_boolean.haier_bloqueo_arranque
+          # ---- Ciclo normal -----------------------------------------------
+          - conditions:
+              - condition: trigger
+                id: [cambio_horario, monitor_continuo, prevision_tiempo, cambio_modo_estacion, marcha_l2]
+            sequence:
+              - variables:
+                  es_invierno: "{{ is_state('input_boolean.modo_invierno', 'on') }}"
+                  # Parametros aprendidos
+                  z1_ov: "{{ [[0, states('input_number.z1_overshoot_c') | float(0)] | max, 1.5] | min }}"
+                  z2_ov: "{{ [[0, states('input_number.z2_overshoot_c') | float(0)] | max, 1.5] | min }}"
+                  z1_lag: "{{ [[0, states('input_number.z1_lag_preheat_min') | float(0)] | max, 180] | min }}"
+                  z2_lag: "{{ [[0, states('input_number.z2_lag_preheat_min') | float(0)] | max, 180] | min }}"
+                  # Minutos hasta el proximo encendido de cada horario (9999 = no aplica)
+                  mins_a_aero: >-
+                    {% set n = state_attr('schedule.horario_calefaccion_on_off_aerotermi', 'next_event') %}
+                    {% if n and is_state('schedule.horario_calefaccion_on_off_aerotermi', 'off') %}
+                      {{ ((as_timestamp(n) - as_timestamp(now())) / 60) | round(0) }}
+                    {% else %}9999{% endif %}
+                  mins_a_z1: >-
+                    {% set n = state_attr('schedule.horario_calefaccion_showroom', 'next_event') %}
+                    {% if n and is_state('schedule.horario_calefaccion_showroom', 'off') %}
+                      {{ ((as_timestamp(n) - as_timestamp(now())) / 60) | round(0) }}
+                    {% else %}9999{% endif %}
+                  mins_a_z2: >-
+                    {% set n = state_attr('schedule.horario_calefaccion_bano', 'next_event') %}
+                    {% if n and is_state('schedule.horario_calefaccion_bano', 'off') %}
+                      {{ ((as_timestamp(n) - as_timestamp(now())) / 60) | round(0) }}
+                    {% else %}9999{% endif %}
+              - variables:
+                  precalentar_ventana: >-
+                    {{ is_state('input_boolean.aprendizaje_termico_activo', 'on')
+                       and is_state('schedule.horario_calefaccion_on_off_aerotermi', 'off')
+                       and mins_a_aero > 0
+                       and mins_a_aero <= ([z1_lag, z2_lag] | max)
+                       and ([z1_lag, z2_lag] | max) > 0 }}
+                  bloqueo_activo: "{{ is_state('input_boolean.haier_bloqueo_arranque', 'on') }}"
+                  maquina_encendida: "{{ is_state('switch.haier_r290_on_off_control', 'on') }}"
+                  l2_on: "{{ is_state('switch.0x70d07efffe6efa17_l2', 'on') }}"
+                  # Lecturas de zona
+                  z1_temp: "{{ states('sensor.modbus_roth_z1_temperatura_actual') | float(20) }}"
+                  z2_temp: "{{ states('sensor.modbus_roth_z2_temperatura_actual') | float(20) }}"
+                  z1_cons: "{{ states('number.modbus_roth_z1_setpoint') | float(21) }}"
+                  z2_cons: "{{ states('number.modbus_roth_z2_setpoint') | float(21) }}"
+              - variables:
+                  horario_ok: >-
+                    {{ is_state('schedule.horario_calefaccion_on_off_aerotermi', 'on') or precalentar_ventana }}
+                  # Zona "en uso": sin aprendizaje de ocupacion, ocupada, o en ventana de precalentado
+                  z1_en_uso: >-
+                    {{ is_state('input_boolean.aprendizaje_ocupacion_activo', 'off')
+                       or is_state('binary_sensor.z1_en_uso', 'on')
+                       or (is_state('input_boolean.aprendizaje_termico_activo', 'on') and z1_lag > 0 and 0 < mins_a_z1 <= z1_lag)
+                       or (is_state('input_boolean.aprendizaje_termico_activo', 'on') and precalentar_ventana and mins_a_z1 <= z1_lag) }}
+                  z2_en_uso: >-
+                    {{ is_state('input_boolean.aprendizaje_ocupacion_activo', 'off')
+                       or is_state('binary_sensor.z2_en_uso', 'on')
+                       or (is_state('input_boolean.aprendizaje_termico_activo', 'on') and z2_lag > 0 and 0 < mins_a_z2 <= z2_lag)
+                       or (is_state('input_boolean.aprendizaje_termico_activo', 'on') and precalentar_ventana and mins_a_z2 <= z2_lag) }}
+                  # Histeresis: con L2 encendida se usa el overshoot aprendido, si no, el setpoint
+                  z1_pide_calor_raw: >-
+                    {% if l2_on %}{{ z1_temp < (z1_cons - z1_ov) if z1_ov > 0.05 else z1_temp < (z1_cons + 0.3) }}
+                    {% else %}{{ z1_temp < z1_cons }}{% endif %}
+                  z2_pide_calor_raw: >-
+                    {% if l2_on %}{{ z2_temp < (z2_cons - z2_ov) if z2_ov > 0.05 else z2_temp < (z2_cons + 0.3) }}
+                    {% else %}{{ z2_temp < z2_cons }}{% endif %}
+                  z1_pide_frio_raw: >-
+                    {% if l2_on %}{{ z1_temp > (z1_cons + z1_ov) if z1_ov > 0.05 else z1_temp > (z1_cons - 0.3) }}
+                    {% else %}{{ z1_temp > z1_cons }}{% endif %}
+                  z2_pide_frio_raw: >-
+                    {% if l2_on %}{{ z2_temp > (z2_cons + z2_ov) if z2_ov > 0.05 else z2_temp > (z2_cons - 0.3) }}
+                    {% else %}{{ z2_temp > z2_cons }}{% endif %}
+                  # Deficit respecto a la consigna (en el sentido de la estacion)
+                  z1_deficit: "{{ ([z1_cons - z1_temp, 0] | max if es_invierno else [z1_temp - z1_cons, 0] | max) | round(2) }}"
+                  z2_deficit: "{{ ([z2_cons - z2_temp, 0] | max if es_invierno else [z2_temp - z2_cons, 0] | max) | round(2) }}"
+                  z1_urgente: "{{ z1_deficit > 1.5 }}"
+                  z2_urgente: "{{ z2_deficit > 1.5 }}"
+                  demanda_urgente: "{{ z1_urgente or z2_urgente }}"
+              - variables:
+                  z1_pide: >-
+                    {{ (z1_pide_calor_raw if es_invierno else z1_pide_frio_raw) and (z1_en_uso or z1_urgente) }}
+                  z2_pide: >-
+                    {{ (z2_pide_calor_raw if es_invierno else z2_pide_frio_raw) and (z2_en_uso or z2_urgente) }}
+              - variables:
+                  demanda_activa: "{{ z1_pide or z2_pide }}"
+                  demanda_peso: "{{ ((z1_deficit if z1_pide else 0) + (z2_deficit if z2_pide else 0)) | round(2) }}"
+                  # Agua / exterior / prevision
+                  t_dep: "{{ states('sensor.haier_r290_temp_deposito_inercia_volano') | float(20) }}"
+                  t_wi: "{{ states('sensor.haier_r290_temp_entrada_agua_twi') | float(20) }}"
+                  t_wo: "{{ states('sensor.haier_r290_temp_salida_agua_two') | float(20) }}"
+                  t_ext: "{{ [[-15, states('sensor.haier_r290_temp_exterior_tao') | float(10)] | max, 40] | min }}"
+              - variables:
+                  t_ext_3h: "{{ states('sensor.t_ext_prevista_3h') | float(t_ext) }}"
+              - variables:
+                  delta_cop: "{{ ((t_ext - t_ext_3h) if es_invierno else (t_ext_3h - t_ext)) | round(1) }}"
+                  deposito_pide_arranque: "{{ t_dep < 25.0 if es_invierno else t_dep > 14.0 }}"
+                  deposito_dentro_de_ciclo: >-
+                    {{ maquina_encendida and (t_dep < 50.0 if es_invierno else t_dep > 10.0) }}
+                  dep_ok_espera: "{{ t_dep > 35 if es_invierno else t_dep < 14 }}"
+                  # Consigna de impulsion (curva Loxone o valor fijo)
+                  final_imp: >-
+                    {% if is_state('input_boolean.curva_impulsion_activa', 'on')
+                          and states('sensor.consigna_impulsion_calculada') not in ['unknown', 'unavailable'] %}
+                      {% set v = states('sensor.consigna_impulsion_calculada') | float(35) %}
+                    {% else %}
+                      {% set v = 35.0 if es_invierno else 14.0 %}
+                    {% endif %}
+                    {{ (((v / 0.5) | round(0)) * 0.5) | round(1) }}
+              - variables:
+                  # Limite de demanda calculado (por si recuperas number.*demand_limit)
+                  margen_extra: "{{ [delta_cop * 0.5, 3.0] | min | round(1) if delta_cop > 1.0 else 0 }}"
+                  margen_espera: >-
+                    {{ [delta_cop | abs * 0.4, 2.0] | min | round(1)
+                       if (delta_cop < -1.0 and dep_ok_espera and not demanda_urgente) else 0 }}
+                  puede_escribir_consigna: >-
+                    {% set ts0 = states('input_number.consigna_impulsion_ts') | float(0) %}
+                    {% set edad = as_timestamp(now()) - ts0 %}
+                    {% set apl = states('input_number.consigna_impulsion_aplicada') | float(35) %}
+                    {{ trigger.id == 'marcha_l2'
+                       or ts0 == 0
+                       or (edad >= 1200 and (final_imp | float(35) - apl) | abs >= 0.5) }}
+              - variables:
+                  demand_limit: >-
+                    {% set w = demanda_peso | float(0) %}
+                    {% set base = 30 if w < 0.3 else (40 if w < 1.0 else (50 if w < 2.0 else 60)) %}
+                    {% if demanda_urgente %}{{ [base + 10, 60] | min }}
+                    {% elif margen_extra > 0 %}{{ [base + (margen_extra * 3) | int, 60] | min }}
+                    {% elif margen_espera > 0 %}{{ [base - (margen_espera * 3) | int, 30] | max }}
+                    {% else %}{{ base }}{% endif %}
+
+              # ---- Bomba de impulsion + L2 siguen a la demanda ----------------
+              - if:
+                  - condition: template
+                    value_template: "{{ demanda_activa }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target: {entity_id: input_boolean.bomba_impulsion_activa}
+                  - action: switch.turn_on
+                    target: {entity_id: switch.0x70d07efffe6efa17_l2}
+                else:
+                  - action: input_boolean.turn_off
+                    target: {entity_id: input_boolean.bomba_impulsion_activa}
+                  - action: switch.turn_off
+                    target: {entity_id: switch.0x70d07efffe6efa17_l2}
+
+              # ---- Arranque / paro de la Haier --------------------------------
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {{ horario_ok and demanda_activa and not bloqueo_activo
+                         and (deposito_pide_arranque or deposito_dentro_de_ciclo) }}
+                then:
+                  - action: switch.turn_on
+                    target: {entity_id: switch.haier_r290_on_off_control}
+                  - if:
+                      - condition: template
+                        value_template: "{{ not es_invierno }}"
+                    then:
+                      - action: switch.turn_on
+                        target: {entity_id: switch.haier_r290_modo_eco}
+                  - if:
+                      - condition: template
+                        value_template: "{{ puede_escribir_consigna }}"
+                    then:
+                      - action: number.set_value
+                        target: {entity_id: number.haier_r290_set_temp_zona_1}
+                        data: {value: "{{ final_imp }}"}
+                      - action: input_number.set_value
+                        target: {entity_id: input_number.consigna_impulsion_aplicada}
+                        data: {value: "{{ final_imp }}"}
+                      - action: input_number.set_value
+                        target: {entity_id: input_number.consigna_impulsion_ts}
+                        data: {value: "{{ as_timestamp(now()) | int }}"}
+                else:
+                  - action: switch.turn_off
+                    target:
+                      entity_id:
+                        - switch.haier_r290_on_off_control
+                        - switch.haier_r290_modo_eco
+                  # Si habia demanda y horario pero el deposito esta caliente en invierno:
+                  # bloquear rearranque 20 min (lo libera haier_liberar_bloqueo)
+                  - if:
+                      - condition: template
+                        value_template: "{{ horario_ok and demanda_activa and not bloqueo_activo and es_invierno }}"
+                    then:
+                      - action: input_boolean.turn_on
+                        target: {entity_id: input_boolean.haier_bloqueo_arranque}
+
+  - id: haier_liberar_bloqueo
+    alias: "Calefaccion · Haier · Liberar bloqueo de arranque"
+    description: >-
+      Quita el bloqueo de arranque cuando lleva 20 min activo. Es robusto ante
+      recargas y reinicios: ademas del trigger "for", revisa cada 5 min y al arrancar HA
+      la antiguedad real del bloqueo.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.haier_bloqueo_arranque
+        to: "on"
+        for: "00:20:00"
+      - {trigger: time_pattern, minutes: "/5"}
+      - {trigger: homeassistant, event: start}
+    conditions:
+      - {condition: state, entity_id: input_boolean.haier_bloqueo_arranque, state: "on"}
+      - condition: template
+        value_template: >-
+          {{ (now() - states.input_boolean.haier_bloqueo_arranque.last_changed).total_seconds() >= 1200 }}
+    actions:
+      - action: input_boolean.turn_off
+        target: {entity_id: input_boolean.haier_bloqueo_arranque}
+
+  - id: "1778920855823"
+    alias: "Calefaccion · Bomba impulsion · Sin retardo"
+    description: "Enciende la bomba en cuanto hay demanda; apaga al instante si cesa."
+    mode: restart
+    triggers:
+      - {trigger: state, entity_id: input_boolean.bomba_impulsion_activa, to: "on", id: demanda_sostenida}
+      - {trigger: state, entity_id: input_boolean.bomba_impulsion_activa, to: "off", id: sin_demanda}
+    actions:
+      - action: "switch.turn_{{ 'on' if trigger.id == 'demanda_sostenida' else 'off' }}"
+        target: {entity_id: switch.0xa4c1384ff643e450}

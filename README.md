@@ -81,6 +81,24 @@ Es un termostato propio de Casa Panel (no el genérico de HA, que solo admite un
 - Los termostatos creados con la versión 0.5.x (termostato genérico de HA) siguen listándose y se pueden eliminar; los nuevos usan el motor propio.
 - Para cambiar uno ya creado: eliminarlo y crearlo de nuevo.
 
+## Cerebro de calefacción y perfiles de máquina (en desarrollo)
+
+El algoritmo de calefacción de la instalación de referencia (demanda por zonas con histéresis aprendida, precalentado, curva de impulsión, arranque según el depósito) está portado a Python una sola vez para **N zonas**, y lo que cambia de una máquina a otra se separa en un **perfil** (un JSON en `custom_components/casa_panel/profiles/`).
+
+| Pieza | Qué es |
+|---|---|
+| `brain.py` | La lógica, pura (sin Home Assistant). Recibe zonas y estado de la máquina, devuelve qué hacer. |
+| `profile.py` | El contrato del perfil: roles (marcha, modo, consigna de impulsión, sondas…), cuáles son opcionales, límites y estado `verified` / `theoretical`. Valida perfiles y mapeos. |
+| `profiles/haier_r290.json` | Primera máquina, con los valores de la instalación de referencia. |
+| `profiles/generic.json` | Marcha/paro y, si la hay, consigna de impulsión. Conservador y **teórico**. |
+
+- **Los roles opcionales degradan, no rompen:** sin temperatura exterior usa la impulsión fija del perfil; sin depósito se salta esa lógica; sin consigna de impulsión solo manda marcha y paro.
+- **Seguridad:** la impulsión que se escribe siempre queda dentro de los límites del perfil y en pasos de la máquina, y una lectura rota (`nan`, `inf`, no disponible) nunca llega a una consigna.
+- **Los valores aprendidos** (rampas, overshoot, adelanto de precalentado) **no** van en el perfil: cada casa aprende los suyos.
+- **Añadir una máquina:** copia `generic.json`, ajusta roles y límites con la ficha técnica y déjala como `theoretical` hasta comprobarla en una instalación real. Una máquina que no se ha visto no se mapea de memoria.
+
+**Estado:** el cerebro y los perfiles están hechos y probados, pero **todavía no están conectados a Home Assistant**: no hay entidad, ni automatización ni asistente de mapeo que lo use. La prueba `tests/test_brain_golden.py` ejecuta las plantillas originales (`tests/fixtures/`, copias sin modificar) con el motor de plantillas de HA 2026.12.2 sobre 500 escenarios aleatorios, incluidas lecturas no disponibles y casos límite, y exige que `brain.py` dé el mismo resultado en las 18 000 comparaciones. Cubre el cálculo de demanda, precalentado, arranque y curva de impulsión; **no cubre** el aprendizaje ni la autocalibración, que aún no se han portado.
+
 ## El Instalador
 
 Pestañas: **Resumen** (puesta en marcha y avisos), **Estancias** (crear y poner fondo), **Dispositivos** (filtrar, ocultar, renombrar, asignar estancia en bloque), **Tipos**, **Termostatos** (grupos y termostatos virtuales), **Zigbee** (si hay Zigbee2MQTT: emparejar, renombrar, quitar, estancia), **Servicios**, **Ajustes** y **Copia**. Los termostatos tienen histórico («Ver gráficas») con rangos de 1 hora a 1 mes.
@@ -103,7 +121,7 @@ tests/                          pruebas del backend contra HA real
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
 - Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
-- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales, 9 del motor de decisión y 2 del frontend).
+- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales, 9 del motor de decisión, 2 del frontend, 22 del cerebro y los perfiles y la prueba dorada contra las plantillas).
 - Estado de verificación: el frontend se probó en navegador con el simulador y con una instalación real (solo lectura). Las pruebas de `tests/test_casa_panel.py` **aún no se han ejecutado** (necesitan Linux y el plugin oficial, que va por detrás de HA). **La instalación de servicios y la creación de termostatos virtuales no se han probado de punta a punta contra un HA real**: solo contra simuladores, y los datos que envían sí se validaron contra los esquemas reales de los flujos de HA 2026.12.2.
 
 ## Limitaciones actuales

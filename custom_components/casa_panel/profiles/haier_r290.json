@@ -1,0 +1,39 @@
+{
+  "id": "haier_r290",
+  "name": "Aerotermia Haier R290 (volante de inercia, suelo radiante)",
+  "kind": "heat_pump",
+  "status": "verified",
+  "notes": "Valores tomados de la instalación de referencia (packages/calefaccion_cerebro.yaml y cerebro_curva_impulsion.yaml). Los límites absolutos de impulsión son los rangos de los helpers de esa instalación (invierno 20-55 °C, verano 5-24 °C), no la ficha técnica: confírmalos con el fabricante antes de usar el perfil en otra máquina.",
+  "modes": ["heat", "cool"],
+  "roles": {
+    "power": { "example": "switch.haier_r290_on_off_control" },
+    "supply_setpoint": { "example": "number.haier_r290_set_temp_zona_1" },
+    "outdoor_temp": { "example": "sensor.haier_r290_temp_exterior_tao" },
+    "buffer_temp": { "example": "sensor.haier_r290_temp_deposito_inercia_volano" },
+    "mode": { "optional": true, "example": "select.haier_r290_modo_operacion", "options": { "heat": "Calefaccion", "cool": "Enfriamiento" } },
+    "eco": { "optional": true, "example": "switch.haier_r290_modo_eco" },
+    "water_in": { "optional": true, "example": "sensor.haier_r290_temp_entrada_agua_twi" },
+    "water_out": { "optional": true, "example": "sensor.haier_r290_temp_salida_agua_two" },
+    "circulation_pump": { "optional": true },
+    "zone_call": { "optional": true },
+    "demand_limit": { "optional": true }
+  },
+  "limits": {
+    "buffer_start_winter": 25,
+    "buffer_run_winter": 50,
+    "buffer_wait_winter": 35,
+    "buffer_start_summer": 14,
+    "buffer_run_summer": 10,
+    "buffer_wait_summer": 14,
+    "write_interval_s": 1200,
+    "write_step": 0.5,
+    "restart_block_s": 1200,
+    "fixed_supply_winter": 35,
+    "fixed_supply_summer": 14,
+    "supply_min_winter": 20,
+    "supply_max_winter": 55,
+    "supply_min_summer": 5,
+    "supply_max_summer": 24
+  },
+  "demand": { "steps": [[0.3, 30], [1.0, 40], [2.0, 50]], "max": 60, "min": 30, "urgent_bonus": 10, "margin_gain": 3 }
+}

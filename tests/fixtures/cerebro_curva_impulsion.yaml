@@ -1,0 +1,180 @@
+# Curva de impulsión estilo Loxone (Flow Temperature Calculator), INDIVIDUAL por zona:
+# cada zona (Z1 Showroom, Z2 Baño) tiene su slope/offset y la impulsión enviada a la
+# máquina es la de la zona más desfavorable (max en invierno, min en verano).
+# + rate-limit 20 min para no saturar la Haier
+# Ref: https://www.loxone.com/enen/kb/intelligent-temperature-controller/
+#      https://www.loxone.com/enen/kb/heating-curve/
+# Ft ≈ Tt + S×1.08×(Tt−Ct) + N  (calibra ejemplos Loxone 20/0→~30.9, 22/0→~33.8)
+
+input_boolean:
+  curva_impulsion_activa:
+    name: "Curva impulsión Loxone activa"
+    icon: mdi:chart-bell-curve-cumulative
+    initial: true
+
+input_number:
+  curva_slope:
+    name: "Curva slope S"
+    min: 0.05
+    max: 2.5
+    step: 0.05
+    icon: mdi:slope-uphill
+  curva_offset:
+    name: "Curva offset N"
+    min: -10
+    max: 10
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:arrow-expand-vertical
+  curva_slope_z1:
+    name: "Curva slope S zona 1"
+    min: 0.3
+    max: 1.2
+    step: 0.05
+    icon: mdi:slope-uphill
+  curva_offset_z1:
+    name: "Curva offset N zona 1"
+    min: -3
+    max: 3
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:arrow-expand-vertical
+  curva_slope_z2:
+    name: "Curva slope S zona 2"
+    min: 0.3
+    max: 1.2
+    step: 0.05
+    icon: mdi:slope-uphill
+  curva_offset_z2:
+    name: "Curva offset N zona 2"
+    min: -3
+    max: 3
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:arrow-expand-vertical
+  curva_gain:
+    name: "Curva gain G (desviación)"
+    min: 0
+    max: 3
+    step: 0.1
+    icon: mdi:amplifier
+  curva_boost_fase:
+    name: "Curva boost fase I"
+    min: 0
+    max: 5
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:rocket-launch
+  curva_min_invierno:
+    name: "Curva min invierno"
+    min: 20
+    max: 40
+    step: 0.5
+    unit_of_measurement: "°C"
+  curva_max_invierno:
+    name: "Curva max invierno"
+    min: 30
+    max: 55
+    step: 0.5
+    unit_of_measurement: "°C"
+  curva_min_verano:
+    name: "Curva min verano"
+    min: 5
+    max: 18
+    step: 0.5
+    unit_of_measurement: "°C"
+  curva_max_verano:
+    name: "Curva max verano"
+    min: 14
+    max: 24
+    step: 0.5
+    unit_of_measurement: "°C"
+  consigna_impulsion_aplicada:
+    name: "Consigna impulsión aplicada"
+    min: 5
+    max: 60
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:thermostat
+  consigna_impulsion_ts:
+    name: "Consigna impulsión last ts"
+    min: 0
+    max: 4102444800
+    step: 1
+    mode: box
+
+template:
+  - sensor:
+      - name: "Consigna impulsión calculada"
+        unique_id: consigna_impulsion_calculada_loxone
+        unit_of_measurement: "°C"
+        icon: mdi:chart-bell-curve-cumulative
+        state: >
+          {% set inv = is_state('input_boolean.modo_invierno', 'on') %}
+          {% set ct = states('sensor.haier_r290_temp_exterior_tao') | float(10) %}
+          {% set ct = [[-15, ct] | max, 40] | min %}
+          {% set s1 = states('input_number.curva_slope_z1') | float(0.6) %}
+          {% set n1 = states('input_number.curva_offset_z1') | float(0) %}
+          {% set s2 = states('input_number.curva_slope_z2') | float(0.6) %}
+          {% set n2 = states('input_number.curva_offset_z2') | float(0) %}
+          {% set g = states('input_number.curva_gain') | float(1) %}
+          {% set boost_i = states('input_number.curva_boost_fase') | float(2) %}
+          {% set z1t = states('sensor.modbus_roth_z1_temperatura_actual') | float(20) %}
+          {% set z1c = states('number.modbus_roth_z1_setpoint') | float(21) %}
+          {% set z2t = states('sensor.modbus_roth_z2_temperatura_actual') | float(20) %}
+          {% set z2c = states('number.modbus_roth_z2_setpoint') | float(21) %}
+          {% set z1_pide = (inv and z1t < z1c) or ((not inv) and z1t > z1c) %}
+          {% set z2_pide = (inv and z2t < z2c) or ((not inv) and z2t > z2c) %}
+          {% set z1_def = (z1c - z1t) if inv else (z1t - z1c) %}
+          {% set z2_def = (z2c - z2t) if inv else (z2t - z2c) %}
+          {% set z1_fase = z1_def > 1.0 or is_state('input_boolean.z1_ciclo_aprendizaje', 'on') %}
+          {% set z2_fase = z2_def > 1.0 or is_state('input_boolean.z2_ciclo_aprendizaje', 'on') %}
+          {% set z1_ov = states('input_number.z1_overshoot_c') | float(0) %}
+          {% set z2_ov = states('input_number.z2_overshoot_c') | float(0) %}
+          {% set z1_rampa = states('input_number.z1_rampa_subida_cph') | float(0) %}
+          {% set z2_rampa = states('input_number.z2_rampa_subida_cph') | float(0) %}
+          {% set z1_tt = z1c + (g * z1_def if z1_pide else 0) + (boost_i if (z1_pide and z1_fase) else 0) %}
+          {% set z2_tt = z2c + (g * z2_def if z2_pide else 0) + (boost_i if (z2_pide and z2_fase) else 0) %}
+          {% set z1_adapt = (1.0 if (z1_pide and z1_rampa > 0 and z1_rampa < 0.25) else 0)
+                            - (0.5 if z1_ov > 0.5 else 0) %}
+          {% set z2_adapt = (1.0 if (z2_pide and z2_rampa > 0 and z2_rampa < 0.25) else 0)
+                            - (0.5 if z2_ov > 0.5 else 0) %}
+          {% if inv %}
+            {% set min_ft = states('input_number.curva_min_invierno') | float(28) %}
+            {% set max_ft = states('input_number.curva_max_invierno') | float(45) %}
+            {% set z1_ft = z1_tt + s1 * 1.08 * (z1_tt - ct) + n1 + z1_adapt %}
+            {% set z2_ft = z2_tt + s2 * 1.08 * (z2_tt - ct) + n2 + z2_adapt %}
+            {% if z1_pide and z2_pide %}
+              {% set raw = [z1_ft, z2_ft] | max %}
+            {% elif z1_pide %}
+              {% set raw = z1_ft %}
+            {% elif z2_pide %}
+              {% set raw = z2_ft %}
+            {% else %}
+              {% set raw = min_ft %}
+            {% endif %}
+            {{ (((([[min_ft, raw] | max, max_ft] | min) / 0.5) | round(0)) * 0.5) | round(1) }}
+          {% else %}
+            {% set min_ft = states('input_number.curva_min_verano') | float(12) %}
+            {% set max_ft = states('input_number.curva_max_verano') | float(18) %}
+            {% set z1_ft = z1_tt - s1 * 1.08 * (ct - z1_tt) - n1 - z1_adapt %}
+            {% set z2_ft = z2_tt - s2 * 1.08 * (ct - z2_tt) - n2 - z2_adapt %}
+            {% if z1_pide and z2_pide %}
+              {% set raw = [z1_ft, z2_ft] | min %}
+            {% elif z1_pide %}
+              {% set raw = z1_ft %}
+            {% elif z2_pide %}
+              {% set raw = z2_ft %}
+            {% else %}
+              {% set raw = max_ft %}
+            {% endif %}
+            {{ (((([[min_ft, raw] | max, max_ft] | min) / 0.5) | round(0)) * 0.5) | round(1) }}
+          {% endif %}
+        attributes:
+          metodo: "Loxone Flow Temperature Calculator"
+          t_ext: "{{ states('sensor.haier_r290_temp_exterior_tao') }}"
+          slope_z1: "{{ states('input_number.curva_slope_z1') }}"
+          slope_z2: "{{ states('input_number.curva_slope_z2') }}"
+          offset_z1: "{{ states('input_number.curva_offset_z1') }}"
+          offset_z2: "{{ states('input_number.curva_offset_z2') }}"
+          aplicada: "{{ states('input_number.consigna_impulsion_aplicada') }}"

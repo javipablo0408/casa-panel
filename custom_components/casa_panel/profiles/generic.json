@@ -1,0 +1,23 @@
+{
+  "id": "generic",
+  "name": "Genérico (marcha/paro y, si la hay, consigna de impulsión)",
+  "kind": "generic",
+  "status": "theoretical",
+  "notes": "Perfil conservador para una caldera o bomba de calor de la que solo se conoce un interruptor de marcha y, opcionalmente, una consigna de impulsión. No está comprobado en ninguna instalación real: empezar en modo sombra y confirmar los límites con la ficha técnica de la máquina.",
+  "modes": ["heat"],
+  "roles": {
+    "power": {},
+    "supply_setpoint": { "optional": true },
+    "outdoor_temp": { "optional": true },
+    "buffer_temp": { "optional": true },
+    "circulation_pump": { "optional": true },
+    "zone_call": { "optional": true }
+  },
+  "limits": {
+    "write_interval_s": 600,
+    "restart_block_s": 600,
+    "fixed_supply_winter": 40,
+    "supply_min_winter": 25,
+    "supply_max_winter": 60
+  }
+}
