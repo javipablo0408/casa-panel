@@ -582,6 +582,9 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "vt_list": {},
         "vt_create": create,
         "vt_delete": {"vt_id": "a139fe0f"},
+        "heating_get": {},
+        "heating_set": {"config": {"mode": "shadow", "profile": "haier_r290", "roles": {"power": "switch.x"}}},
+        "heating_reset": {},
     }
     seen = set()
     for name in dir(cp):

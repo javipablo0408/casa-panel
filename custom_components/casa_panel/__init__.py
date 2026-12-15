@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import services, virtual
+from . import heating, profile, services, virtual
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -97,6 +97,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_vt_list)
     websocket_api.async_register_command(hass, ws_vt_create)
     websocket_api.async_register_command(hass, ws_vt_delete)
+    websocket_api.async_register_command(hass, ws_heating_get)
+    websocket_api.async_register_command(hass, ws_heating_set)
+    websocket_api.async_register_command(hass, ws_heating_reset)
     return True
 
 
@@ -106,6 +109,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN] = {"store": store, "config": {**DEFAULT_CONFIG, **saved}}
     # La plataforma climate crea las entidades de los termostatos virtuales guardados.
     await hass.config_entries.async_forward_entry_setups(entry, ["climate"])
+    # Cerebro de calefacción en modo sombra: solo lee y compara, no escribe en ningún dispositivo.
+    shadow = heating.Shadow(hass)
+    await shadow.async_load()
+    hass.data[DOMAIN]["heating"] = shadow
 
     if not hass.data.get(f"{DOMAIN}_static"):
         await hass.http.async_register_static_paths(
@@ -135,6 +142,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_remove_panel(hass, PANEL_URL)
+    shadow = hass.data.get(DOMAIN, {}).get("heating")
+    if shadow is not None:
+        await shadow.async_close()
     ok = await hass.config_entries.async_unload_platforms(entry, ["climate"])
     hass.data.pop(f"{DOMAIN}_vt_add_entities", None)
     hass.data.pop(DOMAIN, None)
@@ -319,3 +329,55 @@ async def _vt_config(hass, climate, name=None, room=None):
     data["config"] = cfg
     await data["store"].async_save(cfg)
     return cfg
+
+
+def _shadow(hass, connection, msg):
+    shadow = hass.data.get(DOMAIN, {}).get("heating")
+    if shadow is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel aún no ha arrancado")
+    return shadow
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_get"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_get(hass, connection, msg):
+    """Estado del cerebro en sombra, su configuración y los perfiles de máquina disponibles."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    profiles = await hass.async_add_executor_job(profile.available)
+    roles = {k: {"label": r.label, "domains": list(r.domains)} for k, r in profile.ROLES.items()}
+    connection.send_result(msg["id"], {
+        **shadow.status(), "profiles": profiles, "roles": roles,
+        "zone_fields": {k: {"domains": list(d), "required": req} for k, (d, req) in heating.ZONE_FIELDS.items()},
+        "extras": {k: list(d) for k, d in heating.EXTRAS.items()},
+    })
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_set", vol.Required("config"): dict})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_set(hass, connection, msg):
+    """Guarda la configuración del cerebro (solo «off» o «shadow»: no hay modo que escriba)."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    try:
+        await shadow.async_set_config(msg["config"])
+    except (heating.ConfigError, profile.ProfileError) as err:
+        connection.send_error(msg["id"], "invalid_config", str(err))
+        return
+    connection.send_result(msg["id"], shadow.status())
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_reset"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_reset(hass, connection, msg):
+    """Pone a cero los contadores de la comparación."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    await shadow.async_reset_stats()
+    connection.send_result(msg["id"], shadow.status())

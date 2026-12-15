@@ -113,6 +113,34 @@ const mk = () => ({
     }
     if (m.type === "casa_panel/vt_delete") { const n = window.__vts.length; window.__vts = window.__vts.filter((x) => x.id !== m.vt_id); return { deleted: window.__vts.length < n }; }
     if (m.type === "casa_panel/services_status") return JSON.parse(JSON.stringify(Sv));
+    if (m.type.startsWith("casa_panel/heating_")) {
+      const H = (window.__ht = window.__ht || { cfg: { mode: "off", profile: "", roles: {}, extras: {}, zones: [] }, cycles: 0, saves: [] });
+      const dom = (d) => d;
+      const ROLES = { power: ["Marcha y paro de la máquina", ["switch", "input_boolean"]], mode: ["Modo calefacción / refrigeración", ["select"]], supply_setpoint: ["Consigna de la temperatura de impulsión", ["number"]],
+        outdoor_temp: ["Temperatura exterior", ["sensor"]], buffer_temp: ["Temperatura del depósito de inercia", ["sensor"]], eco: ["Modo eco (verano)", ["switch"]] };
+      const profiles = [
+        { id: "haier_r290", name: "Aerotermia Haier R290 (volante de inercia, suelo radiante)", kind: "heat_pump", status: "verified", notes: "", roles: { power: { optional: false, example: "switch.haier_r290_on_off_control" }, supply_setpoint: { optional: false, example: "number.haier_r290_set_temp_zona_1" }, outdoor_temp: { optional: false, example: "sensor.haier_r290_temp_exterior_tao" }, buffer_temp: { optional: false, example: "sensor.haier_r290_temp_deposito_inercia_volano" }, mode: { optional: true, example: "" }, eco: { optional: true, example: "" } } },
+        { id: "generic", name: "Genérico (marcha/paro y, si la hay, consigna de impulsión)", kind: "generic", status: "theoretical", notes: "Perfil conservador.", roles: { power: { optional: false, example: "" }, supply_setpoint: { optional: true, example: "" } } },
+      ];
+      const status = () => {
+        const on = H.cfg.mode === "shadow", n = H.cycles;
+        return { config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
+          roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
+          zone_fields: { temp: { domains: ["sensor", "number"], required: true }, setpoint: { domains: ["number", "input_number"], required: true }, overshoot: { domains: ["input_number"], required: false }, schedule: { domains: ["schedule"], required: false } },
+          extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
+          last: on ? { ts: Date.now() / 1000, valid: n % 5 !== 4, problems: n % 5 === 4 ? ["Temperatura exterior: «sensor.haier_r290_temp_exterior_tao» no está disponible"] : [], winter: true,
+            zones: H.cfg.zones.map((z, i) => ({ name: z.name, asks: i === 0, urgent: false, deficit: 1.5, in_use: true, temp: 19.5, setpoint: 21 })),
+            would: { machine_on: true, supply: 40, write_supply: false, demand: true, weight: 1.5, demand_limit: 40, block_restart: false, pump: true }, actual: { machine_on: n % 3 !== 0, supply: 39.5 }, curve: { own: 40, installation: 40 } } : null,
+          stats: { cycles: on ? 120 + n : 0, skipped: 3, since: Date.now() / 1000 - 86400, machine_agree_pct: on ? 94.2 : null, supply_cycles: on ? 80 : 0, supply_within_1_pct: on ? 97.5 : null, curve_cycles: on ? 118 : 0, curve_exact_pct: on ? 100 : null,
+            recent: on ? [{ ts: Date.now() / 1000 - 3600, sig: [], would: { machine_on: true, supply: 40 }, actual: { machine_on: false, supply: null }, zones: [] }] : [] } };
+      };
+      if (m.type === "casa_panel/heating_get") return status();
+      if (m.type === "casa_panel/heating_set") {
+        if (window.__htFail) { const e = new Error("Máquina: power: falta («Marcha y paro de la máquina»)"); e.code = "invalid_config"; throw e; }
+        H.saves.push(JSON.parse(JSON.stringify(m.config))); H.cfg = JSON.parse(JSON.stringify(m.config)); H.cycles++; return status();
+      }
+      if (m.type === "casa_panel/heating_reset") { H.cycles = 0; return status(); }
+    }
     if (m.type === "casa_panel/services_install") {
       window.__inst = m;
       if (Sv.job.running) return { started: false };

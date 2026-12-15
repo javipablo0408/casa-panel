@@ -206,7 +206,8 @@ def available(directory: Path = PROFILES_DIR) -> list[dict[str, str]]:
     out = []
     for path in sorted(directory.glob("*.json")):
         p = load(path.stem, directory)
-        out.append({"id": p["id"], "name": p["name"], "kind": p["kind"], "status": p["status"]})
+        out.append({"id": p["id"], "name": p["name"], "kind": p["kind"], "status": p["status"], "notes": p.get("notes", ""),
+                    "roles": {r: {"optional": bool(spec.get("optional")), "example": spec.get("example", "")} for r, spec in p["roles"].items()}})
     return out
 
 

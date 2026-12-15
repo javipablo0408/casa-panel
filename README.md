@@ -97,7 +97,18 @@ El algoritmo de calefacción de la instalación de referencia (demanda por zonas
 - **Los valores aprendidos** (rampas, overshoot, adelanto de precalentado) **no** van en el perfil: cada casa aprende los suyos.
 - **Añadir una máquina:** copia `generic.json`, ajusta roles y límites con la ficha técnica y déjala como `theoretical` hasta comprobarla en una instalación real. Una máquina que no se ha visto no se mapea de memoria.
 
-**Estado:** el cerebro y los perfiles están hechos y probados, pero **todavía no están conectados a Home Assistant**: no hay entidad, ni automatización ni asistente de mapeo que lo use. La prueba `tests/test_brain_golden.py` ejecuta las plantillas originales (`tests/fixtures/`, copias sin modificar) con el motor de plantillas de HA 2026.12.2 sobre 500 escenarios aleatorios, incluidas lecturas no disponibles y casos límite, y exige que `brain.py` dé el mismo resultado en las 18 000 comparaciones. Cubre el cálculo de demanda, precalentado, arranque y curva de impulsión; **no cubre** el aprendizaje ni la autocalibración, que aún no se han portado.
+### Modo sombra
+
+En **Instalador › Calefacción** se enlaza la máquina (eligiendo un perfil), las zonas y, si se quiere, los datos de la instalación (estación, aprendizaje, horario, curva). Al activar el **modo sombra** el cerebro lee esas entidades cada 30 s y ante cada cambio, calcula qué haría y lo compara con lo que hace el sistema actual: marcha y paro, impulsión y, si hay con qué calcularla, la curva. La pestaña enseña los contadores (ciclos, % de coincidencia), el último cálculo lado a lado y las últimas diferencias. Los contadores se guardan y sobreviven a un reinicio.
+
+- **No escribe nada, y no hay forma de que lo haga:** `heating.py` no tiene ninguna llamada a servicios ni a `async_set`, hay una prueba que lo comprueba en el código, y otra que ejecuta el modo sombra con las llamadas a servicios y a estados bloqueadas. El único modo activo que acepta el backend es `shadow`; `active` se rechaza.
+- **Un ciclo con lecturas que faltan no cuenta:** se enseña qué falta, pero no entra en los porcentajes.
+- **Apagar** conserva la configuración si está completa, para volver a encender sin rehacerla.
+- **Diferencia deliberada:** si el sensor de curva de tu automatización cae, tu automatización usa 35 °C y el cerebro sigue con su propia curva. Aparecerá como diferencia.
+
+**Qué está verificado:** el cerebro y los perfiles (22 pruebas); el cerebro contra tus plantillas originales ejecutadas con HA 2026.12.2 (500 escenarios aleatorios, 18 000 comparaciones, 0 diferencias, con lecturas no disponibles y casos límite); y el modo sombra completo contra esas mismas plantillas (300 escenarios montados como entidades de un HA de pruebas, leídos por el adaptador, 0 diferencias en marcha, impulsión, demanda, límite y curva).
+
+**Qué no cubre:** el aprendizaje y la autocalibración (aún sin portar); **no se ha probado en una instalación real con la Haier**; y la prueba del adaptador no detecta cambios de umbral muy finos (de eso se encarga la prueba dorada del cerebro).
 
 ## El Instalador
 
@@ -121,7 +132,7 @@ tests/                          pruebas del backend contra HA real
 
 - Simulador: `python -m http.server 8765` en esta carpeta y abre `http://localhost:8765/dev/index.html`.
 - Pruebas del backend: necesitan **Linux** (HA usa `fcntl`) y Python ≥ 3.14. Corren solas en GitHub Actions (`.github/workflows/tests.yml`); en local: `pip install pytest-homeassistant-custom-component && pytest`.
-- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales, 9 del motor de decisión, 2 del frontend, 22 del cerebro y los perfiles y la prueba dorada contra las plantillas).
+- `tests/test_engine.py`, `tests/test_services.py`, `tests/test_virtual.py` y `tests/test_frontend.py` no necesitan el plugin de HA: `python tests/test_virtual.py` (con `homeassistant` instalado) corre sus pruebas contra un HA/Supervisor simulado. Se ejecutaron con HA 2026.12.2 y pasan (9 de servicios, 35 de termostatos virtuales y comandos, 9 del motor de decisión, 2 del frontend, 22 del cerebro y los perfiles, 2 de la prueba dorada y 12 del modo sombra: 91 en total).
 - Estado de verificación: el frontend se probó en navegador con el simulador y con una instalación real (solo lectura). Las pruebas de `tests/test_casa_panel.py` **aún no se han ejecutado** (necesitan Linux y el plugin oficial, que va por detrás de HA). **La instalación de servicios y la creación de termostatos virtuales no se han probado de punta a punta contra un HA real**: solo contra simuladores, y los datos que envían sí se validaron contra los esquemas reales de los flujos de HA 2026.12.2.
 
 ## Limitaciones actuales
