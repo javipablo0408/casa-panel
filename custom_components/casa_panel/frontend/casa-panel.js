@@ -424,7 +424,34 @@ option{background:#1a1c20;color:#f7f8fa}
 .mnote{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--sec);margin-top:10px}
 .mfault{display:flex;align-items:center;gap:10px;padding:13px 18px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass)}.mfault i{width:8px;height:8px;border-radius:50%;background:#4fd18b}.mfault.bad i{background:#ff6b6b}.mfault b{margin-left:auto}
 @media(max-width:720px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.mpair{grid-template-columns:1fr}}
-.tsmodal{max-width:760px}.oumodal{max-width:640px}.ouchip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 6px 4px 10px;border-radius:9px;background:rgba(255,255,255,.1)}.ouchip button{border:0;background:none;color:inherit;cursor:pointer;font:inherit;opacity:.7;padding:0 4px}.ouchip.pick{cursor:pointer;padding:4px 10px;background:rgba(255,255,255,.06)}.ouchip.pick:hover{background:rgba(255,255,255,.14)}.ouchip.used{opacity:.45;cursor:default}
+.tsmodal{max-width:760px}.oumodal{max-width:640px}
+.tl{container-type:inline-size}
+.tlhead,.tlrow{display:grid;grid-template-columns:minmax(0,1.5fr) 132px minmax(130px,1fr) 56px 118px 128px;gap:12px;align-items:center}
+.tlhead{padding:0 0 8px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--sec)}
+.tlrow{padding:10px 0;border-top:1px solid var(--b)}
+.tlrow .tn{min-width:0}.tlrow .tn b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tlrow .tn small{display:block;color:var(--sec);font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tlrow .tt{font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}.tlrow .tt i{font-style:normal;color:var(--sec);padding:0 4px}
+.tlrow select{width:100%;min-width:0}
+.tlrow .tv{display:flex;justify-content:center}.tlrow .tv input{width:18px;height:18px;margin:0;cursor:pointer}
+.tlrow .btn{width:100%;white-space:nowrap;text-align:center;padding:6px 8px}
+.tlnone{color:var(--sec);text-align:center;display:block}
+.tlhead .c{text-align:center}.tlhead span{white-space:nowrap}
+@container (max-width:880px){
+  .tlhead{display:none}
+  .tlrow{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"n t" "r v" "o h";gap:8px 12px;padding:12px 0}
+  .tlrow .tn{grid-area:n}.tlrow .tt{grid-area:t;text-align:right}.tlrow .tro{grid-area:r}.tlrow .tv{grid-area:v;justify-content:flex-start}.tlrow .to{grid-area:o}.tlrow .tth{grid-area:h}
+}
+.ouglobal{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;justify-content:space-between}
+.ouglobal .oulead{flex:1 1 280px;min-width:0}.ouglobal .oulead b{display:block;font-weight:500}.ouglobal .oulead small{display:block;color:var(--sec);margin-top:3px;font-size:12.5px;line-height:1.45}
+.oucontrols{display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap}.oucontrols .fld{margin:0}
+.ouseg{display:inline-flex;border:1px solid var(--b);border-radius:999px;overflow:hidden}
+.ouseg button{border:0;background:transparent;color:var(--dim);font:inherit;font-size:14px;padding:7px 18px;cursor:pointer}
+.ouseg button.on{background:rgba(255,255,255,.16);color:var(--text)}.ouseg button.on.heat{background:rgba(232,102,74,.3)}.ouseg button.on.cool{background:rgba(94,180,255,.3)}
+.oustep{display:inline-flex;align-items:center;border:1px solid var(--b);border-radius:999px;overflow:hidden}
+.oustep button{border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;width:32px;height:34px;cursor:pointer}
+.oustep input{width:56px;text-align:center;border:0;background:transparent;color:inherit;font:inherit;font-size:14px;padding:0}
+.ouhow{margin-top:10px;font-size:12.5px;color:var(--sec)}.ouhow summary{cursor:pointer;width:max-content}.ouchip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 6px 4px 10px;border-radius:9px;background:rgba(255,255,255,.1)}.ouchip button{border:0;background:none;color:inherit;cursor:pointer;font:inherit;opacity:.7;padding:0 4px}.ouchip.pick{cursor:pointer;padding:4px 10px;background:rgba(255,255,255,.06)}.ouchip.pick:hover{background:rgba(255,255,255,.14)}.ouchip.used{opacity:.45;cursor:default}
 .tsrow{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin-top:10px;padding:12px 14px;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.03);color:var(--text);font:inherit;font-size:15px;cursor:pointer;text-align:left}
 .tsrow:hover{background:rgba(255,255,255,.07)}.tsrow small{color:var(--sec);font-size:12px}
 .tsboxes{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -1567,29 +1594,37 @@ class CasaPanel extends HTMLElement {
     const groupOf = (id) => (d.groups || []).find((g) => (g.members || []).includes(id));
     const ts = this._cfg.tsched || {}, O = this._outputs();
     const roomOpts = (cur, empty) => `<option value="">${empty}</option>` + areas.map(([id, n]) => `<option value="${esc(id)}" ${id === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
+    const selF = sel.replace("width:auto;max-width:190px", "width:100%");
     const rows = [...list].sort((a, b) => (!a.area - !b.area) || (a.area || "").localeCompare(b.area || "", "es") || a.name.localeCompare(b.name, "es")).map((e) => {
       const a = e.st.attributes, off = this._unavailable(e), g = e.dom === "climate" ? groupOf(e.id) : null;
       let room;
-      if (e.dom === "thermo") room = `<select data-act="troom" data-tid="${esc(e.therm.id)}" style="${sel}">${roomOpts(e.therm.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
-      else if (e.dom === "climate_group") room = `<select data-act="groom" data-gid="${esc(e.group.id)}" style="${sel}">${roomOpts(e.group.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
-      else room = `<select data-act="rm" data-id="${esc(e.id)}" style="${sel}">${roomOpts(d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
-      const detail = [this._thermOrigin(e), off ? "" : `${deg(a.current_temperature)} · consigna ${deg(a.temperature)}`, g ? `en «${esc(g.name)}»` : ""].filter(Boolean).join(" · ");
-      const vis = e.dom === "climate" && !g ? `<label class="chk" style="margin:0" title="Mostrar en el panel del usuario"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""}> <span class="muted">Visible</span></label>` : (g ? `<span class="muted">Sale en el grupo</span>` : "");
+      if (e.dom === "thermo") room = `<select data-act="troom" data-tid="${esc(e.therm.id)}" style="${selF}" aria-label="Estancia">${roomOpts(e.therm.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
+      else if (e.dom === "climate_group") room = `<select data-act="groom" data-gid="${esc(e.group.id)}" style="${selF}" aria-label="Estancia">${roomOpts(e.group.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
+      else room = `<select data-act="rm" data-id="${esc(e.id)}" style="${selF}" aria-label="Estancia">${roomOpts(d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
+      const detail = [this._thermOrigin(e), g ? `en «${esc(g.name)}»` : ""].filter(Boolean).join(" · ");
+      const temp = off ? `<span class="pill warn">sin datos</span>` : `${deg(a.current_temperature)}<i>→</i>${deg(a.temperature)}`;
+      const vis = e.dom === "climate" && !g ? `<label title="Mostrar en el panel del usuario" style="display:flex"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""} aria-label="Visible para el usuario"></label>` : `<span class="tlnone" title="${g ? "Sale en el grupo" : "No aplica"}">${g ? "grupo" : "—"}</span>`;
       const on = ts[e.id] && ts[e.id].on, oi = O.items[e.id];
-      const outBtn = this._admin && (e.dom === "climate" || e.dom === "thermo") ? `<button class="btn sm ${oi && oi.on ? "pri" : ""}" data-act="ouopen" data-id="${esc(e.id)}" title="Relés (electroválvulas) que sigue este termostato">${oi && oi.switches.length ? `Salidas · ${oi.switches.length}${oi.on ? "" : " en pausa"}` : "Salidas"}</button>` : "";
-      return `<div class="rrow" style="flex-wrap:wrap;gap:8px"><div class="rn" style="min-width:170px">${esc(e.name)}${off ? ` <span class="pill warn">sin datos</span>` : ""}<small>${detail}</small></div>
-        ${room}${vis}${outBtn}<button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div>`;
+      const hasOut = this._admin && (e.dom === "climate" || e.dom === "thermo");
+      const outLabel = oi && oi.switches.length ? (oi.on ? `Salidas · ${oi.switches.length}` : `En pausa · ${oi.switches.length}`) : "Salidas";
+      const outBtn = hasOut ? `<button class="btn sm ${oi && oi.on ? "pri" : ""}" data-act="ouopen" data-id="${esc(e.id)}" title="Relés (electroválvulas) que sigue este termostato">${outLabel}</button>` : `<span class="tlnone">—</span>`;
+      return `<div class="tlrow"><div class="tn"><b title="${esc(e.name)}">${esc(e.name)}</b><small>${detail}</small></div>
+        <div class="tt" title="Temperatura actual → consigna">${temp}</div><div class="tro">${room}</div><div class="tv">${vis}</div><div class="to">${outBtn}</div>
+        <div class="tth"><button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div></div>`;
     }).join("");
     const by = { climate: 0, thermo: 0, climate_group: 0 }; list.forEach((e) => { by[e.dom]++; });
     const bits = [by.climate ? `${by.climate} climate` : "", by.thermo ? `${by.thermo} de sonda y consigna` : "", by.climate_group ? `${by.climate_group} agrupado${by.climate_group > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
-    const bar = this._admin ? `<div class="card" style="margin-bottom:10px"><div class="row" style="gap:14px;flex-wrap:wrap;align-items:flex-end;margin:0">
-        <b style="flex:1;min-width:200px">Salidas de los termostatos</b>
-        <label class="fld" style="margin:0">Modo global<select data-act="oumode" style="${sel}"><option value="heat" ${O.mode === "heat" ? "selected" : ""}>Calor</option><option value="cool" ${O.mode === "cool" ? "selected" : ""}>Frío</option></select></label>
-        <label class="fld" style="margin:0">Margen de histéresis (°C)<input type="number" data-act="oumargin" value="${O.margin}" min="0.1" max="2" step="0.1" style="${sel};width:90px"></label></div>
-        <p class="muted" style="margin:8px 0 0">Cada termostato puede manejar uno o varios relés (electroválvulas). En calor se encienden por debajo de la consigna menos el margen y se apagan por encima de la consigna más el margen; en frío, al revés. Se reevalúa al cambiar la temperatura o la consigna, al arrancar y cada 5 minutos. Elige los relés con el botón «Salidas» de cada fila.</p></div>` : "";
+    const heat = O.mode === "heat";
+    const bar = this._admin ? `<div class="card" style="margin-bottom:12px"><div class="ouglobal">
+        <div class="oulead"><b>Salidas de los termostatos</b><small>Cada termostato puede manejar uno o varios relés (electroválvulas) con este modo y este margen. Se configuran con el botón «Salidas» de su fila.</small></div>
+        <div class="oucontrols">
+          <div class="fld">Modo global<div class="ouseg" role="group" aria-label="Modo global"><button data-act="oumode" data-v="heat" class="heat ${heat ? "on" : ""}" aria-pressed="${heat}">Calor</button><button data-act="oumode" data-v="cool" class="cool ${heat ? "" : "on"}" aria-pressed="${!heat}">Frío</button></div></div>
+          <div class="fld">Margen de histéresis<div class="oustep"><button data-act="oumstep" data-d="-1" aria-label="Bajar el margen">−</button><input type="number" data-act="oumargin" value="${O.margin}" min="0.1" max="2" step="0.1" aria-label="Margen en grados"><button data-act="oumstep" data-d="1" aria-label="Subir el margen">+</button></div></div>
+        </div></div>
+        <details class="ouhow"><summary>Cómo funciona</summary><p style="margin:6px 0 0">En ${heat ? "calor" : "frío"}, los relés se ${heat ? "encienden si la temperatura baja" : "encienden si la temperatura sube"} de la consigna ${heat ? "menos" : "más"} el margen y se ${heat ? "apagan si sube" : "apagan si baja"} de la consigna ${heat ? "más" : "menos"} el margen. Dentro de esa banda no se toca nada. Se reevalúa al cambiar la temperatura o la consigna, al arrancar y cada 5 minutos.</p></details></div>` : "";
     return `<h2>Todos los termostatos (${list.length})</h2>
-      <p class="muted" style="margin:0 0 10px">${bits ? esc(bits) + ". " : ""}Cada uno con su estancia, su visibilidad, su programación horaria y sus salidas. Los que forman parte de un grupo salen en el grupo y no sueltos.</p>${bar}
-      <div class="card">${rows || `<p class="muted" style="margin:0">Aún no hay termostatos. Los «climate» de Home Assistant salen solos; los de sonda y consigna se detectan abajo.</p>`}</div>`;
+      <p class="muted" style="margin:0 0 12px">${bits ? esc(bits) + ". " : ""}Los que forman parte de un grupo salen en el grupo y no sueltos.</p>${bar}
+      <div class="card tl">${rows ? `<div class="tlhead"><span>Termostato</span><span>Temp. → consigna</span><span>Estancia</span><span class="c">Visible</span><span class="c">Salidas</span><span class="c">Horario</span></div>${rows}` : `<p class="muted" style="margin:0">Aún no hay termostatos. Los «climate» de Home Assistant salen solos; los de sonda y consigna se detectan abajo.</p>`}</div>`;
   }
   _thermSectionHtml(d, areas) {
     const sel = "width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
@@ -2826,6 +2861,8 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "tsbg": if (e.target === t) this._tsClose(); break;
       case "tsclose": this._tsClose(); break;
       case "ouopen": this._ouOpen(id); break;
+      case "oumode": if (t.dataset.v && t.dataset.v !== this._outputs().mode) this._ouGlobal({ mode: t.dataset.v }); break;
+      case "oumstep": { const m = Math.min(2, Math.max(0.1, Math.round((this._outputs().margin + 0.1 * +t.dataset.d) * 10) / 10)); if (m !== this._outputs().margin) this._ouGlobal({ margin: m }); break; }
       case "ouclose": this._ouClose(); break;
       case "oubg": if (e.target === t) this._ouClose(); break;
       case "oupick": if (this._ou && !this._ou.switches.includes(id) && this._ou.switches.length < 8) { this._ou.switches.push(id); this._ouRefresh(); } break;
@@ -2959,7 +2996,6 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "mnum") { const v = parseFloat(t.value); if (Number.isFinite(v)) { this._busy = false; this._svc("number", "set_value", { entity_id: id, value: v }); } }
     else if (act === "ouon") { if (this._ou) this._ou.on = t.checked; }
     else if (act === "ourespect") { if (this._ou) this._ou.respect = t.checked; }
-    else if (act === "oumode") this._ouGlobal({ mode: t.value });
     else if (act === "oumargin") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ margin: v }); else this._render(); }
     else if (act === "mgfile") this._mgImport(t);
     else if (act === "mgnav") { this._mg.panel.nav = t.value.trim().slice(0, 40) || "Equipo"; this._mg.panel.title = this._mg.panel.nav; }
