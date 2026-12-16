@@ -1060,6 +1060,16 @@ class CasaPanel extends HTMLElement {
     const sub = S.st && S.st.setup && S.st.setup.state;
     if (sub === "installing" || sub === "starting" || (S.entry && S.entry.state === "setup_in_progress")) S.timer = setTimeout(() => this._zwLoad(S), 3000);
   }
+  /* «Actualizar»: vuelve a leer la red y lo dice, porque si nada ha cambiado el botón parecería muerto. */
+  async _zwReload() {
+    const S = this._zwState; if (!S || S.reloading) return;
+    S.reloading = true; this._zwRefresh(true);
+    await Promise.all([this._zwLoad(S), new Promise((r) => setTimeout(r, 500))]);
+    if (this._zwState !== S) return;
+    S.reloading = false; this._zwRefresh(true);
+    const n = S.rows.length;
+    this._flash(S.err || (S.net ? `Red actualizada: ${n} nodo${n === 1 ? "" : "s"}` : S.netErr || "No se pudo leer la red Z-Wave"));
+  }
   async _zwNetwork(S, entryId) {
     try {
       const [net, devs] = await Promise.all([
@@ -1224,8 +1234,8 @@ class CasaPanel extends HTMLElement {
     const net = S.net, c = net && net.controller, busy = !!S.op;
     const head = net ? `<div class="rrow"><span class="dot ${net.client.state === "connected" ? "ok" : "todo"}"></span><div class="rn">Red Z-Wave <span class="pill">${net.client.state === "connected" ? "Conectada" : "Sin conexión con el servidor"}</span>
         <small>Red ${esc(((c.home_id >>> 0).toString(16)).toUpperCase().padStart(8, "0"))} · ${S.rows.length} nodo${S.rows.length === 1 ? "" : "s"}${c.firmware_version ? " · firmware " + esc(c.firmware_version) : ""}</small></div>
-        <button class="btn sm" data-act="zwreload">Actualizar</button></div>`
-      : `<div class="rrow"><span class="dot todo"></span><div class="rn">${e.state === "loaded" ? "No se pudo leer la red" : "La integración Z-Wave JS no está cargada"} <span class="pill">${esc(e.state)}</span><small>${esc(S.netErr || "Comprueba que el complemento Z-Wave JS está en marcha y que el adaptador está conectado.")}</small></div><button class="btn sm" data-act="zwreload">Reintentar</button></div>`;
+        <button class="btn sm" data-act="zwreload" ${S.reloading ? "disabled" : ""}>${S.reloading ? "Actualizando…" : "Actualizar"}</button></div>`
+      : `<div class="rrow"><span class="dot todo"></span><div class="rn">${e.state === "loaded" ? "No se pudo leer la red" : "La integración Z-Wave JS no está cargada"} <span class="pill">${esc(e.state)}</span><small>${esc(S.netErr || "Comprueba que el complemento Z-Wave JS está en marcha y que el adaptador está conectado.")}</small></div><button class="btn sm" data-act="zwreload" ${S.reloading ? "disabled" : ""}>${S.reloading ? "Comprobando…" : "Reintentar"}</button></div>`;
     const rows = S.rows.map((r) => `<div class="rrow"><span class="dot ${r.tone}"></span><div class="rn">${esc(r.name)} <span class="pill">${esc(r.status)}</span>
         <small>${esc([`Nodo ${r.id}`, r.model, r.controller ? "" : r.security, r.ready || r.controller ? "" : "configurándose"].filter(Boolean).join(" · "))}</small></div>
         ${r.controller ? "" : `<div class="row" style="gap:6px;flex:0 0 auto">${r.deviceId ? `<button class="btn sm ${r.dead ? "pri" : ""}" data-act="zwremfail" data-d="${esc(r.deviceId)}" data-n="${esc(r.name)}" title="Borrarlo de la red sin el dispositivo. El controlador solo lo permite si lo da por caído." ${busy ? "disabled" : ""}>Eliminar</button>` : ""}<button class="btn sm" data-act="zwexcl" data-n="${esc(r.name)}" title="Desemparejarlo con el propio dispositivo (recomendado)" ${busy ? "disabled" : ""}>Quitar</button></div>`}</div>`).join("");
@@ -2767,7 +2777,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
         if (u && u.value) this._zwSetup("choose", { usb_path: u.value, rf_region: r ? r.value : undefined });
         break;
       }
-      case "zwreload": if (this._zwState) this._zwLoad(this._zwState); break;
+      case "zwreload": this._zwReload(); break;
       case "zwadd": this._zwInclude(); break;
       case "zwexcl": this._zwExclude(t.dataset.n); break;
       case "zwcancel": this._zwCancel(); break;
