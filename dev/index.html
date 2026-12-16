@@ -124,8 +124,11 @@ const mk = () => ({
       const W = window.__zw; (window.__zwcalls ||= []).push(msg);
       if (msg.type === "zwave_js/remove_failed_node") {
         await new Promise((r) => setTimeout(r, 250));
-        W.nodes = W.nodes.filter((n) => n.node_id !== 7); W.devices = W.devices.filter((d) => d.id !== "d7");
-        cb({ event: "node removed", node: { node_id: 7 } });
+        const dev = W.devices.find((d) => d.id === msg.device_id), id = dev ? parseInt(String(dev.identifiers[0][1]).split("-")[1], 10) : 0;
+        const node = W.nodes.find((n) => n.node_id === id);
+        if (!node || node.status !== 3) throw new Error("Node is not failed");   // como el controlador real: solo nodos caídos
+        W.nodes = W.nodes.filter((n) => n.node_id !== id); W.devices = W.devices.filter((d) => d.id !== msg.device_id);
+        cb({ event: "node removed", node: { node_id: id } });
         return () => {};
       }
       W.cb = cb; W.sub = msg;

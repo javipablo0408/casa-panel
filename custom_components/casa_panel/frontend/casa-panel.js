@@ -1087,9 +1087,9 @@ class CasaPanel extends HTMLElement {
     } catch (e) { this._flash("No se pudo: " + (e.message || e.code || "error")); }
   }
   /* Abre una operación de red (añadir, quitar) y escucha sus eventos hasta que termina o se cancela. */
-  async _zwOpen(kind, msg, reducer, retried = false) {
+  async _zwOpen(kind, msg, reducer, retried = false, name = "") {
     const S = this._zwState; if (!S || !S.entry || S.op) return;
-    const op = (S.op = { kind, entry: S.entry.entry_id, s: { phase: "starting" }, msg, reducer });
+    const op = (S.op = { kind, entry: S.entry.entry_id, s: { phase: "starting" }, msg, reducer, name });
     this._zwRefresh(true);
     try {
       S.unsub = await this._hass.connection.subscribeMessage((ev) => {
@@ -1117,19 +1117,19 @@ class CasaPanel extends HTMLElement {
     await this._hass.callWS({ type: op.kind === "include" ? "zwave_js/stop_inclusion" : "zwave_js/stop_exclusion", entry_id: op.entry }).catch(() => {});
     S.op = null;
     await new Promise((r) => setTimeout(r, 800));
-    if (this._zwState === S) this._zwOpen(op.kind, op.msg, op.reducer, true);
+    if (this._zwState === S) this._zwOpen(op.kind, op.msg, op.reducer, true, op.name);
   }
   _zwInclude() { this._zwOpen("include", { type: "zwave_js/add_node", inclusion_strategy: this._zwState.strat }, zwInclusion); }
-  _zwExclude() { this._zwOpen("exclude", { type: "zwave_js/remove_node" }, zwExclusion); }
+  _zwExclude(name) { this._zwOpen("exclude", { type: "zwave_js/remove_node" }, zwExclusion, false, name || ""); }
   async _zwRemoveFailed(deviceId, name) {
     const S = this._zwState; if (!S || !S.entry || S.op) return;
-    if (!confirm(`¿Eliminar «${name}» de la red Z-Wave?\n\nSolo funciona con un nodo que no responde. Se borrará de Home Assistant y, si estaba bien, habrá que volver a emparejarlo.`)) return;
+    if (!confirm(`¿Eliminar «${name}» de la red Z-Wave sin el dispositivo?\n\nSe borra de la red y de Home Assistant sin hablar con él. El controlador solo lo permite si lo da por caído (no responde o quedó a medias); si el dispositivo está bien, es mejor «Quitar» con el propio dispositivo.\n\nSi el dispositivo sigue funcionando, quedará unido a la red anterior hasta que lo restablezcas de fábrica.`)) return;
     const op = (S.op = { kind: "remove", entry: S.entry.entry_id, s: { phase: "listening" }, name });
     this._zwRefresh(true);
     try {
       S.unsub = await this._hass.connection.subscribeMessage((ev) => { if (ev.event === "node removed" && S.op === op) op.s = { phase: "done", nodeId: ev.node && ev.node.node_id }; }, { type: "zwave_js/remove_failed_node", device_id: deviceId });
       if (op.s.phase !== "done") op.s = { phase: "done" };
-    } catch (e) { op.s = { phase: "failed", msg: "No se pudo eliminar el nodo: " + (e.message || e.code || "error") }; }
+    } catch (e) { op.s = { phase: "failed", msg: "El controlador no ha dejado eliminarlo (" + (e.message || e.code || "error") + "). Si el dispositivo está bien, usa «Quitar» y activa en él el modo de emparejamiento; si no, restablécelo de fábrica y repite." }; }
     if (this._zwState !== S) return;
     await this._zwNetwork(S, op.entry); this._zwRefresh(true);
   }
@@ -1191,7 +1191,7 @@ class CasaPanel extends HTMLElement {
       t = s.phase === "done" ? `Nodo quitado${s.nodeId ? " (" + s.nodeId + ")" : ""}.` : s.phase === "failed" ? s.msg : `Quitando «${esc(op.name)}»…`;
       b = s.phase === "listening" ? "" : close;
     } else if (op.kind === "exclude") {
-      t = { starting: "Preparando… Si no avanza en unos segundos, pulsa Cancelar y vuelve a intentarlo.", listening: "La red espera. Activa en el dispositivo el modo de emparejamiento (la misma pulsación que para añadirlo).", done: `Dispositivo quitado de la red${s.nodeId ? " (nodo " + s.nodeId + ")" : ""}. Si seguía en el panel, desaparecerá solo.`, failed: s.msg, stopped: "Operación cancelada." }[s.phase] || "";
+      t = { starting: "Preparando… Si no avanza en unos segundos, pulsa Cancelar y vuelve a intentarlo.", listening: `La red espera${op.name ? " para quitar «" + esc(op.name) + "»" : ""}. Activa en el dispositivo el modo de emparejamiento (la misma pulsación que para añadirlo).`, done: `Dispositivo quitado de la red${s.nodeId ? " (nodo " + s.nodeId + ")" : ""}. Si seguía en el panel, desaparecerá solo.`, failed: s.msg, stopped: "Operación cancelada." }[s.phase] || "";
       b = s.phase === "starting" || s.phase === "listening" ? stop : close;
     } else {
       if (s.phase === "starting") { t = `Preparando… <span class="muted">Si no avanza en unos segundos, pulsa Cancelar y vuelve a intentarlo.</span>`; b = stop; }
@@ -1228,14 +1228,14 @@ class CasaPanel extends HTMLElement {
       : `<div class="rrow"><span class="dot todo"></span><div class="rn">${e.state === "loaded" ? "No se pudo leer la red" : "La integración Z-Wave JS no está cargada"} <span class="pill">${esc(e.state)}</span><small>${esc(S.netErr || "Comprueba que el complemento Z-Wave JS está en marcha y que el adaptador está conectado.")}</small></div><button class="btn sm" data-act="zwreload">Reintentar</button></div>`;
     const rows = S.rows.map((r) => `<div class="rrow"><span class="dot ${r.tone}"></span><div class="rn">${esc(r.name)} <span class="pill">${esc(r.status)}</span>
         <small>${esc([`Nodo ${r.id}`, r.model, r.controller ? "" : r.security, r.ready || r.controller ? "" : "configurándose"].filter(Boolean).join(" · "))}</small></div>
-        ${r.dead && r.deviceId ? `<button class="btn sm" data-act="zwremfail" data-d="${esc(r.deviceId)}" data-n="${esc(r.name)}" ${busy ? "disabled" : ""}>Eliminar</button>` : ""}</div>`).join("");
+        ${r.controller ? "" : `<div class="row" style="gap:6px;flex:0 0 auto">${r.deviceId ? `<button class="btn sm ${r.dead ? "pri" : ""}" data-act="zwremfail" data-d="${esc(r.deviceId)}" data-n="${esc(r.name)}" title="Borrarlo de la red sin el dispositivo. El controlador solo lo permite si lo da por caído." ${busy ? "disabled" : ""}>Eliminar</button>` : ""}<button class="btn sm" data-act="zwexcl" data-n="${esc(r.name)}" title="Desemparejarlo con el propio dispositivo (recomendado)" ${busy ? "disabled" : ""}>Quitar</button></div>`}</div>`).join("");
     return `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}<h2>Z-Wave</h2><div class="card">${head}</div>
       ${net ? `<h2>Dispositivos de la red</h2>
         ${busy ? this._zwOpHtml(S) : `<div class="card"><div class="row" style="flex-wrap:wrap">
           <label class="muted">Seguridad <select data-act="zwstrat" style="width:auto">${ZW_STRATEGIES.map(([v, l]) => `<option value="${v}" ${v === S.strat ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
           <button class="btn pri" data-act="zwadd">Añadir dispositivo</button><button class="btn" data-act="zwexcl">Quitar dispositivo</button></div></div>`}
         <div class="card">${rows || `<p class="muted" style="margin:0">La red no tiene nodos.</p>`}</div>
-        <p class="muted">Añadir y quitar usa la propia integración Z-Wave JS de Home Assistant. «Automática» negocia la mayor seguridad que admita el dispositivo; «Sin seguridad» solo para dispositivos que no la necesiten.</p>` : ""}`;
+        <p class="muted">Cada nodo tiene «Quitar» (con el propio dispositivo, recomendado) y «Eliminar» (sin él, solo si el controlador lo da por caído). Añadir y quitar usa la propia integración Z-Wave JS de Home Assistant. «Automática» negocia la mayor seguridad que admita el dispositivo; «Sin seguridad» solo para dispositivos que no la necesiten.</p>` : ""}`;
   }
 
   /* ---------- Servicios (Mosquitto, Zigbee2MQTT, Tailscale) ---------- */
@@ -2735,7 +2735,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       }
       case "zwreload": if (this._zwState) this._zwLoad(this._zwState); break;
       case "zwadd": this._zwInclude(); break;
-      case "zwexcl": this._zwExclude(); break;
+      case "zwexcl": this._zwExclude(t.dataset.n); break;
       case "zwcancel": this._zwCancel(); break;
       case "zwclose": this._zwClose(); break;
       case "zwgrant": this._zwGrant(); break;
