@@ -33,13 +33,27 @@ let states = q.get("vacio") ? {} : Object.fromEntries([
   S("switch.valvula_frio_salon", "off", { friendly_name: "Válvula frío salón" }),
   S("fan.ventilador_fancoil", "off", { friendly_name: "Ventilador fancoil" }),
   S("scene.cine", "scening", { friendly_name: "Cine" }),
+  // Termostato mixto de demostración (suelo radiante + fancoil) y las entidades con las que se monta
+  S("climate.comedor", "cool", { friendly_name: "Comedor", casa_mixed: true, current_temperature: 22.1, current_humidity: 47, temperature: 24, target_heat: 21.5, target_cool: 24, min_temp: 10, max_temp: 30, target_temp_step: 0.5,
+    hvac_modes: ["heat", "cool", "fan_only", "off"], hvac_action: "cooling", problem: null,
+    equipment: [
+      { id: "floor", kind: "floor", name: "Suelo radiante", on: false, mode: "heat", modes: ["heat", "cool"], speed: "auto", speeds: [], fan_type: "none", n_speeds: 0, valve: null, action: "off", fan_now: null },
+      { id: "fancoil", kind: "fancoil", name: "Fancoil", on: true, mode: "cool", modes: ["heat", "cool", "fan_only"], speed: "auto", speeds: ["off", "auto", "1", "2", "3"], fan_type: "relays", n_speeds: 3, valve: true, action: "cooling", fan_now: "2" },
+    ] }),
+  S("switch.rele_suelo_comedor", "off", { friendly_name: "Relé suelo comedor" }),
+  S("switch.ev_fancoil_comedor", "off", { friendly_name: "Electroválvula fancoil comedor" }),
+  S("switch.fc_vel_1", "off", { friendly_name: "Fancoil velocidad 1" }), S("switch.fc_vel_2", "off", { friendly_name: "Fancoil velocidad 2" }), S("switch.fc_vel_3", "off", { friendly_name: "Fancoil velocidad 3" }),
+  S("select.fc_velocidad", "Apagado", { friendly_name: "Fancoil velocidad (select)", options: ["Apagado", "Baja", "Media", "Alta", "Auto"] }),
+  S("number.fc_velocidad", "0", { friendly_name: "Fancoil velocidad (registro)", min: 0, max: 100 }),
+  S("sensor.sonda_comedor", "22.1", { friendly_name: "Sonda comedor", device_class: "temperature", unit_of_measurement: "°C" }),
+  S("sensor.humedad_comedor", "47", { friendly_name: "Humedad comedor", device_class: "humidity", unit_of_measurement: "%" }),
   S("sensor.cpu_interno", "34", { friendly_name: "CPU interna", unit_of_measurement: "%" }),
 ].map((s) => [s.entity_id, s]));
 const areas = { salon: { name: "Salón" }, cocina: { name: "Cocina" }, dormitorio: { name: "Dormitorio" }, garaje: { name: "Garaje" } };
 const ent = (area, hidden) => ({ area_id: area, hidden });
 const entities = {
   "light.salon_techo": ent("salon"), "light.salon_lampara": ent("salon"), "light.cocina": ent("cocina"), "light.dormitorio": ent("dormitorio"),
-  "climate.salon": ent("salon"), "climate.dormitorio": ent("dormitorio"), "sensor.temp_cocina": ent("cocina"), "sensor.humedad_salon": ent("salon"),
+  "climate.salon": ent("salon"), "climate.dormitorio": ent("dormitorio"), "climate.comedor": ent("salon"), "sensor.temp_cocina": ent("cocina"), "sensor.humedad_salon": ent("salon"),
   "cover.salon_persiana": ent("salon"), "cover.dormitorio_persiana": ent("dormitorio"), "cover.garaje": ent("garaje"),
   "binary_sensor.ventana_cocina": ent("cocina"), "scene.cine": ent("salon"), "switch.enchufe_cafetera": ent("cocina"),
 };
@@ -273,6 +287,35 @@ const mk = () => ({
         out[id] = rows;
       });
       return out;
+    }
+    if (m.type === "casa_panel/mixed_set") {
+      (window.__mxset = window.__mxset || []).push(m);
+      const st = states[m.entity];
+      if (!st || !st.attributes.casa_mixed) throw { code: "not_found", message: "Ese termostato mixto no existe" };
+      const a = { ...st.attributes, equipment: st.attributes.equipment.map((q) => ({ ...q })) }, q = a.equipment.find((x) => x.id === m.equipment);
+      if (!q) throw { code: "invalid", message: "Ese equipo no existe" };
+      if (m.mode !== undefined) { if (!q.modes.includes(m.mode)) throw { code: "invalid", message: `${q.name} no admite el modo ${m.mode}` }; q.mode = m.mode; }
+      if (m.speed !== undefined) { if (!q.speeds.includes(m.speed)) throw { code: "invalid", message: `${q.name} no tiene la velocidad ${m.speed}` }; q.speed = m.speed; }
+      if (m.on !== undefined) q.on = m.on;
+      if (m.target_heat !== undefined) a.target_heat = m.target_heat;
+      if (m.target_cool !== undefined) a.target_cool = m.target_cool;
+      const on = a.equipment.filter((x) => x.on), prim = on.find((x) => x.mode === "heat" || x.mode === "cool");
+      a.temperature = prim && prim.mode === "cool" ? a.target_cool : a.target_heat;
+      a.equipment.forEach((x) => { x.action = !x.on ? "off" : x.mode === "fan_only" ? "fan" : "idle"; x.fan_now = null; });
+      st.state = ["heat", "cool", "fan_only"].find((k) => on.some((x) => x.mode === k)) || "off"; st.attributes = a; states[m.entity] = { ...st };
+      el.hass = mk(); return { ok: true };
+    }
+    if (m.type === "casa_panel/mixed_create" || m.type === "casa_panel/mixed_update") {
+      window.__mxmsg = m;
+      if (!m.equipment || !m.equipment.length) throw { code: "mixed_error", message: "Añade entre 1 y 4 equipos" };
+      const bad = m.equipment.find((e) => e.kind === "fancoil" && (e.modes || []).includes("fan_only") && (!e.fan || e.fan.type === "none"));
+      if (bad) throw { code: "mixed_error", message: `«${bad.name}»: para el modo solo ventilador elige cómo se controla el ventilador` };
+      const upd = m.type.endsWith("update"), id = upd ? m.mx_id : Math.random().toString(16).slice(2, 10).padEnd(8, "0");
+      if (!upd && window.__vts.some((x) => x.name.toLowerCase() === m.name.toLowerCase())) throw { code: "mixed_error", message: "Ya existe un termostato con ese nombre" };
+      const seen = new Set(); const equipment = m.equipment.map((e, i) => ({ ...e, id: e.id || (seen.has(e.kind) ? e.kind + (i + 1) : e.kind), _s: seen.add(e.kind) && undefined, cold_tolerance: e.cold_tolerance, hot_tolerance: e.hot_tolerance, min_cycle_s: e.min_cycle_s, fan: e.fan || { type: "none" } }));
+      const it = { id, name: m.name, climate: "climate.mx_" + id, engine: "mixed", kind: "mixed", sensors: m.sensors, humidity: m.humidity || null, min_temp: m.min_temp, max_temp: m.max_temp, target_heat: m.target_heat, target_cool: m.target_cool, equipment, state: "off" };
+      window.__vts = upd ? window.__vts.map((x) => (x.id === id ? it : x)) : [...window.__vts, it];
+      return it;
     }
     if (m.type === "casa_panel/vt_list") return JSON.parse(JSON.stringify(window.__vts));
     if (m.type === "casa_panel/vt_create") {

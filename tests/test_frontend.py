@@ -187,6 +187,34 @@ console.log(JSON.stringify([ouDecide("heat", null, 21, 0.3), ouDecide("heat", 20
     assert json.loads(lines[1]) == [None, None, None]     # sin lectura válida no decide nada
 
 
+def test_the_fan_speed_guess_pairs_options_only_when_it_is_unambiguous():
+    """mxGuess reconoce apagado y auto por el nombre y reparte las demás en orden solo si hay tantas como velocidades."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    src = _source()
+    a, b = src.index("/*MXGUESS-START*/"), src.index("/*MXGUESS-END*/")
+    cases = [
+        (["Apagado", "Baja", "Media", "Alta", "Auto"], 3), (["off", "low", "medium", "high"], 3), (["Off", "Auto", "1", "2", "3"], 3),
+        (["Parado", "Lenta", "Rápida"], 2), (["Baja", "Media", "Alta"], 2), (["Apagado", "Baja", "Media", "Alta", "Turbo"], 3), ([], 3), (["Off", "Baja"], 1),
+    ]
+    code = src[a:b] + f"""
+const cases = {json.dumps(cases)};
+console.log(JSON.stringify(cases.map(([o, n]) => mxGuess(o, n))));"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:500]
+    got = json.loads(out.stdout.decode("utf-8").strip().splitlines()[0])
+    assert got[0] == {"off": "Apagado", "auto": "Auto", "1": "Baja", "2": "Media", "3": "Alta"}
+    assert got[1] == {"off": "off", "1": "low", "2": "medium", "3": "high"}
+    assert got[2] == {"off": "Off", "auto": "Auto", "1": "1", "2": "2", "3": "3"}
+    assert got[3] == {"off": "Parado", "1": "Lenta", "2": "Rápida"}
+    assert got[4] == {}                              # 3 opciones y 2 velocidades: no se adivina
+    assert got[5] == {"off": "Apagado"}              # 4 opciones para 3 velocidades: solo el apagado, el resto no se adivina
+    assert got[6] == {}
+    assert got[7] == {"off": "Off", "1": "Baja"}
+
+
 def test_zwave_nodes_are_joined_with_their_ha_devices_and_events_drive_the_screen():
     """zwNodeRows, zwInclusion y zwExclusion: funciones puras que no tocan Home Assistant."""
     import json, shutil, subprocess

@@ -194,7 +194,20 @@ async def async_delete(hass: HomeAssistant, item_id: str) -> bool:
     item = next((i for i in items if i["id"] == item_id), None)
     if item is None:
         return False
-    if item.get("engine") == "panel":
+    if item.get("engine") == "mixed":
+        from . import mixed
+        from .climate_mixed import unique_id as mixed_uid
+
+        # Igual que en los demás: borrar un termostato con la calefacción encendida la dejaría encendida para siempre.
+        st = mixed._state_fn(hass)
+        for domain, service, data in mixed.shutdown_actions(item, st):
+            await hass.services.async_call(domain, service, data, blocking=False)
+        reg = er.async_get(hass)
+        eid = reg.async_get_entity_id("climate", DOMAIN, mixed_uid(item["id"]))
+        if eid:
+            reg.async_remove(eid)
+        hass.data.get(mixed.MIXED_KEY, {}).pop(item["id"], None)
+    elif item.get("engine") == "panel":
         # Borrar un termostato con la calefacción encendida la dejaría encendida para siempre.
         await _turn_off(hass, [o for o in (item.get("heater"), item.get("cooler"), item.get("fan")) if o])
         reg = er.async_get(hass)

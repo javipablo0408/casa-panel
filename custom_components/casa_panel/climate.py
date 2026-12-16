@@ -44,8 +44,11 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
     from . import virtual
 
     hass.data[ADD_KEY] = async_add_entities
-    items = [i for i in await virtual.async_load_items(hass) if i.get("engine") == "panel"]
-    async_add_entities([VirtualThermostat(hass, i) for i in items])
+    from .climate_mixed import MixedThermostat
+
+    stored = await virtual.async_load_items(hass)
+    items = [i for i in stored if i.get("engine") == "panel"]
+    async_add_entities([VirtualThermostat(hass, i) for i in items] + [MixedThermostat(hass, i) for i in stored if i.get("engine") == "mixed"])
 
 
 class VirtualThermostat(RestoreClimate):

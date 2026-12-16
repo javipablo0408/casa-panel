@@ -207,6 +207,32 @@ y Zonas se configuran dentro del panel:
   - En Auto solo se escribe al cambiar de franja: al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
   - Cualquier usuario del panel puede editar estos horarios; guardar la configuración del Instalador no los pisa.
 
+## Termostatos mixtos (suelo radiante, radiadores y fancoil en uno)
+
+Un único termostato con **una temperatura y una consigna** que gobierna varios equipos a la vez, como un comedor con suelo radiante y fancoil.
+Se crea en **Instalador › Termostatos › Termostatos mixtos** y sale como una sola tarjeta con, por cada equipo, su interruptor, su modo y,
+en el fancoil, su velocidad (Off, Auto, 1, 2, 3).
+
+- **Equipos (hasta 4):** suelo radiante (calefacción y refrigeración), radiadores (calefacción) y fancoil (calefacción, refrigeración y solo
+  ventilador). Cada uno lleva su propia válvula o relé, su tolerancia y su ciclo mínimo. Una sola válvula sirve para los dos modos (dos tubos);
+  con una por modo es de cuatro tubos. La regla de histéresis es la misma que usan los termostatos virtuales.
+- **Velocidad del ventilador, seis formas de conectarlo:**
+  1. **Un relé por velocidad.** Solo hay uno activo a la vez: al cambiar suelta el anterior antes de activar el nuevo.
+  2. **Un solo relé** encendido o apagado: cualquier velocidad es encendido.
+  3. **Selector** (`select` o `input_select`): se indica qué opción es cada velocidad.
+  4. **Número** (`number` o `input_number`, por ejemplo un registro Modbus): se indica qué valor es cada velocidad.
+  5. **Entidad `fan`**, por porcentaje o por sus modos predefinidos.
+  6. **Modos de ventilador de otro `climate`** (`fan_mode`).
+
+  En los selectores, `climate` y modos predefinidos, al elegir la entidad se propone el emparejamiento a partir de sus opciones (solo si hay
+  exactamente tantas como velocidades). El instalador lo revisa.
+- **Automático:** si el equipo tiene su propio «auto», se le manda ese. Si no, el panel sube una velocidad cada vez que la temperatura se aleja de
+  la consigna la «banda» configurada (1 °C por defecto).
+- **El ventilador** solo gira con la válvula realmente abierta y se para a la vez que se cierra. En solo ventilador gira sin válvula.
+- **Seguridad:** nace con todos los equipos apagados y sin tocar ninguna salida. Al cambiar de modo cierra las válvulas y espera el ciclo mínimo.
+  Una salida sin conexión se señala y no se manda nada. Al borrar el termostato, las salidas quedan apagadas.
+- **Quién puede qué:** el instalador crea, edita y borra; cualquier usuario del panel enciende, apaga y cambia modo y velocidad.
+
 ## Parámetros de máquinas (números, selectores y botones)
 
 El panel muestra y controla también `number`, `input_number`, `select`, `input_select`, `button` e `input_button`: los parámetros de una aerotermia, un PLC o cualquier equipo. Los números suben y bajan con su propio paso y límites, los selectores ofrecen sus opciones y los botones piden confirmación antes de pulsarse. Las entidades de diagnóstico o configuración, y los sensores sin datos, siguen ocultos por defecto; en cada estancia el instalador ve un aviso con cuántas quedan ocultas y cómo mostrarlas (Instalador › Dispositivos, buscar la estancia y «Mostrar los N»).

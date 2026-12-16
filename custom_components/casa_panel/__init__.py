@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import alerts, heating, outputs, profile, services, tsched, virtual, zwave
+from . import alerts, heating, mixed, outputs, profile, services, tsched, virtual, zwave
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -204,6 +204,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_vt_list)
     websocket_api.async_register_command(hass, ws_vt_create)
     websocket_api.async_register_command(hass, ws_vt_delete)
+    websocket_api.async_register_command(hass, ws_mixed_create)
+    websocket_api.async_register_command(hass, ws_mixed_update)
+    websocket_api.async_register_command(hass, ws_mixed_set)
     websocket_api.async_register_command(hass, ws_heating_get)
     websocket_api.async_register_command(hass, ws_heating_set)
     websocket_api.async_register_command(hass, ws_heating_reset)
@@ -727,6 +730,83 @@ async def ws_vt_delete(hass, connection, msg):
     deleted = await virtual.async_delete(hass, msg["vt_id"])
     cfg = await _vt_config(hass, item["climate"]) if deleted and item else None
     connection.send_result(msg["id"], {"deleted": deleted, "config": cfg})
+
+
+_MIXED_FIELDS = {
+    vol.Required("name"): vol.All(str, vol.Length(min=1, max=60)),
+    vol.Required("sensors"): vol.All([vol.Match(r"^sensor\.[a-z0-9_]+$")], vol.Length(min=1, max=6)),
+    vol.Optional("humidity"): vol.Any(None, "", vol.Match(r"^sensor\.[a-z0-9_]+$")),
+    vol.Required("equipment"): vol.All([dict], vol.Length(min=1, max=mixed.MAX_EQUIPMENT)),
+    vol.Optional("min_temp"): vol.All(vol.Coerce(float), vol.Range(min=0, max=40)),
+    vol.Optional("max_temp"): vol.All(vol.Coerce(float), vol.Range(min=5, max=45)),
+    vol.Optional("target_heat"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+    vol.Optional("target_cool"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+    vol.Optional("step"): vol.In(list(mixed.STEPS)),
+    vol.Optional("room"): vol.All(str, vol.Length(max=80)),
+}
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/mixed_create", **_MIXED_FIELDS})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_mixed_create(hass, connection, msg):
+    """Crea un termostato mixto: una temperatura y una consigna que gobiernan varios equipos."""
+    spec = {k: v for k, v in msg.items() if k not in ("id", "type", "room")}
+    try:
+        item = await mixed.async_create(hass, spec)
+    except mixed.MixedError as err:
+        connection.send_error(msg["id"], "mixed_error", str(err))
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("No se pudo crear el termostato mixto: %s", err)
+        connection.send_error(msg["id"], "mixed_error", str(err) or type(err).__name__)
+        return
+    cfg = await _vt_config(hass, item["climate"], name=item["name"], room=msg.get("room"))
+    connection.send_result(msg["id"], {**item, "config": cfg})
+
+
+# OJO: `id` lo usa Home Assistant para numerar cada mensaje; el identificador del termostato va en `mx_id`.
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/mixed_update", vol.Required("mx_id"): vol.Match(r"^[0-9a-f]{8}$"), **_MIXED_FIELDS})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_mixed_update(hass, connection, msg):
+    """Cambia la configuración de un termostato mixto sin perder su entidad."""
+    spec = {k: v for k, v in msg.items() if k not in ("id", "type", "mx_id", "room")}
+    try:
+        item = await mixed.async_update(hass, msg["mx_id"], spec)
+    except mixed.MixedError as err:
+        connection.send_error(msg["id"], "mixed_error", str(err))
+        return
+    cfg = await _vt_config(hass, item["climate"], name=item["name"], room=msg.get("room"))
+    connection.send_result(msg["id"], {**item, "config": cfg})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/mixed_set",
+        vol.Required("entity"): vol.Match(r"^climate\.[a-z0-9_]+$"),
+        vol.Required("equipment"): vol.All(str, vol.Match(r"^[a-z0-9_]{1,16}$")),
+        vol.Optional("on"): bool,
+        vol.Optional("mode"): vol.In(["heat", "cool", "fan_only"]),
+        vol.Optional("speed"): vol.In(["off", "auto", *mixed.SPEED_KEYS]),
+        vol.Optional("target_heat"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+        vol.Optional("target_cool"): vol.All(vol.Coerce(float), vol.Range(min=0, max=45)),
+    }
+)
+@websocket_api.async_response
+async def ws_mixed_set(hass, connection, msg):
+    """Enciende, apaga o cambia el modo o la velocidad de un equipo de un termostato mixto. Lo puede usar cualquier usuario del panel."""
+    ent = next((e for e in hass.data.get(mixed.MIXED_KEY, {}).values() if e.entity_id == msg["entity"]), None)
+    if ent is None:
+        connection.send_error(msg["id"], "not_found", "Ese termostato mixto no existe")
+        return
+    try:
+        await ent.async_set_equipment(msg["equipment"], on=msg.get("on"), mode=msg.get("mode"), speed=msg.get("speed"),
+                                      target_heat=msg.get("target_heat"), target_cool=msg.get("target_cool"))
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], {"ok": True})
 
 
 async def _vt_config(hass, climate, name=None, room=None):

@@ -596,6 +596,11 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "alerts_test": {"notify": ["notify.mobile_app_javi"]},
         "zwave_status": {},
         "zwave_setup": {"action": "choose", "usb_path": "/dev/serial/by-id/usb-Zooz_800_Z-Wave_Stick-if00", "rf_region": "Europe"},
+        "mixed_create": {"name": "Suelo y fancoil", "sensors": ["sensor.d"], "humidity": "sensor.h", "room": "salon", "min_temp": 10, "max_temp": 30,
+                         "equipment": [{"kind": "floor", "heater": "switch.a"},
+                                       {"kind": "fancoil", "heater": "switch.b", "fan": {"type": "relays", "relays": {"1": "switch.v1", "2": "switch.v2"}}}]},
+        "mixed_update": {"mx_id": "a139fe0f", "name": "Suelo y fancoil", "sensors": ["sensor.d"], "equipment": [{"kind": "floor", "heater": "switch.a"}]},
+        "mixed_set": {"entity": "climate.suelo_y_fancoil", "equipment": "fancoil", "on": True, "mode": "fan_only", "speed": "auto"},
         "heating_reset": {},
     }
     seen = set()

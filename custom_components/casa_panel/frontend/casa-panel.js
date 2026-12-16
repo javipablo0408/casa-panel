@@ -65,6 +65,26 @@ const VT_KINDS = {
 };
 /** Tipos que ofrece el asistente por ahora. Fancoil y aire siguen soportados por el backend: añadirlos aquí los vuelve a mostrar. */
 const VT_ENABLED = ["radiator", "floor"];
+/* Termostato mixto: varios equipos con una sola temperatura. Los valores de partida son los mismos que usa el servidor (mixed.EQUIPMENT). */
+const MX_KINDS = {
+  floor: { label: "Suelo radiante", modes: ["heat", "cool"], tol: 0.5, cycle: 600, fan: false },
+  radiator: { label: "Radiadores", modes: ["heat"], tol: 0.3, cycle: 180, fan: false },
+  fancoil: { label: "Fancoil", modes: ["heat", "cool", "fan_only"], tol: 0.5, cycle: 180, fan: true },
+};
+const MX_MODES = { heat: "Calefacción", cool: "Refrigeración", fan_only: "Solo ventilador" };
+const MX_FANS = [
+  ["none", "Sin ventilador"], ["relays", "Un relé por velocidad"], ["switch", "Un solo relé (encendido o apagado)"],
+  ["select", "Selector (select o input_select)"], ["number", "Número (number o input_number)"], ["fan", "Entidad de ventilador (fan)"],
+  ["climate", "Modos de ventilador de otro climate"],
+];
+const MX_HELP = {
+  relays: "Un relé por cada velocidad. Solo se activa uno a la vez: al cambiar de velocidad suelta el anterior antes de activar el nuevo.",
+  switch: "Un único relé: gira o no gira. Cualquier velocidad significa encendido.",
+  select: "Una entidad selector. Indica qué opción corresponde a cada velocidad (y al apagado).",
+  number: "Una entidad numérica (p. ej. un registro Modbus). Indica qué valor corresponde a cada velocidad (y al apagado).",
+  fan: "Una entidad fan. Por porcentaje reparte las velocidades por igual; si prefieres, usa sus modos predefinidos.",
+  climate: "Usa los modos de ventilador de un climate existente (fan_mode). Indica cuál corresponde a cada velocidad.",
+};
 const INSTALL_TABS = {
   resumen: { label: "Resumen", desc: "Estado de la instalación y puesta en marcha" },
   estancias: { label: "Estancias", desc: "Crea estancias y ponles un fondo de pantalla" },
@@ -124,6 +144,22 @@ function ouDecide(mode, actual, setpoint, margin) {
   return actual < low ? "on" : actual > high ? "off" : null;
 }
 /*OUTPUTS-END*/
+/*MXGUESS-START*/
+/* Propone qué opción de un selector (o modo de ventilador) corresponde a cada velocidad. «Apagado» y «Auto» se reconocen por el nombre;
+   las demás se reparten en el orden de la lista, y solo si hay exactamente tantas como velocidades: si no, no se adivina. */
+function mxGuess(options, n) {
+  const norm = (t) => String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const map = {}, rest = [];
+  for (const o of options) {
+    const k = norm(o);
+    if (!("off" in map) && /^(off|apag|stop|parad|0$|ninguna|desactiv)/.test(k)) map.off = o;
+    else if (!("auto" in map) && /^auto/.test(k)) map.auto = o;
+    else rest.push(o);
+  }
+  if (rest.length === n) rest.forEach((o, i) => { map[String(i + 1)] = o; });
+  return map;
+}
+/*MXGUESS-END*/
 /*ROOMGUESS-START*/
 /** Palabras de un texto sin acentos, mayúsculas ni plurales sencillos, para comparar nombres. */
 function rgWords(text) {
@@ -445,6 +481,19 @@ option{background:#1a1c20;color:#f7f8fa}
 .ouglobal{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;justify-content:space-between}
 .ouglobal .oulead{flex:1 1 280px;min-width:0}.ouglobal .oulead b{display:block;font-weight:500}.ouglobal .oulead small{display:block;color:var(--sec);margin-top:3px;font-size:12.5px;line-height:1.45}
 .oucontrols{display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap}.oucontrols .fld{margin:0}
+.mxeq{border:1px solid var(--b);border-radius:var(--rs);padding:12px;margin-top:10px;background:rgba(255,255,255,.03);text-align:left}
+.mxhead{display:flex;align-items:center;gap:10px}.mxhead b{flex:1;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mxstat{font-size:12.5px;color:var(--sec)}
+.mxsw{width:46px;height:26px;border-radius:999px;border:1px solid var(--b);background:rgba(255,255,255,.08);position:relative;cursor:pointer;padding:0;flex:none}
+.mxsw::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:var(--sec);transition:left .15s}
+.mxsw.on{background:var(--c);border-color:transparent}.mxsw.on::after{left:22px;background:#fff}
+.mxcap{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:12px 0 6px}
+.mxseg{display:flex;border:1px solid var(--b);border-radius:10px;overflow:hidden}
+.mxseg button{flex:1;border:0;border-right:1px solid var(--b);background:transparent;color:var(--dim);font:inherit;font-size:13px;padding:9px 4px;cursor:pointer}
+.mxseg button:last-child{border-right:0}.mxseg button.on{background:rgba(255,255,255,.16);color:var(--text)}
+.mxseg button.on.heat{background:rgba(232,102,74,.3)}.mxseg button.on.cool{background:rgba(94,180,255,.3)}
+.mxtg{display:flex;gap:8px;margin-top:8px}.mxtg>div{flex:1}.mxtg .stepper button{width:36px}.mxtg .stepper .set{font-size:20px}
+.mxw .mxeq{margin-top:12px}.mxw .mxrow{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
 .ouseg{display:inline-flex;border:1px solid var(--b);border-radius:999px;overflow:hidden}
 .ouseg button{border:0;background:transparent;color:var(--dim);font:inherit;font-size:14px;padding:7px 18px;cursor:pointer}
 .ouseg button.on{background:rgba(255,255,255,.16);color:var(--text)}.ouseg button.on.heat{background:rgba(232,102,74,.3)}.ouseg button.on.cool{background:rgba(94,180,255,.3)}
@@ -715,7 +764,9 @@ class CasaPanel extends HTMLElement {
     if (this._view.startsWith("maquina:")) { this._mpUse(this._view.slice(8)); return this._mpSignature(); }
     return this._entitiesForView().map((e) => {
       const a = e.st.attributes;
-      return `${e.id}|${e.st.state}|${a.brightness}|${a.temperature}|${a.current_temperature}|${a.current_position}|${a.hvac_action}`;
+      // Un termostato mixto cambia por dentro (equipos, modos, velocidades) sin que cambie su estado general: se incluye todo eso.
+      const mx = a.casa_mixed ? `|${a.target_heat}|${a.target_cool}|${a.problem || ""}|${(a.equipment || []).map((q) => `${q.id}:${q.on}:${q.mode}:${q.speed}:${q.action}:${q.valve}`).join(",")}` : "";
+      return `${e.id}|${e.st.state}|${a.brightness}|${a.temperature}|${a.current_temperature}|${a.current_position}|${a.hvac_action}${mx}`;
     }).join("~");
   }
   _maybeRender() {
@@ -952,6 +1003,7 @@ class CasaPanel extends HTMLElement {
     const ae = this.shadowRoot.activeElement, act = ae && ae.dataset && ae.dataset.act, pos = ae && ae.selectionStart;
     el.innerHTML = this._vtHtml();
     if (act) { const n = el.querySelector(`[data-act="${act}"]`); if (n) { n.focus(); if (pos != null && n.setSelectionRange) try { n.setSelectionRange(pos, pos); } catch (_) {} } }
+    this._mxRefresh();
   }
   _vtHtml() {
     const V = this._vtState(), f = V.f, h = this._hass, st = h.states || {};
@@ -969,7 +1021,7 @@ class CasaPanel extends HTMLElement {
     const outsName = (v) => [v.heater && (v.modes ? "Calor: " : "") + nm(v.heater), v.cooler && "Frío: " + nm(v.cooler), v.fan && "Ventilador: " + nm(v.fan)].filter(Boolean).join(" · ");
     const pShow = probes.filter(([id, n]) => f.sensors.includes(id) || !pq || norm(n + id).includes(pq)).slice(0, 80);
     const fld = "font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
-    const list = V.list.map((v) => {
+    const list = V.list.filter((v) => v.engine !== "mixed").map((v) => {
       const on = v.state !== "unavailable";
       return `<div class="rrow"><span class="dot ${on ? "ok" : "todo"}"></span><div class="rn">${esc(v.name)} <span class="pill">${esc((VT_KINDS[v.kind] || {}).label || "Termostato")} · ${esc(modesLabel(v))}</span>
         <small>${esc(outsName(v))} · ${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${on ? "" : " · no disponible"}</small>
@@ -1005,6 +1057,208 @@ class CasaPanel extends HTMLElement {
           <label class="fld" style="margin:0">Ciclo mínimo<select data-act="vtcycle" style="${fld}">${[[0, "Sin límite"], [60, "1 min"], [180, "3 min"], [300, "5 min"], [600, "10 min"], [900, "15 min"]].map(([v, l]) => `<option value="${v}" ${f.cycle === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
           <label class="fld" style="margin:0">Estancia<select data-act="vtroom" style="${fld}">${`<option value="">${(f.heater || f.cooler || f.fan) && roomOf(f.heater || f.cooler || f.fan) ? "La de la salida (" + esc(((h.areas || {})[roomOf(f.heater || f.cooler || f.fan)] || {}).name || "") + ")" : "Sin estancia"}</option>` + areas.map(([v, l]) => `<option value="${esc(v)}" ${v === f.room ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label></div>
         <div class="row" style="margin-top:14px"><button class="btn pri" data-act="vtcreate" ${V.busy ? "disabled" : ""}>${V.busy ? "Creando…" : "Crear termostato virtual"}</button></div></div>`;
+  }
+  /* ---------- Termostatos mixtos: varios equipos (suelo, radiadores, fancoil) con una sola temperatura ---------- */
+  _mxNew() { return { name: "", sensors: [], q: "", humidity: "", room: "", theat: 21, tcool: 24, min: 10, max: 30, equip: [this._mxEq("floor")] }; }
+  _mxEq(kind) {
+    const k = MX_KINDS[kind];
+    return { kind, name: k.label, modes: [...k.modes], heater: "", cooler: "", cold: k.tol, hot: k.tol, cycle: k.cycle, fan: { type: "none", entity: "", n: 3, relays: {}, map: {}, preset: false, band: 1 } };
+  }
+  _mxState() { return (this._mx = this._mx || { f: this._mxNew(), edit: null, busy: false }); }
+  /** Rellena el formulario con un termostato mixto ya creado, para editarlo. */
+  _mxFromItem(it) {
+    const f = this._mxNew();
+    Object.assign(f, { name: it.name, sensors: [...it.sensors], humidity: it.humidity || "", theat: it.target_heat, tcool: it.target_cool, min: it.min_temp, max: it.max_temp });
+    f.room = ((this._cfg && this._cfg.rooms) || {})[it.climate] || "";
+    f.equip = it.equipment.map((e) => {
+      const q = this._mxEq(e.kind), fan = e.fan || { type: "none" }, keys = Object.keys(fan.map || fan.relays || {}).filter((k) => /^[1-5]$/.test(k));
+      return { ...q, id: e.id, name: e.name, modes: [...e.modes], heater: e.heater || "", cooler: e.cooler || "", cold: e.cold_tolerance, hot: e.hot_tolerance, cycle: e.min_cycle_s,
+        fan: { ...q.fan, type: fan.type, entity: fan.entity || "", n: fan.type === "fan" && !fan.map ? fan.speeds || 3 : keys.length || 3, relays: { ...(fan.relays || {}) },
+          map: Object.fromEntries(Object.entries(fan.map || {}).map(([k, v]) => [k, String(v)])), preset: fan.type === "fan" && !!fan.map, band: fan.auto_band || 1 } };
+    });
+    return f;
+  }
+  /** Lo que se manda al servidor para el control del ventilador, según cómo esté conectado. */
+  _mxFanPayload(F) {
+    const n = Number(F.n) || 3, ks = Array.from({ length: n }, (_, i) => String(i + 1));
+    if (F.type === "none") return { type: "none" };
+    const o = { type: F.type, auto_band: Number(F.band) || 1 };
+    if (F.type === "relays") { o.relays = {}; ks.forEach((k) => { if (F.relays[k]) o.relays[k] = F.relays[k]; }); return o; }
+    o.entity = F.entity;
+    if (F.type === "switch") return o;
+    const pick = (keys) => Object.fromEntries(keys.filter((k) => F.map[k] !== undefined && F.map[k] !== "").map((k) => [k, F.type === "number" ? Number(F.map[k]) : F.map[k]]));
+    if (F.type === "fan") { if (F.preset) o.map = pick([...ks, "auto"]); else o.speeds = n; return o; }
+    o.map = pick(["off", ...ks, "auto"]);
+    return o;
+  }
+  _mxPayload(f) {
+    const msg = { name: f.name.trim(), sensors: f.sensors, min_temp: Number(f.min), max_temp: Number(f.max), target_heat: Number(f.theat), target_cool: Number(f.tcool), step: "0.5",
+      equipment: f.equip.map((e) => {
+        const o = { kind: e.kind, name: (e.name || "").trim() || MX_KINDS[e.kind].label, modes: e.modes, cold_tolerance: Number(e.cold), hot_tolerance: Number(e.hot), min_cycle_s: Number(e.cycle) };
+        if (e.id) o.id = e.id;
+        if (e.heater) o.heater = e.heater;
+        if (e.cooler) o.cooler = e.cooler;
+        if (MX_KINDS[e.kind].fan) o.fan = this._mxFanPayload(e.fan);
+        return o;
+      }) };
+    if (f.humidity) msg.humidity = f.humidity;
+    return msg;
+  }
+  _mxSetPath(t) {
+    const path = t.dataset.p.split("."); let o = this._mxState().f;
+    while (path.length > 1) { const k = path.shift(); o = o[k] = o[k] || {}; }
+    let v = t.type === "checkbox" ? t.checked : t.value;
+    if (t.dataset.t === "num") v = v === "" ? "" : Number(v);
+    o[path[0]] = v;
+    if (/\.fan\.entity$/.test(t.dataset.p)) this._mxSuggest(t.dataset.p);
+    if (t.dataset.r) this._mxRefresh();
+  }
+  /** Al elegir el selector (o climate, o ventilador con modos) rellena el emparejamiento velocidad → opción a partir de sus opciones, sin repintar. */
+  _mxSuggest(p) {
+    const i = +p.split(".")[1], F = this._mxState().f.equip[i].fan, a = ((this._hass.states[F.entity] || {}).attributes) || {};
+    const opts = F.type === "select" ? a.options : F.type === "climate" ? a.fan_modes : F.type === "fan" && F.preset ? a.preset_modes : null;
+    if (!opts || !opts.length || Object.keys(F.map).length) return;
+    const map = mxGuess(opts.map(String), Number(F.n) || 3);
+    if (F.type === "fan") delete map.off;           // un ventilador se apaga con turn_off, no con un modo
+    F.map = map;
+    for (const [k, v] of Object.entries(map)) { const n = this.shadowRoot.querySelector(`[data-p="equip.${i}.fan.map.${k}"]`); if (n) n.value = v; }
+    const dl = this.shadowRoot.querySelector(`#mx-o${i}`); if (dl) dl.innerHTML = opts.map((o) => `<option value="${esc(String(o))}"></option>`).join("");
+    if (Object.keys(map).length) this._flash("He propuesto los valores a partir de las opciones del equipo: revísalos.");
+  }
+  _mxRefresh() {
+    const el = this.shadowRoot && this.shadowRoot.querySelector(".mx"); if (!el) return;
+    const ae = this.shadowRoot.activeElement, key = ae && ae.dataset && (ae.dataset.p || ae.dataset.act), pos = ae && ae.selectionStart;
+    el.innerHTML = this._mxHtml();
+    if (key) { const n = el.querySelector(`[data-p="${key}"],[data-act="${key}"]`); if (n) { n.focus(); if (pos != null && n.setSelectionRange) try { n.setSelectionRange(pos, pos); } catch (_) {} } }
+  }
+  _mxEdit(vtId) {
+    const it = this._vtState().list.find((x) => x.id === vtId && x.engine === "mixed"); if (!it) return;
+    const M = this._mxState(); M.edit = it.id; M.f = this._mxFromItem(it); this._mxRefresh();
+    const el = this.shadowRoot.querySelector(".mx"); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+  }
+  async _mxSave() {
+    const M = this._mxState(), f = M.f;
+    if (M.busy) return;
+    if (!f.name.trim()) { this._flash("Ponle un nombre"); return; }
+    if (!f.sensors.length) { this._flash("Elige al menos una sonda"); return; }
+    if (!(Number(f.min) < Number(f.max))) { this._flash("La mínima debe ser menor que la máxima"); return; }
+    M.busy = true; this._mxRefresh();
+    const first = f.equip.map((q) => q.heater || q.cooler).find(Boolean), room = f.room || (first ? this._vtRoomOf(first) : "");
+    try {
+      const msg = { ...this._mxPayload(f), type: M.edit ? "casa_panel/mixed_update" : "casa_panel/mixed_create" };
+      if (M.edit) msg.mx_id = M.edit;
+      if (room) msg.room = room;
+      const r = await this._hass.callWS(msg);
+      this._vtApplyCfg(r.climate, r.name, room);
+      this._flash(M.edit ? `«${r.name}» actualizado.` : `«${r.name}» creado y apagado: enciende cada equipo desde su tarjeta.`);
+      M.edit = null; M.f = this._mxNew();
+    } catch (e) { this._flash("No se pudo guardar: " + (e.message || e.code || "error")); }
+    M.busy = false; this._mxRefresh(); this._vtLoad();
+  }
+  async _mxSet(id, patch) {
+    try { await this._hass.callWS({ type: "casa_panel/mixed_set", entity: id, ...patch }); }
+    catch (e) { this._flash(e.message || "No se pudo cambiar"); }
+  }
+  /** Sube o baja la consigna de calefacción o de refrigeración de un termostato mixto. */
+  _mxStep(id, mode, dir) {
+    const a = (this._hass.states[id] || {}).attributes; if (!a || !a.equipment || !a.equipment.length) return;
+    const key = mode === "cool" ? "target_cool" : "target_heat", step = Math.max(0.5, Number(a.target_temp_step) || 0);
+    let next = Math.round((Number(a[key]) + step * dir) * 10) / 10;
+    if (Number.isFinite(a.min_temp)) next = Math.max(a.min_temp, next);
+    if (Number.isFinite(a.max_temp)) next = Math.min(a.max_temp, next);
+    if (next === Number(a[key])) { this._flash(`Límite del termostato: ${next}°`); return; }
+    this._mxSet(id, { equipment: a.equipment[0].id, [key]: next });
+  }
+  /** Tarjeta del usuario: consigna y, por cada equipo, interruptor, modo y velocidad. */
+  _mxCardHtml(id, a) {
+    const e = esc(id), eqs = a.equipment || [], STAT = { heating: "Calentando", cooling: "Enfriando", fan: "Ventilando", idle: "En reposo" }, SPD = { off: "Off", auto: "Auto" };
+    const inUse = new Set(eqs.filter((q) => q.on && (q.mode === "heat" || q.mode === "cool")).map((q) => q.mode));
+    const stp = (label, m, val) => `<div><div class="mxcap" style="margin-top:0;text-align:center">${label}</div><div class="stepper"><button data-act="mxtemp" data-m="${m}" data-d="-1" data-id="${e}" aria-label="Bajar ${label.toLowerCase()}">−</button><span class="set">${Number(val).toFixed(1).replace(".", ",")}°</span><button data-act="mxtemp" data-m="${m}" data-d="1" data-id="${e}" aria-label="Subir ${label.toLowerCase()}">+</button></div></div>`;
+    let h = inUse.size === 2 ? `<div class="mxtg">${stp("Calefacción", "heat", a.target_heat)}${stp("Refrigeración", "cool", a.target_cool)}</div>`
+      : a.temperature != null ? `<div class="stepper"><button data-act="temp" data-d="-1" data-id="${e}" aria-label="Bajar">−</button><span class="set">${Number(a.temperature).toFixed(1).replace(".", ",")}°</span><button data-act="temp" data-d="1" data-id="${e}" aria-label="Subir">+</button></div><div class="cap">Consigna</div>` : "";
+    h += eqs.map((q) => {
+      const at = `data-id="${e}" data-eq="${esc(q.id)}"`, nm = esc(q.name);
+      const stat = q.on ? STAT[q.action] || "" : "Apagado";
+      const modes = q.on && q.modes.length > 1 ? `<div class="mxcap">Modo ${nm}</div><div class="mxseg" role="group" aria-label="Modo ${nm}">${q.modes.map((m) => `<button class="${q.mode === m ? "on " + m : ""}" data-act="mxmode" ${at} data-m="${m}" aria-pressed="${q.mode === m}">${MX_MODES[m]}</button>`).join("")}</div>` : "";
+      const spd = q.on && q.speeds.length ? `<div class="mxcap">Velocidad ${nm}</div><div class="mxseg" role="group" aria-label="Velocidad ${nm}">${q.speeds.map((s) => `<button class="${q.speed === s ? "on" : ""}" data-act="mxspeed" ${at} data-s="${s}" aria-pressed="${q.speed === s}">${SPD[s] || s}</button>`).join("")}</div>` : "";
+      return `<div class="mxeq"><div class="mxhead"><b title="${nm}">${nm}</b><span class="mxstat">${stat}</span><button class="mxsw ${q.on ? "on" : ""}" role="switch" aria-checked="${q.on}" aria-label="${nm}" data-act="mxon" ${at} data-v="${q.on ? 0 : 1}"></button></div>${modes}${spd}</div>`;
+    }).join("");
+    if (a.problem) h += `<div class="warn" style="margin-top:10px;font-size:13px">${esc(a.problem)}</div>`;
+    return h + `<div class="chips" style="justify-content:center"><button class="btn sm" data-act="hvac" data-m="off" data-id="${e}">Apagar todo</button></div>`;
+  }
+  /** Asistente del Instalador: crear y editar termostatos mixtos. */
+  _mxHtml() {
+    const M = this._mxState(), f = M.f, h = this._hass, st = h.states || {}, V = this._vtState();
+    const nm = (id) => (st[id] && st[id].attributes && st[id].attributes.friendly_name) || id;
+    const by = (re, ok) => Object.keys(st).filter((id) => re.test(id) && (!ok || ok(st[id]))).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const dl = (name, arr) => `<datalist id="${name}">${arr.map(([i, n]) => `<option value="${esc(i)}">${esc(n)}</option>`).join("")}</datalist>`;
+    const fld = "font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
+    const small = "letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8";
+    const areas = Object.entries(h.areas || {}).map(([id, a]) => [id, a.name]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const probes = by(/^sensor\./, (s) => s.attributes.device_class === "temperature" || (!s.attributes.device_class && ["°C", "°F", "K"].includes(s.attributes.unit_of_measurement)));
+    const pq = (f.q || "").toLowerCase(), pShow = probes.filter(([i, n]) => f.sensors.includes(i) || !pq || (n + i).toLowerCase().includes(pq)).slice(0, 60);
+    const inp = (p, v, extra = "", st2 = "") => `<input data-act="mxset" data-p="${p}" value="${esc(v ?? "")}" ${extra} style="${fld};${st2}">`;
+    const ent = (p, v, list, ph) => inp(p, v, `list="${list}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"`, "width:100%;box-sizing:border-box");
+    const num = (p, v, min, max, step, w = "90px") => inp(p, v, `type="number" data-t="num" min="${min}" max="${max}" step="${step}"`, `width:${w}`);
+    const optionsOf = (id, key) => ((st[id] && st[id].attributes && st[id].attributes[key]) || []).map(String);
+    const mapRows = (p, F, keys, listId) => keys.map((k) => `<label class="fld" style="margin:0">${k === "off" ? "Apagado" : k === "auto" ? "Auto (si el equipo lo tiene)" : "Velocidad " + k}${inp(`${p}.map.${k}`, F.map[k] ?? "", `list="${listId}" autocomplete="off"${F.type === "number" ? ' type="number" step="any" data-t="none"' : ""}`, "width:150px")}</label>`).join("");
+    const speedsN = (p, F) => `<label class="fld" style="margin:0">Velocidades<select data-act="mxset" data-p="${p}.n" data-t="num" data-r="1" style="${fld}">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(F.n) === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>`;
+    const fanHtml = (q, i) => {
+      const F = q.fan, p = `equip.${i}.fan`, n = Number(F.n) || 3, ks = Array.from({ length: n }, (_, j) => String(j + 1)), lid = `mx-o${i}`;
+      let body = "";
+      if (F.type === "relays") body = `<div class="mxrow">${speedsN(p, F)}</div><div class="mxrow">${ks.map((k) => `<label class="fld" style="margin:0;flex:1;min-width:200px">Relé de la velocidad ${k}${ent(`${p}.relays.${k}`, F.relays[k], "mx-sw", "Elige un relé…")}</label>`).join("")}</div>`;
+      else if (F.type === "switch") body = `<label class="fld" style="margin-top:8px">Relé del ventilador${ent(`${p}.entity`, F.entity, "mx-sw", "Elige un relé…")}</label>`;
+      else if (F.type === "select" || F.type === "number" || F.type === "climate") {
+        const list = { select: "mx-sel", number: "mx-num", climate: "mx-cl" }[F.type], opts = F.type === "select" ? optionsOf(F.entity, "options") : F.type === "climate" ? optionsOf(F.entity, "fan_modes") : [];
+        body = `<label class="fld" style="margin-top:8px">Entidad${ent(`${p}.entity`, F.entity, list, "Elige la entidad…")}</label><div class="mxrow">${speedsN(p, F)}</div>
+          <datalist id="${lid}">${opts.map((o) => `<option value="${esc(o)}"></option>`).join("")}</datalist><div class="mxrow">${mapRows(p, F, ["off", ...ks, "auto"], lid)}</div>
+          <span style="${small}">${F.type === "number" ? "Escribe el número que hay que mandar para cada velocidad." : "Escribe, o elige de la lista, el valor que corresponde a cada velocidad."} «Auto» solo si el propio equipo tiene ese modo; si lo dejas vacío, el panel elige la velocidad según lo lejos que esté la temperatura de la consigna.</span>`;
+      } else if (F.type === "fan") {
+        const presets = optionsOf(F.entity, "preset_modes");
+        body = `<label class="fld" style="margin-top:8px">Entidad${ent(`${p}.entity`, F.entity, "mx-fan", "Elige el ventilador…")}</label><div class="mxrow">${speedsN(p, F)}
+          <label style="display:flex;gap:6px;align-items:center;${small};cursor:pointer"><input type="checkbox" data-act="mxset" data-p="${p}.preset" data-r="1" ${F.preset ? "checked" : ""} style="width:auto;margin:0"> Usar sus modos predefinidos</label></div>
+          ${F.preset ? `<datalist id="${lid}">${presets.map((o) => `<option value="${esc(o)}"></option>`).join("")}</datalist><div class="mxrow">${mapRows(p, F, [...ks, "auto"], lid)}</div>` : `<span style="${small}">Reparte el porcentaje por igual entre las velocidades.</span>`}`;
+      }
+      return `<div class="fld" style="margin-top:10px">Control del ventilador
+        <select data-act="mxfantype" data-i="${i}" style="${fld}">${MX_FANS.map(([v, l]) => `<option value="${v}" ${F.type === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${F.type !== "none" ? `<span style="${small}">${MX_HELP[F.type]}</span>` : ""}${body}
+        ${F.type !== "none" ? `<div class="mxrow"><label class="fld" style="margin:0">Banda del modo automático (°)${num(`${p}.band`, F.band, 0.2, 5, 0.1)}</label><span style="${small};align-self:flex-end">Una velocidad más cada vez que la temperatura se aleja esta cantidad de la consigna.</span></div>` : ""}</div>`;
+    };
+    const eqHtml = (q, i) => {
+      const k = MX_KINDS[q.kind], has = (m) => q.modes.includes(m), fan = k.fan;
+      return `<div class="mxeq"><div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(k.label)}</b><span class="sp"></span>
+          <input data-act="mxset" data-p="equip.${i}.name" value="${esc(q.name)}" maxlength="40" aria-label="Nombre del equipo" style="${fld};width:180px">
+          ${f.equip.length > 1 ? `<button class="btn sm" data-act="mxdeleq" data-i="${i}">Quitar</button>` : ""}</div>
+        ${k.modes.length > 1 ? `<div class="row" style="gap:16px;flex-wrap:wrap;margin-top:8px">${k.modes.map((m) => `<label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;letter-spacing:0;text-transform:none;font-size:14px;color:inherit;margin:0;cursor:pointer"><input type="checkbox" data-act="mxmodeck" data-i="${i}" data-m="${m}" ${has(m) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${MX_MODES[m]}</label>`).join("")}</div>` : ""}
+        <div class="mxrow">
+          ${has("heat") || has("cool") ? `<label class="fld" style="margin:0;flex:1;min-width:220px">${has("heat") ? "Válvula o relé de calefacción" : "Válvula o relé de refrigeración"}${ent(`equip.${i}.${has("heat") ? "heater" : "cooler"}`, has("heat") ? q.heater : q.cooler, "mx-sw", "Elige una…")}</label>` : ""}
+          ${has("heat") && has("cool") ? `<label class="fld" style="margin:0;flex:1;min-width:220px">Válvula o relé de refrigeración${ent(`equip.${i}.cooler`, q.cooler, "mx-sw", "La misma que calefacción (dos tubos)")}</label>` : ""}</div>
+        ${fan ? fanHtml(q, i) : ""}
+        <div class="mxrow"><label class="fld" style="margin:0">Tolerancia al frío (°)${num(`equip.${i}.cold`, q.cold, 0, 5, 0.1)}</label><label class="fld" style="margin:0">Tolerancia al calor (°)${num(`equip.${i}.hot`, q.hot, 0, 5, 0.1)}</label>
+          <label class="fld" style="margin:0">Ciclo mínimo<select data-act="mxset" data-p="equip.${i}.cycle" data-t="num" style="${fld}">${[[0, "Sin límite"], [60, "1 min"], [180, "3 min"], [300, "5 min"], [600, "10 min"], [900, "15 min"]].map(([v, l]) => `<option value="${v}" ${Number(q.cycle) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div></div>`;
+    };
+    const mixed = V.list.filter((v) => v.engine === "mixed");
+    const rows = mixed.map((v) => `<div class="rrow"><span class="dot ${v.state !== "unavailable" ? "ok" : "todo"}"></span><div class="rn">${esc(v.name)} <span class="pill">${v.equipment.map((q) => esc(q.name)).join(" + ")}</span>
+        <small>${v.sensors.length > 1 ? `media de ${v.sensors.length} sondas` : esc(nm(v.sensors[0]))}${v.state !== "unavailable" ? "" : " · no disponible"}</small></div>
+        <button class="btn sm" data-act="mxedit" data-vt="${esc(v.id)}">Editar</button><button class="btn sm" data-act="mxdel" data-vt="${esc(v.id)}">Eliminar</button></div>`).join("");
+    const addBtns = Object.entries(MX_KINDS).map(([k, d]) => `<button class="btn sm" data-act="mxaddeq" data-k="${k}" ${f.equip.length >= 4 ? "disabled" : ""}>＋ ${d.label}</button>`).join("");
+    return `<div class="mxw"><p class="muted" style="margin:0 0 10px">Un único termostato que gobierna varios equipos con la misma temperatura y consigna: suelo radiante, radiadores y fancoil, cada uno con su interruptor, su modo y sus propias válvulas. El fancoil admite varias formas de controlar la velocidad. Nace apagado: no activa nada hasta que enciendas cada equipo desde su tarjeta.</p>
+      ${rows ? `<div class="card" style="margin-bottom:12px">${rows}</div>` : ""}
+      <div class="card"><div style="font-weight:600;margin-bottom:10px">${M.edit ? "Editar termostato mixto" : "Nuevo termostato mixto"}</div>
+        <label class="fld">Nombre${inp("name", f.name, 'maxlength="60" placeholder="p. ej. Comedor"', "width:100%;box-sizing:border-box")}</label>
+        <div class="fld">Sondas de temperatura (${f.sensors.length} elegida${f.sensors.length === 1 ? "" : "s"}${f.sensors.length > 1 ? " · se usará la media" : ""})
+          <input data-act="mxq" value="${esc(f.q)}" placeholder="Buscar sonda… (${probes.length})" style="${fld}">
+          <div style="max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--b);border-radius:8px;padding:6px 8px">
+            ${pShow.length ? pShow.map(([i, n]) => `<label style="display:flex;gap:8px;align-items:center;justify-content:flex-start;font-size:14px;letter-spacing:0;text-transform:none;color:inherit;cursor:pointer;margin:0"><input type="checkbox" data-act="mxsensor" data-id="${esc(i)}" ${f.sensors.includes(i) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${esc(n)}</label>`).join("") : `<span class="muted">No hay sondas de temperatura.</span>`}</div></div>
+        <label class="fld">Sonda de humedad (opcional)${ent("humidity", f.humidity, "mx-hum", "Ninguna")}</label>
+        <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px">
+          <label class="fld" style="margin:0">Consigna calefacción (°)${num("theat", f.theat, 0, 45, 0.5)}</label><label class="fld" style="margin:0">Consigna refrigeración (°)${num("tcool", f.tcool, 0, 45, 0.5)}</label>
+          <label class="fld" style="margin:0">Mínima (°)${num("min", f.min, 0, 40, 0.5, "80px")}</label><label class="fld" style="margin:0">Máxima (°)${num("max", f.max, 5, 45, 0.5, "80px")}</label>
+          <label class="fld" style="margin:0">Estancia<select data-act="mxset" data-p="room" style="${fld}"><option value="">La de sus salidas</option>${areas.map(([v, l]) => `<option value="${esc(v)}" ${v === f.room ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label></div>
+        <div style="font-weight:600;margin:16px 0 0">Equipos (${f.equip.length} de 4)</div>${f.equip.map(eqHtml).join("")}
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">${addBtns}</div>
+        <div class="row" style="margin-top:14px;gap:8px"><button class="btn pri" data-act="mxcreate" ${M.busy ? "disabled" : ""}>${M.busy ? "Guardando…" : M.edit ? "Guardar cambios" : "Crear termostato mixto"}</button>${M.edit ? `<button class="btn" data-act="mxcancel">Cancelar</button>` : ""}</div></div>
+      ${dl("mx-sw", by(/^(switch|input_boolean|light|valve)\./))}${dl("mx-sel", by(/^(select|input_select)\./))}${dl("mx-num", by(/^(number|input_number)\./))}${dl("mx-fan", by(/^fan\./))}${dl("mx-cl", by(/^climate\./))}${dl("mx-hum", by(/^sensor\./, (s) => s.attributes.device_class === "humidity"))}</div>`;
   }
   _vtRoomOf(id) {
     const h = this._hass, e = (h.entities || {})[id], d = e && e.device_id && (h.devices || {})[e.device_id];
@@ -1582,6 +1836,7 @@ class CasaPanel extends HTMLElement {
   _thermOrigin(e) {
     if (e.dom === "climate_group") return "Agrupado";
     if (e.dom === "thermo") return "Sonda + consigna";
+    if (e.st && e.st.attributes && e.st.attributes.casa_mixed) return "Mixto";
     const p = (this._hass.entities?.[e.id] || {}).platform || "";
     const names = { generic_thermostat: "Virtual", zwave_js: "Z-Wave", mqtt: "MQTT", esphome: "ESPHome", zha: "Zigbee (ZHA)", homematicip_local: "Homematic", homematic: "Homematic", tuya: "Tuya", daikin: "Daikin", melcloud: "MELCloud", knx: "KNX", modbus: "Modbus" };
     return names[p] || p || "Climate";
@@ -1605,7 +1860,7 @@ class CasaPanel extends HTMLElement {
       const temp = off ? `<span class="pill warn">sin datos</span>` : `${deg(a.current_temperature)}<i>→</i>${deg(a.temperature)}`;
       const vis = e.dom === "climate" && !g ? `<label title="Mostrar en el panel del usuario" style="display:flex"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""} aria-label="Visible para el usuario"></label>` : `<span class="tlnone" title="${g ? "Sale en el grupo" : "No aplica"}">${g ? "grupo" : "—"}</span>`;
       const on = ts[e.id] && ts[e.id].on, oi = O.items[e.id];
-      const hasOut = this._admin && (e.dom === "climate" || e.dom === "thermo");
+      const hasOut = this._admin && (e.dom === "climate" || e.dom === "thermo") && !a.casa_mixed;   // el mixto lleva sus propias salidas
       const outLabel = oi && oi.switches.length ? (oi.on ? `Salidas · ${oi.switches.length}` : `En pausa · ${oi.switches.length}`) : "Salidas";
       const outBtn = hasOut ? `<button class="btn sm ${oi && oi.on ? "pri" : ""}" data-act="ouopen" data-id="${esc(e.id)}" title="Relés (electroválvulas) que sigue este termostato">${outLabel}</button>` : `<span class="tlnone">—</span>`;
       return `<div class="tlrow"><div class="tn"><b title="${esc(e.name)}">${esc(e.name)}</b><small>${detail}</small></div>
@@ -2389,11 +2644,12 @@ class CasaPanel extends HTMLElement {
         body = `<div class="big">${ent}<span class="dec">,${dec}</span><span class="deg">°</span></div>`;
         if (a.current_humidity != null) body += `<div class="sub">Humedad ${num(a.current_humidity, 0)} %</div>`;
       }
-      if (a.temperature != null) {
+      if (a.casa_mixed) body += this._mxCardHtml(id, a);
+      else if (a.temperature != null) {
         body += `<div class="stepper"><button data-act="temp" data-d="-1" data-id="${esc(id)}" aria-label="Bajar">−</button>
           <span class="set">${Number(a.temperature).toFixed(1).replace(".", ",")}°</span><button data-act="temp" data-d="1" data-id="${esc(id)}" aria-label="Subir">+</button></div><div class="cap">Consigna</div>`;
       }
-      if ((dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
+      if (!a.casa_mixed && (dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
         body += `<div class="chips" style="justify-content:center">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
       }
       if (dom !== "water_heater") body += this._tsCardHtml(id, a);
@@ -2621,7 +2877,9 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       </div>`).join("")}
       <button class="btn" data-act="gnew">＋ Nuevo termostato agrupado</button>
       <h2>Termostatos virtuales</h2>
-      <div class="vt">${this._vtHtml()}</div>`;
+      <div class="vt">${this._vtHtml()}</div>
+      <h2>Termostatos mixtos</h2>
+      <div class="mx">${this._mxHtml()}</div>`;
     P.dispositivos = `<h2>Dispositivos</h2>
       ${this._roomBoxHtml(roomProp)}
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
@@ -2927,6 +3185,16 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "htaddzone": { const S = this._htS; if (S) { S.cfg.zones.push({ name: "Zona " + (S.cfg.zones.length + 1) }); S.dirty = true; this._htRefresh(true); } break; }
       case "htdelzone": { const S = this._htS; if (S) { S.cfg.zones.splice(parseInt(t.dataset.i, 10), 1); S.dirty = true; this._htRefresh(true); } break; }
       case "vtcreate": this._vtCreate(); break;
+      case "mxon": this._mxSet(id, { equipment: t.dataset.eq, on: t.dataset.v === "1" }); break;
+      case "mxmode": this._mxSet(id, { equipment: t.dataset.eq, mode: t.dataset.m }); break;
+      case "mxspeed": this._mxSet(id, { equipment: t.dataset.eq, speed: t.dataset.s }); break;
+      case "mxtemp": this._mxStep(id, t.dataset.m, +t.dataset.d); break;
+      case "mxaddeq": { const M = this._mxState(); if (M.f.equip.length < 4) { M.f.equip.push(this._mxEq(t.dataset.k)); this._mxRefresh(); } break; }
+      case "mxdeleq": { const M = this._mxState(); if (M.f.equip.length > 1) { M.f.equip.splice(+t.dataset.i, 1); this._mxRefresh(); } break; }
+      case "mxcreate": this._mxSave(); break;
+      case "mxcancel": { const M = this._mxState(); M.edit = null; M.f = this._mxNew(); this._mxRefresh(); break; }
+      case "mxedit": this._mxEdit(t.dataset.vt); break;
+      case "mxdel": this._vtDelete(t.dataset.vt); break;
       case "vtdel": this._vtDelete(t.dataset.id); break;
       case "bgdel": this._delBg(t.dataset.room); break;
       case "addroom": {
@@ -2982,6 +3250,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "q": this._q = t.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this._render(); const i = this.shadowRoot.querySelector('[data-act="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); break;
       case "nm": if (t.value.trim()) d.names[t.dataset.id] = t.value.trim(); else delete d.names[t.dataset.id]; this._markDirty(); break;
       case "title": d.title = t.value; this._markDirty(); break;
+      case "mxq": this._mxState().f.q = t.value; clearTimeout(this._mxT); this._mxT = setTimeout(() => this._mxRefresh(), 180); break;
       case "vtname": this._vtState().f.name = t.value; break;
       case "ouq": if (this._ou) { this._ou.q = t.value; const r = this.shadowRoot.querySelector(".ouresults"); if (r) r.innerHTML = this._ouResultsHtml(); } break;
       case "vtqh": this._vtState().f.qh = t.value; clearTimeout(this._vtT); this._vtT = setTimeout(() => this._vtRefresh(), 180); break;
@@ -3018,6 +3287,13 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);
     else if (act === "zroom") this._z2mRoom(t.dataset.dev, t.value);
+    else if (act === "mxset") this._mxSetPath(t);
+    else if (act === "mxfantype") { const F = this._mxState().f.equip[+t.dataset.i].fan; Object.assign(F, { type: t.value, entity: "", relays: {}, map: {}, preset: false }); this._mxRefresh(); }
+    else if (act === "mxmodeck") {
+      const q = this._mxState().f.equip[+t.dataset.i], next = t.checked ? [...new Set([...q.modes, t.dataset.m])] : q.modes.filter((x) => x !== t.dataset.m);
+      if (!next.length) { this._flash("Tiene que haber al menos un modo"); this._mxRefresh(); return; }
+      q.modes = ["heat", "cool", "fan_only"].filter((m) => next.includes(m)); this._mxRefresh();
+    } else if (act === "mxsensor") { const f = this._mxState().f; f.sensors = t.checked ? [...new Set([...f.sensors, t.dataset.id])].slice(0, 6) : f.sensors.filter((x) => x !== t.dataset.id); this._mxRefresh(); }
     else if (act === "vtheater") { this._vtState().f.heater = t.value; this._vtRefresh(); }
     else if (act === "vtsensor") { const f = this._vtState().f; f.sensors = t.checked ? [...new Set([...f.sensors, id])].slice(0, 6) : f.sensors.filter((x) => x !== id); this._vtRefresh(); }
     else if (act === "vtkind") { this._vtKind(t.value); this._vtRefresh(); }
