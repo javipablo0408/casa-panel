@@ -591,6 +591,8 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "machine_detect": {"profile": "haier_r290"},
         "alerts_status": {},
         "alerts_test": {"notify": ["notify.mobile_app_javi"]},
+        "zwave_status": {},
+        "zwave_setup": {"action": "choose", "usb_path": "/dev/serial/by-id/usb-Zooz_800_Z-Wave_Stick-if00", "rf_region": "Europe"},
         "heating_reset": {},
     }
     seen = set()

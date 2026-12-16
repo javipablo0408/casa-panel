@@ -156,6 +156,74 @@ console.log(JSON.stringify(guessRoom("Luz salón", [])));"""
     assert json.loads(lines[1]) is None
 
 
+def test_zwave_nodes_are_joined_with_their_ha_devices_and_events_drive_the_screen():
+    """zwNodeRows, zwInclusion y zwExclusion: funciones puras que no tocan Home Assistant."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    src = _source()
+    a, b = src.index("/*ZWAVE-START*/"), src.index("/*ZWAVE-END*/")
+    nodes = [
+        {"node_id": 5, "status": 4, "ready": True, "is_secure": True, "highest_security_class": 1, "is_controller_node": False},
+        {"node_id": 1, "status": 4, "ready": True, "is_secure": False, "highest_security_class": None, "is_controller_node": True},
+        {"node_id": 7, "status": 3, "ready": True, "is_secure": False, "highest_security_class": -1, "is_controller_node": False},
+        {"node_id": 9, "status": 1, "ready": False, "is_secure": True, "highest_security_class": 7, "is_controller_node": False},
+        {"node_id": 12, "status": 2, "ready": True, "is_secure": True, "highest_security_class": 2, "is_controller_node": False},
+    ]
+    devices = [
+        {"id": "d5", "name": "Dimmer", "name_by_user": "Luz salon", "manufacturer": "Fibaro", "model": "FGD-212", "area_id": "salon", "identifiers": [["zwave_js", "3128477405-5"], ["zwave_js", "3128477405-5-271:4096:4098"]]},
+        {"id": "d7", "name": "Sensor viejo", "identifiers": [["zwave_js", "3128477405-7"]]},
+        {"id": "dx", "name": "De otra red", "identifiers": [["zwave_js", "999-9"]]},       # otra red: no se usa
+        {"id": "dz", "name": "Zigbee", "identifiers": [["mqtt", "3128477405-12"]]},        # otra integracion: no se usa
+    ]
+    code = src[a:b] + f"""
+const rows = zwNodeRows({json.dumps(nodes)}, {json.dumps(devices)}, 3128477405);
+console.log(JSON.stringify(rows.map((r) => [r.id, r.name, r.status, r.tone, r.security, r.model, r.deviceId, r.dead, r.controller])));
+console.log(JSON.stringify(zwNodeRows(null, null, 1)));
+let s = null;
+const seen = [];
+for (const ev of [
+  {{event: "inclusion started"}},
+  {{event: "grant security classes", requested_grant: {{securityClasses: [2, 1, 0], clientSideAuth: false}}}},
+  {{event: "validate dsk and enter pin", dsk: "-----12345"}},
+  {{event: "node found", node: {{node_id: 14}}}},
+  {{event: "node added", node: {{node_id: 14, low_security: true, low_security_reason: "S2 no soportado"}}}},
+  {{event: "interview progress", stage: "NodeInfo", progress: 40}},
+  {{event: "interview completed"}},
+  {{event: "inclusion stopped"}},
+  {{event: "device registered", device: {{id: "dev", name: "Dimmer"}}}},
+]) {{ s = zwInclusion(s, ev); seen.push([s.phase, s.nodeId, s.stage, s.progress, s.low, s.lowReason, s.dsk, (s.grant||{{}}).classes]); }}
+console.log(JSON.stringify(seen));
+const f = zwInclusion(null, {{event: "inclusion failed"}});
+const i = zwInclusion(zwInclusion(null, {{event: "node added", node: {{node_id: 3}}}}), {{event: "interview failed"}});
+const st = zwInclusion(zwInclusion(null, {{event: "inclusion started"}}), {{event: "inclusion stopped"}});
+console.log(JSON.stringify([f.phase, !!f.msg, i.phase, !!i.msg, st.phase]));
+let x = null; const xs = [];
+for (const ev of [{{event: "exclusion started"}}, {{event: "node removed", node: {{node_id: 7, reason: 0}}}}, {{event: "exclusion stopped"}}]) {{ x = zwExclusion(x, ev); xs.push([x.phase, x.nodeId]); }}
+console.log(JSON.stringify(xs));
+console.log(JSON.stringify([zwExclusion(null, {{event: "exclusion failed"}}).phase, zwExclusion(zwExclusion(null, {{event: "exclusion started"}}), {{event: "exclusion stopped"}}).phase]));
+const orig = {{event: "inclusion started"}}; const before = JSON.stringify(orig); zwInclusion(null, orig); console.log(before === JSON.stringify(orig));
+"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:600]
+    L = [json.loads(x) for x in out.stdout.decode("utf-8").strip().splitlines()]
+    rows = L[0]
+    assert [r[0] for r in rows] == [1, 5, 7, 9, 12], rows                         # el controlador primero, luego por nodo
+    assert rows[0][1:5] == ["Controlador", "En línea", "ok", "Sin seguridad"], rows[0]
+    assert rows[1] == [5, "Luz salon", "En línea", "ok", "S2 autenticado", "Fibaro FGD-212", "d5", False, False], rows[1]
+    assert rows[2][1:5] == ["Sensor viejo", "No responde", "todo", "Sin seguridad"] and rows[2][7] is True, rows[2]   # sin respuesta: se puede eliminar
+    assert rows[3][1:5] == ["Nodo 9", "Dormido", "ok", "S0 heredado"], rows[3]    # sin dispositivo: nombre por número, y dormido no es un fallo
+    assert rows[4][4] == "S2 control de acceso" and rows[4][6] is None, rows[4]   # otra red / otra integración no se mezclan
+    assert L[1] == []
+    seen = L[2]
+    assert [x[0] for x in seen] == ["listening", "grant", "pin", "found", "interview", "interview", "interview", "interview", "done"], seen
+    assert seen[1][7] == [2, 1, 0] and seen[2][6] == "-----12345" and seen[3][1] == 14 and seen[4][4:6] == [True, "S2 no soportado"] and seen[5][2:4] == ["NodeInfo", 40], seen
+    assert L[3] == ["failed", True, "failed", True, "stopped"], L[3]
+    assert L[4] == [["listening", None], ["done", 7], ["done", 7]], L[4]           # «stopped» no pisa un «done»
+    assert L[5] == ["failed", "stopped"] and L[6] is True                           # y los reductores no modifican el evento
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

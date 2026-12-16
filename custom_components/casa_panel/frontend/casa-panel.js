@@ -72,6 +72,7 @@ const INSTALL_TABS = {
   tipos: { label: "Tipos", desc: "Crea tus propios paneles y clasifica en ellos los dispositivos" },
   termostatos: { label: "Termostatos", desc: "Une varios termostatos en uno solo" },
   zigbee: { label: "Zigbee", desc: "Red Zigbee2MQTT: emparejar, renombrar, asignar estancia y quitar dispositivos" },
+  zwave: { label: "Z-Wave", desc: "Red Z-Wave: instalar Z-Wave JS, emparejar, quitar y reparar dispositivos" },
   calefaccion: { label: "Calefacción", desc: "Cerebro de calefacción en modo sombra: calcula y compara con tu sistema, sin tocar nada" },
   avisos: { label: "Avisos", desc: "Notificación al móvil cuando algo falla: fallo de la máquina, dispositivo sin conexión o calefacción que no coincide" },
   servicios: { label: "Servicios", desc: "Instala Mosquitto, Zigbee2MQTT y Tailscale en esta casa" },
@@ -132,6 +133,77 @@ function guessRoom(text, rooms) {
   return tie ? null : best;
 }
 /*ROOMGUESS-END*/
+
+/*ZWAVE-START*/
+/* Estados de nodo del servidor Z-Wave JS: 0 sin datos, 1 dormido, 2 despierto, 3 sin respuesta, 4 en línea. */
+const ZW_STATUS = { 0: ["Sin datos", "opt"], 1: ["Dormido", "ok"], 2: ["Despierto", "ok"], 3: ["No responde", "todo"], 4: ["En línea", "ok"] };
+/* Clases de seguridad: -1 ninguna, 0 S2 sin autenticar, 1 S2 autenticado, 2 S2 control de acceso, 7 S0 heredado. */
+const ZW_CLASSES = {
+  2: ["S2 control de acceso", "Cerraduras, puertas de garaje y alarmas"],
+  1: ["S2 autenticado", "Sensores y actuadores en general"],
+  0: ["S2 sin autenticar", "Dispositivos que no piden más"],
+  7: ["S0 heredado", "Dispositivos antiguos"],
+};
+const ZW_STRATEGIES = [[0, "Automática (recomendado)"], [4, "Solo S2"], [3, "Solo S0"], [2, "Sin seguridad"]];
+function zwSecurity(n) {
+  const c = n.highest_security_class;
+  if (c === -1 || (c == null && !n.is_secure)) return "Sin seguridad";
+  if (c != null && ZW_CLASSES[c]) return ZW_CLASSES[c][0];
+  return "Con seguridad";
+}
+/* Filas de la tabla de nodos: une el estado de la red con los dispositivos de Home Assistant (identificador zwave_js «homeId-nodo»). */
+function zwNodeRows(nodes, devices, homeId) {
+  const byNode = {};
+  for (const d of devices || []) {
+    for (const [dom, val] of d.identifiers || []) {
+      const m = dom === "zwave_js" && String(val).startsWith(homeId + "-") ? /^\d+-(\d+)/.exec(String(val)) : null;
+      if (m && !byNode[m[1]]) byNode[m[1]] = d;
+    }
+  }
+  return (nodes || []).map((n) => {
+    const d = byNode[String(n.node_id)];
+    const [label, tone] = ZW_STATUS[n.status] || ZW_STATUS[0];
+    const name = n.is_controller_node ? "Controlador" : (d && (d.name_by_user || d.name)) || `Nodo ${n.node_id}`;
+    return {
+      id: n.node_id, name, controller: !!n.is_controller_node, deviceId: d ? d.id : null, areaId: d ? d.area_id : null,
+      model: d ? [d.manufacturer, d.model].filter(Boolean).join(" ") : "", status: label, tone: n.is_controller_node ? "ok" : tone,
+      security: zwSecurity(n), ready: !!n.ready, dead: n.status === 3 && !n.is_controller_node,
+    };
+  }).sort((a, b) => (b.controller - a.controller) || (a.id - b.id));
+}
+/* Eventos de «añadir dispositivo» (zwave_js/add_node) -> estado de la pantalla. Una sola fuente de verdad, sin efectos. */
+function zwInclusion(st, ev) {
+  const s = { ...(st || { phase: "starting" }) };
+  switch (ev.event) {
+    case "inclusion started": s.phase = "listening"; break;
+    case "grant security classes": s.phase = "grant"; s.grant = { classes: (ev.requested_grant && ev.requested_grant.securityClasses) || [], client: !!(ev.requested_grant && ev.requested_grant.clientSideAuth) }; break;
+    case "validate dsk and enter pin": s.phase = "pin"; s.dsk = ev.dsk || ""; break;
+    case "node found": s.phase = "found"; s.nodeId = ev.node && ev.node.node_id; break;
+    case "node added": s.phase = "interview"; s.nodeId = ev.node && ev.node.node_id; s.low = !!(ev.node && ev.node.low_security); s.lowReason = (ev.node && ev.node.low_security_reason) || ""; break;
+    case "interview stage completed": s.stage = ev.stage; break;
+    case "interview progress": s.stage = ev.stage; s.progress = ev.progress; break;
+    case "interview completed": s.interviewed = true; break;
+    case "interview failed": s.phase = "failed"; s.msg = "El dispositivo se añadió pero no terminó de configurarse. Despiértalo y reinicia su entrevista desde Home Assistant, o quítalo y vuelve a añadirlo."; break;
+    case "device registered": s.phase = "done"; s.device = ev.device || null; break;
+    case "inclusion failed": s.phase = "failed"; s.msg = "No se pudo añadir el dispositivo. Acércalo al controlador y repite."; break;
+    case "inclusion stopped": if (s.phase !== "done" && s.phase !== "interview" && s.phase !== "failed") s.phase = "stopped"; break;
+    default: break;
+  }
+  return s;
+}
+/* Eventos de «quitar dispositivo» (zwave_js/remove_node o remove_failed_node). */
+function zwExclusion(st, ev) {
+  const s = { ...(st || { phase: "starting" }) };
+  switch (ev.event) {
+    case "exclusion started": s.phase = "listening"; break;
+    case "node removed": s.phase = "done"; s.nodeId = ev.node && ev.node.node_id; break;
+    case "exclusion failed": s.phase = "failed"; s.msg = "No se pudo quitar el dispositivo. Acércalo al controlador y repite."; break;
+    case "exclusion stopped": if (s.phase !== "done" && s.phase !== "failed") s.phase = "stopped"; break;
+    default: break;
+  }
+  return s;
+}
+/*ZWAVE-END*/
 /*MPGEN-START*/
 /** Vista de máquina generada desde las entidades de un dispositivo de Home Assistant (función pura, sin acceso a la red).
  *  items: [{ id, name, unit, dc, options, state }] → { panel, skipped, total }. Misma estructura que el bloque `panel` de un perfil. */
@@ -428,7 +500,7 @@ class CasaPanel extends HTMLElement {
     document.addEventListener("keydown", this._esc);
     this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
   }
-  disconnectedCallback() { this._z2mStop(); this._svcStop(); clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
+  disconnectedCallback() { this._z2mStop(); this._svcStop(); this._zwStop(); clearInterval(this._clk); document.removeEventListener("keydown", this._esc); }
   _wide() { return (this.getBoundingClientRect().width || window.innerWidth) >= 900; }
   _clock() { return new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }); }
   set hass(h) {
@@ -664,7 +736,7 @@ class CasaPanel extends HTMLElement {
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
       ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}${this._ts ? `<div class="hback ts" data-act="tsbg">${this._tsInner()}</div>` : ""}`;
     this._bindHist(); this._bindTs();
-    this._z2mSync(); this._svcSync(); this._vtSync(); this._htSync();
+    this._z2mSync(); this._svcSync(); this._zwSync(); this._vtSync(); this._htSync();
     const m = this.shadowRoot.querySelector(".main");
     if (m) m.scrollTop = top;
   }
@@ -955,6 +1027,200 @@ class CasaPanel extends HTMLElement {
       this._flash(`«${v.name}» eliminado`);
     } catch (e) { this._flash("No se pudo eliminar: " + (e.message || e.code || "error")); }
     this._vtRefresh(); this._vtLoad();
+  }
+
+  /* ---------- Z-Wave (alta guiada, nodos, añadir y quitar dispositivos) ---------- */
+  _zwSync() {
+    const want = this._admin && this._view === "instalador" && this._itab === "zwave";
+    if (want && !this._zwState) this._zwStart();
+    else if (!want && this._zwState) this._zwStop();
+  }
+  _zwStart() {
+    const S = (this._zwState = { st: null, entry: null, net: null, rows: [], err: null, netErr: null, timer: null, op: null, unsub: null, strat: 0 });
+    this._zwLoad(S);
+  }
+  _zwStop() {
+    const S = this._zwState; if (!S) return;
+    this._zwState = null; clearTimeout(S.timer);
+    if (S.unsub) { try { S.unsub(); } catch (e) { /* ya cerrada */ } }
+    // Si se sale con el modo de emparejamiento abierto, se cierra para no dejar la red esperando.
+    if (S.op && S.op.entry && ["starting", "listening", "grant", "pin", "found"].includes(S.op.s.phase) && S.op.kind !== "remove")
+      this._hass.callWS({ type: S.op.kind === "include" ? "zwave_js/stop_inclusion" : "zwave_js/stop_exclusion", entry_id: S.op.entry }).catch(() => {});
+  }
+  async _zwLoad(S) {
+    try {
+      S.st = await this._hass.callWS({ type: "casa_panel/zwave_status" }); S.err = null;
+      S.entry = (S.st.entries || [])[0] || null;
+      if (S.entry && S.entry.state === "loaded") await this._zwNetwork(S, S.entry.entry_id);
+      else { S.net = null; S.rows = []; }
+    } catch (e) { S.err = "No se pudo consultar Z-Wave: " + (e.message || e.code || "error"); }
+    if (this._zwState !== S) return;
+    this._zwRefresh(true);
+    clearTimeout(S.timer);
+    const sub = S.st && S.st.setup && S.st.setup.state;
+    if (sub === "installing" || sub === "starting" || (S.entry && S.entry.state === "setup_in_progress")) S.timer = setTimeout(() => this._zwLoad(S), 3000);
+  }
+  async _zwNetwork(S, entryId) {
+    try {
+      const [net, devs] = await Promise.all([
+        this._hass.callWS({ type: "zwave_js/network_status", entry_id: entryId }),
+        this._hass.callWS({ type: "config/device_registry/list" }),
+      ]);
+      S.net = net; S.netErr = null;
+      S.rows = zwNodeRows(net.controller.nodes, devs, net.controller.home_id);
+    } catch (e) { S.net = null; S.rows = []; S.netErr = "No se pudo leer la red Z-Wave: " + (e.message || e.code || "error"); }
+  }
+  _zwRefresh(force = false) {
+    const S = this._zwState; if (!S) return;
+    const ae = this.shadowRoot.activeElement;
+    if (!force && ae && ae.closest && ae.closest(".zw") && (ae.tagName === "INPUT" || ae.tagName === "SELECT")) return;
+    const el = this.shadowRoot.querySelector(".zw"); if (el) el.innerHTML = this._zwHtml();
+  }
+  async _zwSetup(action, extra) {
+    const S = this._zwState; if (!S) return;
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/zwave_setup", action, ...(extra || {}) });
+      if (r.result === "busy") this._flash("Ya hay un alta en curso");
+      else if (r.result === "configured") this._flash("Esta casa ya tiene Z-Wave JS");
+      else if (r.result === "not_waiting") this._flash("El asistente ya no espera una respuesta");
+      await this._zwLoad(S);
+    } catch (e) { this._flash("No se pudo: " + (e.message || e.code || "error")); }
+  }
+  /* Abre una operación de red (añadir, quitar) y escucha sus eventos hasta que termina o se cancela. */
+  async _zwOpen(kind, msg, reducer) {
+    const S = this._zwState; if (!S || !S.entry || S.op) return;
+    const op = (S.op = { kind, entry: S.entry.entry_id, s: { phase: "starting" } });
+    this._zwRefresh(true);
+    try {
+      S.unsub = await this._hass.connection.subscribeMessage((ev) => {
+        if (this._zwState !== S || S.op !== op) return;
+        op.s = reducer(op.s, ev);
+        this._zwRefresh(true);
+        if (["done", "failed", "stopped"].includes(op.s.phase)) this._zwNetwork(S, op.entry).then(() => this._zwState === S && this._zwRefresh());
+      }, { ...msg, entry_id: op.entry });
+    } catch (e) {
+      op.s = { phase: "failed", msg: "No se pudo iniciar: " + (e.message || e.code || "error") };
+      this._zwRefresh(true);
+    }
+    // quitar_nodo_fallido responde al terminar: sin eventos de «exclusión», basta con el aviso de nodo quitado
+  }
+  _zwInclude() { this._zwOpen("include", { type: "zwave_js/add_node", inclusion_strategy: this._zwState.strat }, zwInclusion); }
+  _zwExclude() { this._zwOpen("exclude", { type: "zwave_js/remove_node" }, zwExclusion); }
+  async _zwRemoveFailed(deviceId, name) {
+    const S = this._zwState; if (!S || !S.entry || S.op) return;
+    if (!confirm(`¿Eliminar «${name}» de la red Z-Wave?\n\nSolo funciona con un nodo que no responde. Se borrará de Home Assistant y, si estaba bien, habrá que volver a emparejarlo.`)) return;
+    const op = (S.op = { kind: "remove", entry: S.entry.entry_id, s: { phase: "listening" }, name });
+    this._zwRefresh(true);
+    try {
+      S.unsub = await this._hass.connection.subscribeMessage((ev) => { if (ev.event === "node removed" && S.op === op) op.s = { phase: "done", nodeId: ev.node && ev.node.node_id }; }, { type: "zwave_js/remove_failed_node", device_id: deviceId });
+      if (op.s.phase !== "done") op.s = { phase: "done" };
+    } catch (e) { op.s = { phase: "failed", msg: "No se pudo eliminar el nodo: " + (e.message || e.code || "error") }; }
+    if (this._zwState !== S) return;
+    await this._zwNetwork(S, op.entry); this._zwRefresh(true);
+  }
+  async _zwCancel() {
+    const S = this._zwState; if (!S || !S.op) return;
+    const op = S.op;
+    if (S.unsub) { try { S.unsub(); } catch (e) { /* ya cerrada */ } S.unsub = null; }
+    if (op.kind !== "remove") await this._hass.callWS({ type: op.kind === "include" ? "zwave_js/stop_inclusion" : "zwave_js/stop_exclusion", entry_id: op.entry }).catch(() => {});
+    S.op = null; await this._zwNetwork(S, op.entry); this._zwRefresh(true);
+  }
+  async _zwClose() {
+    const S = this._zwState; if (!S) return;
+    if (S.unsub) { try { S.unsub(); } catch (e) { /* ya cerrada */ } S.unsub = null; }
+    S.op = null; this._zwRefresh(true);
+  }
+  async _zwGrant() {
+    const S = this._zwState; if (!S || !S.op) return;
+    const classes = [...this.shadowRoot.querySelectorAll(".zw input[data-cls]:checked")].map((i) => parseInt(i.dataset.cls, 10));
+    if (!classes.length) { this._flash("Elige al menos una clave de seguridad, o cancela"); return; }
+    try { await this._hass.callWS({ type: "zwave_js/grant_security_classes", entry_id: S.op.entry, security_classes: classes, client_side_auth: false }); }
+    catch (e) { this._flash("No se pudo conceder: " + (e.message || e.code || "error")); }
+  }
+  async _zwPin() {
+    const S = this._zwState; if (!S || !S.op) return;
+    const pin = ((this.shadowRoot.querySelector(".zw [data-pin]") || {}).value || "").trim();
+    if (!/^\d{5}$/.test(pin)) { this._flash("El PIN son los 5 primeros dígitos de la clave DSK"); return; }
+    try { await this._hass.callWS({ type: "zwave_js/validate_dsk_and_enter_pin", entry_id: S.op.entry, pin }); }
+    catch (e) { this._flash("No se pudo validar el PIN: " + (e.message || e.code || "error")); }
+  }
+  async _zwRename() {
+    const S = this._zwState; if (!S || !S.op || !S.op.s.device) return;
+    const name = ((this.shadowRoot.querySelector(".zw [data-rename]") || {}).value || "").trim();
+    if (!name) { this._flash("Ponle un nombre"); return; }
+    try { await this._hass.callWS({ type: "config/device_registry/update", device_id: S.op.s.device.id, name_by_user: name }); this._flash("Nombre guardado"); S.op.s.device.name = name; await this._zwNetwork(S, S.op.entry); this._zwRefresh(true); }
+    catch (e) { this._flash("No se pudo renombrar: " + (e.message || e.code || "error")); }
+  }
+  _zwSetupHtml(S) {
+    const st = S.st, su = st.setup || {}, regions = st.regions || [];
+    if (!st.supervisor) return `<div class="card"><p style="margin:0">Esta instalación no tiene Supervisor (solo Home Assistant OS o Supervised lo incluyen), así que Z-Wave JS debe instalarse a mano desde Ajustes › Dispositivos y servicios.</p></div>`;
+    let body;
+    if (su.state === "installing" || su.state === "starting") body = `<p class="muted" style="margin:0 0 12px">${esc(su.detail || "Trabajando…")}</p><button class="btn" data-act="zwabort">Cancelar</button>`;
+    else if (su.state === "choose") {
+      const ad = su.adapters || [];
+      body = `<p style="margin:0 0 12px">El complemento ya está instalado. Elige el adaptador Z-Wave USB y la región de radio.</p>
+        <div class="row" style="flex-wrap:wrap;margin-bottom:12px"><label class="muted">Adaptador <select data-zwusb style="width:auto">${ad.map((a) => `<option value="${esc(a.path)}">${esc(a.name)}</option>`).join("")}</select></label>
+          <label class="muted">Región <select data-zwregion style="width:auto">${regions.map((r) => `<option ${r === st.default_region ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label></div>
+        <div class="row"><button class="btn pri" data-act="zwchoose">Continuar</button><button class="btn" data-act="zwabort">Cancelar</button></div>`;
+    } else body = `${su.state === "error" ? `<p class="warn" style="margin:0 0 12px">${esc(su.detail)}</p>` : ""}
+      <p style="margin:0 0 12px">Instala el complemento Z-Wave JS y crea una red Z-Wave nueva, con claves de seguridad propias que genera el complemento.</p>
+      <p class="muted" style="margin:0 0 12px">Si tu adaptador ya tiene una red con dispositivos emparejados, no lo hagas aquí: restáurala desde Ajustes › Dispositivos y servicios para no perder sus claves.</p>
+      <button class="btn pri" data-act="zwstart">${su.state === "error" ? "Reintentar" : "Instalar Z-Wave JS"}</button>`;
+    return `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}<h2>Z-Wave</h2><div class="card">${body}</div>`;
+  }
+  _zwOpHtml(S) {
+    const op = S.op, s = op.s;
+    const stop = `<button class="btn" data-act="zwcancel">Cancelar</button>`, close = `<button class="btn" data-act="zwclose">Cerrar</button>`;
+    let t = "", b = "";
+    if (op.kind === "remove") {
+      t = s.phase === "done" ? `Nodo quitado${s.nodeId ? " (" + s.nodeId + ")" : ""}.` : s.phase === "failed" ? s.msg : `Quitando «${esc(op.name)}»…`;
+      b = s.phase === "listening" ? "" : close;
+    } else if (op.kind === "exclude") {
+      t = { starting: "Preparando…", listening: "La red espera. Activa en el dispositivo el modo de emparejamiento (la misma pulsación que para añadirlo).", done: `Dispositivo quitado de la red${s.nodeId ? " (nodo " + s.nodeId + ")" : ""}. Si seguía en el panel, desaparecerá solo.`, failed: s.msg, stopped: "Operación cancelada." }[s.phase] || "";
+      b = s.phase === "starting" || s.phase === "listening" ? stop : close;
+    } else {
+      if (s.phase === "starting") { t = "Preparando…"; b = stop; }
+      else if (s.phase === "listening") { t = "La red espera. Pon el dispositivo en modo de emparejamiento (en la mayoría se pulsa 3 veces su botón). Si pide un código, te lo pediré aquí."; b = stop; }
+      else if (s.phase === "grant") {
+        const cl = (s.grant && s.grant.classes) || [];
+        t = `El dispositivo pide estas claves de seguridad. Déjalas marcadas salvo que sepas lo que haces.
+          <div style="margin:10px 0">${cl.map((c) => `<label class="pill" style="cursor:pointer;display:block;margin:6px 0"><input type="checkbox" data-cls="${c}" checked> ${esc((ZW_CLASSES[c] || ["Clave " + c])[0])}${ZW_CLASSES[c] ? ` · <span class="muted">${esc(ZW_CLASSES[c][1])}</span>` : ""}</label>`).join("")}</div>`;
+        b = `<button class="btn pri" data-act="zwgrant">Conceder y continuar</button>${stop}`;
+      } else if (s.phase === "pin") {
+        t = `Escribe los <b>5 primeros dígitos</b> de la clave DSK, impresa en el dispositivo o en su caja.<div class="muted" style="margin:8px 0">DSK: ${esc(s.dsk || "")}</div><input data-pin inputmode="numeric" maxlength="5" placeholder="12345" style="width:8em" aria-label="PIN">`;
+        b = `<button class="btn pri" data-act="zwpin">Validar</button>${stop}`;
+      } else if (s.phase === "found" || s.phase === "interview") {
+        t = `${s.phase === "found" ? "Dispositivo encontrado" : "Dispositivo añadido"}${s.nodeId ? " (nodo " + s.nodeId + ")" : ""}. Configurándolo…${s.stage ? ` <span class="muted">${esc(s.stage)}${s.progress != null ? " · " + esc(s.progress) + "%" : ""}</span>` : ""}${s.low ? `<p class="warn" style="margin:8px 0 0">Se añadió con seguridad reducida${s.lowReason ? ": " + esc(s.lowReason) : ""}. Para cerraduras o alarmas conviene quitarlo y repetirlo.</p>` : ""}`;
+        b = s.phase === "found" ? stop : "";
+      } else if (s.phase === "done") {
+        const d = s.device;
+        t = `<b>Dispositivo añadido.</b>${d ? ` ${esc([d.manufacturer, d.model].filter(Boolean).join(" "))}` : ""}<p class="muted" style="margin:8px 0">Ahora aparece en la pestaña Dispositivos: allí le asignas estancia y tipo.</p>
+          ${d ? `<div class="row" style="flex-wrap:wrap"><input data-rename value="${esc(d.name || "")}" aria-label="Nombre" style="flex:1;min-width:12em"><button class="btn sm" data-act="zwrename">Guardar nombre</button></div>` : ""}`;
+        b = close;
+      } else { t = s.phase === "stopped" ? "Emparejamiento cancelado." : esc(s.msg || "No se pudo completar."); b = close; }
+    }
+    return `<div class="card" style="border-color:var(--accent,var(--b))"><h2 style="margin-top:0">${op.kind === "include" ? "Añadir dispositivo" : op.kind === "exclude" ? "Quitar dispositivo" : "Eliminar nodo"}</h2><div style="margin:0 0 12px">${t}</div>${b ? `<div class="row">${b}</div>` : ""}</div>`;
+  }
+  _zwHtml() {
+    const S = this._zwState;
+    if (!S || !S.st) return S && S.err ? `<p class="warn">${esc(S.err)}</p>` : `<p class="muted">Consultando Z-Wave…</p>`;
+    const e = S.entry;
+    if (!e) return this._zwSetupHtml(S);
+    const net = S.net, c = net && net.controller, busy = !!S.op;
+    const head = net ? `<div class="rrow"><span class="dot ${net.client.state === "connected" ? "ok" : "todo"}"></span><div class="rn">Red Z-Wave <span class="pill">${net.client.state === "connected" ? "Conectada" : "Sin conexión con el servidor"}</span>
+        <small>Red ${esc(((c.home_id >>> 0).toString(16)).toUpperCase().padStart(8, "0"))} · ${S.rows.length} nodo${S.rows.length === 1 ? "" : "s"}${c.firmware_version ? " · firmware " + esc(c.firmware_version) : ""}</small></div>
+        <button class="btn sm" data-act="zwreload">Actualizar</button></div>`
+      : `<div class="rrow"><span class="dot todo"></span><div class="rn">${e.state === "loaded" ? "No se pudo leer la red" : "La integración Z-Wave JS no está cargada"} <span class="pill">${esc(e.state)}</span><small>${esc(S.netErr || "Comprueba que el complemento Z-Wave JS está en marcha y que el adaptador está conectado.")}</small></div><button class="btn sm" data-act="zwreload">Reintentar</button></div>`;
+    const rows = S.rows.map((r) => `<div class="rrow"><span class="dot ${r.tone}"></span><div class="rn">${esc(r.name)} <span class="pill">${esc(r.status)}</span>
+        <small>${esc([`Nodo ${r.id}`, r.model, r.controller ? "" : r.security, r.ready || r.controller ? "" : "configurándose"].filter(Boolean).join(" · "))}</small></div>
+        ${r.dead && r.deviceId ? `<button class="btn sm" data-act="zwremfail" data-d="${esc(r.deviceId)}" data-n="${esc(r.name)}" ${busy ? "disabled" : ""}>Eliminar</button>` : ""}</div>`).join("");
+    return `${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}<h2>Z-Wave</h2><div class="card">${head}</div>
+      ${net ? `<h2>Dispositivos de la red</h2>
+        ${busy ? this._zwOpHtml(S) : `<div class="card"><div class="row" style="flex-wrap:wrap">
+          <label class="muted">Seguridad <select data-act="zwstrat" style="width:auto">${ZW_STRATEGIES.map(([v, l]) => `<option value="${v}" ${v === S.strat ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+          <button class="btn pri" data-act="zwadd">Añadir dispositivo</button><button class="btn" data-act="zwexcl">Quitar dispositivo</button></div></div>`}
+        <div class="card">${rows || `<p class="muted" style="margin:0">La red no tiene nodos.</p>`}</div>
+        <p class="muted">Añadir y quitar usa la propia integración Z-Wave JS de Home Assistant. «Automática» negocia la mayor seguridad que admita el dispositivo; «Sin seguridad» solo para dispositivos que no la necesiten.</p>` : ""}`;
   }
 
   /* ---------- Servicios (Mosquitto, Zigbee2MQTT, Tailscale) ---------- */
@@ -2206,6 +2472,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
         <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div>`;
     P.zigbee = `<div class="z2m">${this._z2mHtml()}</div>`;
     P.servicios = `<div class="svc">${this._svcHtml()}</div>`;
+    P.zwave = `<div class="zw">${this._zwHtml()}</div>`;
     P.avisos = this._alertsHtml(d);
     P.calefaccion = `<div class="ht">${this._htHtml()}</div>`;
     const tabs = Object.entries(INSTALL_TABS).filter(([k]) => k !== "zigbee" || this._hasZ2m()).map(([k, m]) => {
@@ -2442,6 +2709,24 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "svcinstall": this._svcInstall(Object.keys(this._svcState.sel).filter((k) => this._svcState.sel[k] && this._svcState.st.services[k] && !this._svcState.st.services[k].installed), this._svcState.port); break;
       case "svcapply": this._svcInstall(["zigbee2mqtt"], this._svcState.port); break;
       case "svcframe": this._svcFrame(); break;
+      case "zwstart":
+        if (confirm("Se instalará el complemento Z-Wave JS y se creará una red Z-Wave nueva, con claves de seguridad propias.\n\nSi tu adaptador ya tiene una red con dispositivos, cancela y restáurala desde Ajustes de Home Assistant.\n\n¿Continuar?")) this._zwSetup("start");
+        break;
+      case "zwabort": this._zwSetup("cancel"); break;
+      case "zwchoose": {
+        const u = this.shadowRoot.querySelector(".zw [data-zwusb]"), r = this.shadowRoot.querySelector(".zw [data-zwregion]");
+        if (u && u.value) this._zwSetup("choose", { usb_path: u.value, rf_region: r ? r.value : undefined });
+        break;
+      }
+      case "zwreload": if (this._zwState) this._zwLoad(this._zwState); break;
+      case "zwadd": this._zwInclude(); break;
+      case "zwexcl": this._zwExclude(); break;
+      case "zwcancel": this._zwCancel(); break;
+      case "zwclose": this._zwClose(); break;
+      case "zwgrant": this._zwGrant(); break;
+      case "zwpin": this._zwPin(); break;
+      case "zwrename": this._zwRename(); break;
+      case "zwremfail": this._zwRemoveFailed(t.dataset.d, t.dataset.n); break;
       case "htsave": this._htSave("shadow"); break;
       case "htoff": this._htSave("off"); break;
       case "htreset": this._htReset(); break;
@@ -2569,6 +2854,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "vtroom") this._vtState().f.room = t.value;
     else if (act === "svcsel" && this._svcState) { this._svcState.sel[t.dataset.k] = t.checked; this._svcRefresh(true); }
     else if (act === "svcport" && this._svcState) this._svcState.port = t.value;
+    else if (act === "zwstrat" && this._zwState) this._zwState.strat = parseInt(t.value, 10) || 0;
     else if (act === "htdetpick" && this._htS && this._htS.detect) { const d = this._htS.detect[parseInt(t.dataset.i, 10)]; if (d) d.on = !!t.checked; }
     else if (act === "htprofile" && this._htS) { const S = this._htS; S.cfg.profile = t.value; S.cfg.roles = {}; S.dirty = true; this._htRefresh(true); }
     else if (act === "htrole" && this._htS) this._htSet("roles", t.dataset.k, t.value);

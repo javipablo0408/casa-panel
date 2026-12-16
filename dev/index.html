@@ -120,6 +120,18 @@ const mk = () => ({
   devices: { haier: { id: "haier", name: "Haier R290" }, bomba: { id: "bomba", name: "Bomba demo" }, ...(Z ? Object.fromEntries(Z.devices.slice(1).map((d, i) => ["dev" + i, { id: "dev" + i, identifiers: [["mqtt", "zigbee2mqtt_" + d.ieee_address]], area_id: undefined }])) : {}) },
   panels: Z ? { "45df7312_zigbee2mqtt": { component_name: "app", title: "Zigbee2MQTT", config: { addon: "45df7312_zigbee2mqtt" } } } : {},
   connection: { subscribeMessage: async (cb, msg) => {
+    if (String(msg.type || "").startsWith("zwave_js/")) {          // red Z-Wave simulada: los eventos los dispara __zwEmit
+      const W = window.__zw; (window.__zwcalls ||= []).push(msg);
+      if (msg.type === "zwave_js/remove_failed_node") {
+        await new Promise((r) => setTimeout(r, 250));
+        W.nodes = W.nodes.filter((n) => n.node_id !== 7); W.devices = W.devices.filter((d) => d.id !== "d7");
+        cb({ event: "node removed", node: { node_id: 7 } });
+        return () => {};
+      }
+      W.cb = cb; W.sub = msg;
+      setTimeout(() => cb({ event: msg.type === "zwave_js/add_node" ? "inclusion started" : "exclusion started" }), 80);
+      return () => { W.cb = null; window.__zwunsub = (window.__zwunsub || 0) + 1; };
+    }
     const t = msg.topic; (Z.subs[t] ||= []).push(cb);
     if (t === "zigbee2mqtt/bridge/devices") setTimeout(() => cb({ topic: t, payload: JSON.stringify(Z.devices), retain: true }), 30);
     if (t === "zigbee2mqtt/bridge/info") setTimeout(() => cb({ topic: t, payload: JSON.stringify(Z.info), retain: true }), 30);
@@ -127,6 +139,46 @@ const mk = () => ({
   } }, user: { name: "Javi", is_admin: q.get("admin") !== "0" },
   config: { unit_system: { temperature: "°C" } },
   callWS: async (m) => {
+    const W = (window.__zw ||= { entry: q.get("zw") === "1", setup: { state: "idle", detail: "", adapters: [], entry_id: null, finished: null },
+      nodes: [{ node_id: 1, status: 4, ready: true, is_secure: false, highest_security_class: null, is_controller_node: true },
+              { node_id: 5, status: 4, ready: true, is_secure: true, highest_security_class: 1, is_controller_node: false },
+              { node_id: 7, status: 3, ready: true, is_secure: false, highest_security_class: -1, is_controller_node: false },
+              { node_id: 9, status: 1, ready: true, is_secure: true, highest_security_class: 7, is_controller_node: false }],
+      devices: [{ id: "d5", name: "Dimmer", name_by_user: "Luz salon", manufacturer: "Fibaro", model: "FGD-212", area_id: null, identifiers: [["zwave_js", "3128477405-5"]] },
+                { id: "d7", name: "Sensor viejo", manufacturer: "Aeotec", model: "Multisensor 6", identifiers: [["zwave_js", "3128477405-7"]] }] });
+    window.__zwEmit = (ev) => W.cb && W.cb(ev);
+    if (m.type.startsWith("zwave_js/") || m.type === "config/device_registry/list" || m.type === "config/device_registry/update" || m.type.startsWith("casa_panel/zwave_")) (window.__zwws ||= []).push(m);
+    if (m.type === "casa_panel/zwave_status") return JSON.parse(JSON.stringify({ supervisor: q.get("nosup") !== "1", entries: W.entry ? [{ entry_id: "zw1", title: "Z-Wave JS", state: "loaded" }] : [], setup: W.setup, regions: ["Europe", "USA", "Japan"], default_region: "Europe" }));
+    if (m.type === "casa_panel/zwave_setup") {
+      if (m.action === "start") {
+        W.setup = { state: "installing", detail: "Instalando el complemento Z-Wave JS (puede tardar unos minutos)", adapters: [], entry_id: null, finished: null };
+        setTimeout(() => { W.setup = { state: "choose", detail: "Elige el adaptador Z-Wave", adapters: [{ path: "/dev/serial/by-id/usb-Zooz_800_Z-Wave_Stick-if00", name: "Zooz 800 Z-Wave Stick" }, { path: "/dev/ttyUSB1", name: "Otro adaptador" }], entry_id: null, finished: null }; }, 500);
+        return { result: "started" };
+      }
+      if (m.action === "choose") {
+        W.setup = { state: "starting", detail: "Configurando y arrancando Z-Wave JS", adapters: [], entry_id: null, finished: null };
+        setTimeout(() => { W.entry = true; W.setup = { state: "done", detail: "Z-Wave JS instalado y conectado", adapters: [], entry_id: "zw1", finished: 1 }; }, 500);
+        return { result: "started" };
+      }
+      W.setup = { state: "idle", detail: "", adapters: [], entry_id: null, finished: null }; return { ok: true };
+    }
+    if (m.type === "zwave_js/network_status") return { client: { state: "connected" }, controller: { home_id: 3128477405, firmware_version: "7.21", nodes: JSON.parse(JSON.stringify(W.nodes)) } };
+    if (m.type === "config/device_registry/list") return JSON.parse(JSON.stringify(W.devices));
+    if (m.type === "zwave_js/grant_security_classes") { setTimeout(() => W.cb && W.cb({ event: "validate dsk and enter pin", dsk: "-----12345-67890" }), 60); return null; }
+    if (m.type === "zwave_js/validate_dsk_and_enter_pin") {
+      setTimeout(() => {
+        W.cb && W.cb({ event: "node found", node: { node_id: 14 } });
+        W.nodes.push({ node_id: 14, status: 4, ready: true, is_secure: true, highest_security_class: 2, is_controller_node: false });
+        W.devices.push({ id: "d14", name: "Cerradura", manufacturer: "Yale", model: "YRD256", area_id: null, identifiers: [["zwave_js", "3128477405-14"]] });
+        W.cb && W.cb({ event: "node added", node: { node_id: 14, status: 4, ready: false, low_security: false, low_security_reason: null } });
+        W.cb && W.cb({ event: "interview progress", stage: "ProtocolInfo", progress: 40 });
+        W.cb && W.cb({ event: "interview completed" });
+        W.cb && W.cb({ event: "device registered", device: { id: "d14", name: "Cerradura", manufacturer: "Yale", model: "YRD256" } });
+      }, 60);
+      return null;
+    }
+    if (m.type === "zwave_js/stop_inclusion" || m.type === "zwave_js/stop_exclusion") { setTimeout(() => W.cb && W.cb({ event: m.type === "zwave_js/stop_inclusion" ? "inclusion stopped" : "exclusion stopped" }), 30); return true; }
+    if (m.type === "config/device_registry/update") { const d = W.devices.find((x) => x.id === m.device_id); if (d) d.name_by_user = m.name_by_user; return d; }
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
     if (m.type === "casa_panel/machine_panel") {
       const prof = await (await fetch("../custom_components/casa_panel/profiles/haier_r290.json")).json(), P = prof.panel;

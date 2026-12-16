@@ -227,6 +227,16 @@ Cada perfil de máquina puede traer el diseño de su página: secciones con lect
 - **Color según el valor:** cualquier tarjeta puede cambiar de color con su valor con `ranges`, por ejemplo `[{"to": 40, "tone": "blue"}, {"to": 60, "tone": "accent"}, {"tone": "warm"}]`: azul hasta 40, verde hasta 60 y cálido por encima. Hasta 6 tramos, de menor a mayor, y solo el último puede no llevar `to`. En el editor de la vista, cada tarjeta de lectura tiene «por encima de…» y el color para ese caso. Los perfiles incluidos no traen umbrales, porque eso depende de cada máquina.
 - **Perfil completo con cerebro:** un perfil como `haier_r290` añade además `roles`, `limits` y `demand`, y su bloque `panel` se valida al cargarlo (dominios, tipos, tonos, columnas).
 
+## Z-Wave
+
+Instalador › Z-Wave. Funciona con la integración oficial `zwave_js` de Home Assistant: Casa Panel no sustituye nada, la conduce.
+
+- **Instalar Z-Wave JS** (Home Assistant OS o Supervised): un botón abre el asistente oficial, que instala el complemento y genera las claves de seguridad. Casa Panel solo responde a sus pasos: la lista de adaptadores USB sale del propio asistente, así que siempre es una ruta que Home Assistant acepta, y la región de radio por omisión es Europa. Crea siempre una **red nueva**. Si el adaptador ya tiene una red con dispositivos, no se usa aquí: se restaura desde Ajustes › Dispositivos y servicios para no perder sus claves. No guarda ni muestra ninguna clave.
+- **Red y nodos:** estado de la conexión, identificador de la red y una lista de nodos con su nombre de Home Assistant, modelo, estado (en línea, dormido, no responde) y seguridad (S2 control de acceso, S2 autenticado, S2 sin autenticar, S0 o ninguna). Un dispositivo a pilas dormido no se marca como fallo.
+- **Añadir dispositivo:** con seguridad «Automática» (la mayor que admita el equipo), solo S2, solo S0 o sin seguridad. Si el dispositivo pide claves S2, aparecen marcadas para conceder; si pide PIN, se escriben los 5 primeros dígitos de la clave DSK. Al terminar se puede renombrar, y el dispositivo ya aparece en Dispositivos para asignarle estancia y tipo. Un dispositivo añadido con seguridad reducida se avisa.
+- **Quitar dispositivo** (desemparejarlo) y **Eliminar** un nodo que no responde.
+- Todo usa la API websocket de la propia integración `zwave_js` y solo está disponible para administradores. Salir de la pestaña con un emparejamiento abierto lo cancela.
+
 ## Puesta en marcha, avisos y estancias por nombre
 
 - **Puesta en marcha:** Instalador › Resumen lista lo que falta antes de entregar la casa: estancias, dispositivos visibles sin estancia, entidades sin conexión, baterías bajas (sensores con clase «battery» al 20 % o menos, o con aviso de batería baja), termostatos sin horario, vistas de máquina que no encuentran sus entidades, estado de la calefacción en sombra (pocos ciclos o poca coincidencia cuentan como pendiente; no se da por buena una calefacción con menos de 50 ciclos) y si hay avisos configurados. Lo opcional no cuenta como pendiente. **Exportar informe** descarga una página con el resultado, lista para imprimir o guardar como PDF y entregar al cliente.

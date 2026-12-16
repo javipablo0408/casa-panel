@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import alerts, heating, profile, services, tsched, virtual
+from . import alerts, heating, profile, services, tsched, virtual, zwave
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -188,6 +188,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_delete_bg)
     websocket_api.async_register_command(hass, ws_services_status)
     websocket_api.async_register_command(hass, ws_services_install)
+    websocket_api.async_register_command(hass, ws_zwave_status)
+    websocket_api.async_register_command(hass, ws_zwave_setup)
     websocket_api.async_register_command(hass, ws_vt_list)
     websocket_api.async_register_command(hass, ws_vt_create)
     websocket_api.async_register_command(hass, ws_vt_delete)
@@ -537,6 +539,48 @@ async def ws_services_install(hass, connection, msg):
         return
     started = services.async_start_install(hass, msg["services"], msg.get("zigbee_port"))
     connection.send_result(msg["id"], {"started": started})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/zwave_status"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_zwave_status(hass, connection, msg):
+    """Entradas Z-Wave JS de la casa y estado del alta guiada."""
+    connection.send_result(msg["id"], zwave.async_status(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/zwave_setup",
+        vol.Required("action"): vol.In(["start", "choose", "cancel"]),
+        vol.Optional("usb_path"): vol.All(str, vol.Match(r"^/dev/[\w.:+\-/]{1,200}$")),
+        vol.Optional("rf_region"): vol.In(zwave.REGIONS),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_zwave_setup(hass, connection, msg):
+    """Alta guiada de Z-Wave JS: start abre el asistente, choose elige adaptador y región, cancel lo cierra."""
+    action = msg["action"]
+    if action == "cancel":
+        await zwave.async_cancel(hass)
+        connection.send_result(msg["id"], {"ok": True})
+        return
+    if not zwave.is_hassio(hass):
+        connection.send_error(msg["id"], "no_supervisor", "Esta instalación no tiene Supervisor")
+        return
+    if action == "start":
+        connection.send_result(msg["id"], {"result": zwave.async_start(hass)})
+        return
+    if "usb_path" not in msg:
+        connection.send_error(msg["id"], "invalid_format", "Falta el adaptador")
+        return
+    try:
+        done = zwave.async_choose(hass, msg["usb_path"], msg.get("rf_region") or zwave.DEFAULT_REGION)
+    except zwave.ZwaveError as err:
+        connection.send_error(msg["id"], "invalid_choice", str(err))
+        return
+    connection.send_result(msg["id"], {"result": "started" if done else "not_waiting"})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/vt_list"})
