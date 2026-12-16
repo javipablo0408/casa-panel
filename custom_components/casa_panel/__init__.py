@@ -76,6 +76,23 @@ def _panel_valid(value):
         raise vol.Invalid(f"Vista de máquina: {err}") from err
 
 
+def _unique_ids(items):
+    ids = [m["id"] for m in items]
+    if len(set(ids)) != len(ids):
+        raise vol.Invalid("Vistas de máquina: hay dos con el mismo id")
+    return items
+
+
+_MACHINE_VIEW = vol.Schema(
+    {vol.Required("id"): vol.All(str, vol.Match(r"^[a-z0-9_]{1,20}$")),
+     vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$")),
+     vol.Optional("prefix"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,60}$")),
+     vol.Optional("name"): vol.All(str, vol.Length(max=40)),
+     vol.Optional("panel"): _panel_valid},   # vista propia (generada desde un dispositivo o importada): manda sobre la del perfil
+    extra=vol.PREVENT_EXTRA,
+)
+
+
 CONFIG_SCHEMA_WS = vol.Schema(
     {
         vol.Optional("title"): vol.All(str, vol.Length(max=60)),
@@ -100,6 +117,7 @@ CONFIG_SCHEMA_WS = vol.Schema(
         vol.Optional("cats"): {str: vol.All(str, vol.Length(max=40))},
         vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
         vol.Optional("tsched"): _tsched_schema,
+        vol.Optional("machines"): vol.All([_MACHINE_VIEW], vol.Length(max=6), _unique_ids),
         vol.Optional("machine"): vol.Schema(
             {vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$")), vol.Optional("prefix"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,60}$")),
              vol.Optional("panel"): _panel_valid},   # vista propia (generada desde un dispositivo o importada): manda sobre la del perfil
@@ -144,6 +162,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_set_config)
     websocket_api.async_register_command(hass, ws_tsched_set)
     websocket_api.async_register_command(hass, ws_machine_panel)
+    websocket_api.async_register_command(hass, ws_machine_detect)
     websocket_api.async_register_command(hass, ws_tsched_mode)
     websocket_api.async_register_command(hass, ws_upload_bg)
     websocket_api.async_register_command(hass, ws_delete_bg)
@@ -272,25 +291,77 @@ async def ws_tsched_mode(hass, connection, msg):
     connection.send_result(msg["id"], {"entry": cur})
 
 
+def _configured_machines(cfg: dict) -> list[dict]:
+    """Las vistas de máquina de la casa. Una casa guardada con la versión de una sola vista se lee como una."""
+    if cfg.get("machines"):
+        return list(cfg["machines"])
+    old = cfg.get("machine") or {}
+    return [{"id": "main", **old}] if (old.get("profile") or old.get("panel")) else []
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/machine_panel"})
 @websocket_api.async_response
 async def ws_machine_panel(hass, connection, msg):
-    """Diseño de la vista de máquina elegida (cualquier usuario) y, para el instalador, los diseños disponibles."""
+    """Vistas de máquina de la casa (cualquier usuario) y, para el instalador, los diseños disponibles."""
     data = hass.data.get(DOMAIN)
     if data is None:
         connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
         return
-    machine = data["config"].get("machine") or {}
-    pid, panel = machine.get("profile", ""), machine.get("panel")
-    if panel is None and pid:
-        try:
-            panel = (await hass.async_add_executor_job(profile.load, pid)).get("panel")
-        except profile.ProfileError as err:
-            _LOGGER.warning("Vista de máquina: %s", err)
+    views = []
+    for m in _configured_machines(data["config"]):
+        pid, panel = m.get("profile", ""), m.get("panel")
+        if panel is None and pid:
+            try:
+                panel = (await hass.async_add_executor_job(profile.load, pid)).get("panel")
+            except profile.ProfileError as err:
+                _LOGGER.warning("Vista de máquina: %s", err)
+        if panel is None:
+            continue
+        ppre = panel.get("prefix", "")
+        prefix = "" if ppre == "" else (m.get("prefix") or ppre)   # una vista de ids completos no lleva prefijo
+        views.append({"id": m["id"], "name": m.get("name") or panel.get("nav", ""), "profile": pid, "panel": panel, "prefix": prefix})
     available = await hass.async_add_executor_job(profile.panels) if connection.user.is_admin else []
-    ppre = (panel or {}).get("prefix", "")
-    prefix = "" if (panel is not None and ppre == "") else (machine.get("prefix") or ppre)   # una vista de ids completos no lleva prefijo
-    connection.send_result(msg["id"], {"profile": pid, "panel": panel, "prefix": prefix, "available": available})
+    first = views[0] if views else {"profile": "", "panel": None, "prefix": ""}
+    connection.send_result(msg["id"], {"views": views, "profile": first["profile"], "panel": first["panel"], "prefix": first["prefix"], "available": available})
+
+
+def _detect_machines(ids: list[str], taken: set[tuple[str, str]], wanted_profile: str) -> dict:
+    """Equipos conocidos que hay en la casa (por el prefijo de sus entidades) y, si se pide, los roles del cerebro."""
+    found = []
+    for item in profile.panels():
+        try:
+            panel = profile.load(item["id"])["panel"]
+        except (profile.ProfileError, KeyError):
+            continue
+        for hit in profile.detect_prefixes(profile.panel_items(panel), ids):
+            if hit["prefix"] and (item["id"], hit["prefix"]) not in taken:
+                found.append({"profile": item["id"], "name": item["name"], "nav": item["nav"], **hit})
+    found.sort(key=lambda x: (-x["found"] / max(x["total"], 1), x["name"]))
+    roles = []
+    if wanted_profile:
+        try:
+            roles = profile.detect_roles(profile.load(wanted_profile), ids)
+        except profile.ProfileError:
+            roles = []
+    return {"machines": found, "roles": roles}
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/machine_detect", vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$"))})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_machine_detect(hass, connection, msg):
+    """Busca en la casa los equipos que Casa Panel conoce, sin que el instalador escriba ningún prefijo."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    ids = list(hass.states.async_entity_ids())
+    taken = set()
+    for m in _configured_machines(data["config"]):
+        if m.get("profile"):
+            taken.add((m["profile"], m.get("prefix") or ""))
+    result = await hass.async_add_executor_job(_detect_machines, ids, taken, msg.get("profile", ""))
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/get_config"})

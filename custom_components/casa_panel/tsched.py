@@ -100,15 +100,19 @@ class Runner:
             return [("climate", "set_temperature", key)]
         return []
 
+    @staticmethod
+    def _now() -> dt.datetime:
+        return dt.datetime.now().astimezone()   # un solo sitio para el reloj: las pruebas lo sustituyen
+
     def config_changed(self, old: dict, new: dict):
         """El instalador guardó: los horarios activos nuevos o distintos se aplican una vez en el momento."""
         for key, e in (new or {}).items():
             if e.get("on") and (old or {}).get(key) != e:
                 self._pending.add(key)
-        self.hass.async_create_task(self.async_evaluate(dt.datetime.now().astimezone()))
+        self.hass.async_create_task(self.async_evaluate(self._now()))
 
     async def _tick(self, now):
-        await self.async_evaluate(dt.datetime.now().astimezone())
+        await self.async_evaluate(self._now())
 
     async def async_evaluate(self, local: dt.datetime, force: bool = False):
         sched = self._cfg().get("tsched", {}) or {}

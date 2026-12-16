@@ -82,6 +82,7 @@ async def _flow():
     calls.clear()
     # guardar un horario nuevo o distinto lo aplica al momento, aunque no haya cambiado de franja
     cfg["tsched"]["therm:t1"] = {**ENTRY, "comfort": 23}
+    r._now = lambda: at(22, 1)                    # el reloj de la prueba, no el de la máquina
     r.config_changed({"therm:t1": ENTRY, "climate.a": cfg["tsched"]["climate.a"]}, cfg["tsched"])
     await r.async_evaluate(at(22, 1)); 
     assert [c[2]["value"] for c in calls if c[0] == "number"] == [17.0], calls   # a las 22:01 toca ahorro
@@ -251,6 +252,78 @@ def test_a_custom_machine_view_is_validated_by_the_schema_and_served_without_a_p
     assert asyncio.run(run({"panel": pre}))["prefix"] == "mi_bomba"
     assert asyncio.run(run({"panel": pre, "prefix": "otra_casa"}))["prefix"] == "otra_casa"   # con prefijo, la casa puede poner el suyo
     assert asyncio.run(run({"profile": "haier_r290", "panel": pre}))["panel"]["nav"] == "Mi bomba"   # la vista propia manda sobre el perfil
+
+
+def _conn(admin=True):
+    class Conn:
+        def __init__(self): self.user = type("U", (), {"is_admin": admin})(); self.out = None
+        def send_result(self, _id, r): self.out = ("ok", r)
+        def send_error(self, _id, code, msg): self.out = ("error", code)
+    return Conn()
+
+
+def test_a_house_can_have_several_machine_views_and_old_ones_still_load():
+    import asyncio, inspect
+    from custom_components.casa_panel import ws_machine_panel, CONFIG_SCHEMA_WS, DOMAIN
+    from custom_components.casa_panel.const import DEFAULT_CONFIG
+    fn = inspect.unwrap(ws_machine_panel)
+
+    class Hass:
+        def __init__(self, cfg): self.data = {DOMAIN: {"config": cfg}}
+        async def async_add_executor_job(self, f, *a): return f(*a)
+
+    async def run(cfg, admin=False):
+        c = _conn(admin); await fn(Hass(cfg), c, {"id": 1}); return c.out
+
+    two = {"machines": [{"id": "m1", "profile": "haier_r290", "prefix": "haier_planta_0"}, {"id": "m2", "profile": "haier_r290", "prefix": "haier_planta_1", "name": "Planta 1"}]}
+    kind, r = asyncio.run(run(two))
+    assert kind == "ok" and [v["id"] for v in r["views"]] == ["m1", "m2"]
+    assert [v["prefix"] for v in r["views"]] == ["haier_planta_0", "haier_planta_1"] and r["views"][1]["name"] == "Planta 1" and r["views"][0]["name"] == "Aerotermia"
+    assert r["panel"]["nav"] == "Aerotermia" and r["prefix"] == "haier_planta_0"   # campos de la primera, para quien lea la forma antigua
+    # una casa guardada con una sola vista (formato antiguo) sigue sirviendo su vista
+    kind, r = asyncio.run(run({"machine": {"profile": "haier_r290", "prefix": "mi_haier"}}))
+    assert [v["id"] for v in r["views"]] == ["main"] and r["views"][0]["prefix"] == "mi_haier"
+    # una vista rota no tumba a las demás
+    kind, r = asyncio.run(run({"machines": [{"id": "a", "profile": "no_existe"}, {"id": "b", "profile": "haier_r290"}]}))
+    assert [v["id"] for v in r["views"]] == ["b"]
+    # el esquema: ids únicos, como mucho 6, y cada vista validada como las de un perfil
+    ok = CONFIG_SCHEMA_WS({**DEFAULT_CONFIG, **two}); assert len(ok["machines"]) == 2
+    import voluptuous as vol
+    for bad in ([{"id": "a"}, {"id": "a"}], [{"id": f"m{i}"} for i in range(7)], [{"id": "Mal Id"}], [{"id": "a", "panel": {"nav": "x"}}]):
+        try:
+            CONFIG_SCHEMA_WS({**DEFAULT_CONFIG, "machines": bad})
+        except vol.Invalid:
+            continue
+        raise AssertionError(f"vistas no válidas aceptadas: {bad!r}")
+
+
+def test_machine_detect_finds_known_machines_and_proposes_the_brain_roles():
+    import asyncio, inspect
+    from custom_components.casa_panel import ws_machine_detect, DOMAIN
+    from custom_components.casa_panel import profile as prof
+    fn = inspect.unwrap(ws_machine_detect)
+    ids = [e.replace("haier_r290_", "bomba_casa_") for spec in prof.load("haier_r290")["roles"].values() for e in [spec.get("example")] if e]
+    ids += [f"{i.split('.')[0]}.bomba_casa_{i.split('.', 1)[1]}" for i in prof.panel_items(prof.load("haier_r290")["panel"])[:20]] + ["light.salon"]
+
+    class States:
+        def async_entity_ids(self): return list(ids)
+
+    class Hass:
+        def __init__(self, cfg): self.data = {DOMAIN: {"config": cfg}} if cfg is not None else {}; self.states = States()
+        async def async_add_executor_job(self, f, *a): return f(*a)
+
+    async def run(cfg, msg, admin=True):
+        c = _conn(admin); await fn(Hass(cfg), c, {"id": 1, **msg}); return c.out
+
+    kind, r = asyncio.run(run({}, {"profile": "haier_r290"}))
+    assert kind == "ok" and r["machines"][0]["profile"] == "haier_r290" and r["machines"][0]["prefix"] == "bomba_casa" and r["machines"][0]["found"] >= 3
+    assert r["roles"][0]["prefix"] == "bomba_casa" and r["roles"][0]["roles"]["power"] == "switch.bomba_casa_on_off_control"
+    # lo que ya está añadido no se vuelve a proponer
+    kind, r = asyncio.run(run({"machines": [{"id": "m1", "profile": "haier_r290", "prefix": "bomba_casa"}]}, {}))
+    assert r["machines"] == [] and r["roles"] == []
+    # sin pedir el cerebro no se calculan los roles; un perfil que no existe no rompe nada
+    kind, r = asyncio.run(run({}, {"profile": "no_existe"})); assert kind == "ok" and r["roles"] == []
+    assert asyncio.run(run(None, {}))[0] == "error"
 
 
 if __name__ == "__main__":

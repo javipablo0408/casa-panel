@@ -167,6 +167,13 @@ function buildMachinePanel(items, deviceName) {
   const nav = String(deviceName || "Equipo").slice(0, 40) || "Equipo";
   return { panel: { nav, title: nav, prefix, header, metrics: [], sections }, skipped, total };
 }
+/** Color de un elemento según su valor: el primer tramo de `ranges` cuyo «to» alcanza el valor (el último, sin «to», vale para el resto). */
+function mpTone(item, state) {
+  const n = parseFloat(state), base = item.tone || "neutral";
+  if (!Array.isArray(item.ranges) || state === "" || state == null || !Number.isFinite(n)) return base;
+  for (const r of item.ranges) if (r.to === undefined || n <= r.to) return r.tone;
+  return base;
+}
 /*MPGEN-END*/
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -292,7 +299,7 @@ option{background:#1a1c20;color:#f7f8fa}
 .dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:var(--warm)}.dot.ok{background:var(--green)}.dot.opt{background:rgba(255,255,255,.25)}
 .inst h2:first-of-type{margin-top:0}
 .hback{position:absolute;inset:0;z-index:30;overflow:auto;background:rgba(6,8,11,.72);backdrop-filter:blur(6px);padding:18px 14px}
-.mgsec{padding:12px 0;border-top:1px solid var(--b)}.mgit{display:flex;align-items:center;gap:6px;margin:4px 0}.mgit input{flex:1;min-width:0}.mgtype{font-size:11px;width:54px}
+.mgsec{padding:12px 0;border-top:1px solid var(--b)}.mgit{display:flex;align-items:center;gap:6px;margin:4px 0}.mgit input{flex:1;min-width:0}.mgit input.mgrange{flex:0 0 120px}.mgtype{font-size:11px;width:54px}
 .mhead{display:flex;align-items:center;gap:14px;padding:16px 20px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass)}
 .mdot{width:14px;height:14px;border-radius:50%;background:#555;flex:none}.mdot.on{background:#4fd18b;box-shadow:0 0 12px #4fd18b99}
 .mtitle{font-size:18px;font-weight:500}.mchip{padding:4px 12px;border:1px solid var(--b);border-radius:8px;background:rgba(255,255,255,.05);font-size:13px}
@@ -425,8 +432,15 @@ class CasaPanel extends HTMLElement {
     this._loadMachine();
   }
   async _loadMachine() {
-    try { this._mp = await this._hass.callWS({ type: "casa_panel/machine_panel" }); } catch (_) { this._mp = null; }
+    try { const r = await this._hass.callWS({ type: "casa_panel/machine_panel" }); this._mpData = r; this._views = r.views || []; } catch (_) { this._mpData = null; this._views = []; }
+    this._mpUse(this._mpCur);
     this._render();
+  }
+  /** Deja como vista actual la de ese id (la primera si no existe), para que el resto de métodos la lean de this._mp. */
+  _mpUse(id) {
+    const av = (this._mpData && this._mpData.available) || [], v = (this._views || []).find((x) => x.id === id);
+    this._mpCur = v ? v.id : null;
+    this._mp = v ? { ...v, available: av } : { panel: null, profile: "", prefix: "", available: av };
   }
 
   /* ---------- datos ---------- */
@@ -566,7 +580,7 @@ class CasaPanel extends HTMLElement {
   }
   _signature() {
     if (this._view === "instalador") return null;
-    if (this._view === "maquina") return this._mpSignature();
+    if (this._view.startsWith("maquina:")) { this._mpUse(this._view.slice(8)); return this._mpSignature(); }
     return this._entitiesForView().map((e) => {
       const a = e.st.attributes;
       return `${e.id}|${e.st.state}|${a.brightness}|${a.temperature}|${a.current_temperature}|${a.current_position}|${a.hvac_action}`;
@@ -574,7 +588,7 @@ class CasaPanel extends HTMLElement {
   }
   _maybeRender() {
     if (!this._cfg || this._busy || this._hist || this._ts) return;
-    if (this._view === "maquina" && this.shadowRoot.activeElement && this.shadowRoot.activeElement.classList.contains("mnum")) return;
+    if (this._view.startsWith("maquina:") && this.shadowRoot.activeElement && this.shadowRoot.activeElement.classList.contains("mnum")) return;
     const s = this._signature();
     if (s === null || s === this._sig) return;
     this._render();
@@ -587,14 +601,16 @@ class CasaPanel extends HTMLElement {
     const all = this._visible();
     const defs = this._catDefs();
     const cats = this._catOrder().filter((k) => all.some((e) => e.cat === k));
-    const mpOk = this._mpActive();
-    if (this._view !== "inicio" && this._view !== "instalador" && !(this._view === "maquina" && mpOk) && !cats.includes(this._view)) this._view = "inicio";
+    const mviews = (this._views || []).filter((v) => this._mpActive(v));
+    const curView = this._view.startsWith("maquina:") ? mviews.find((v) => v.id === this._view.slice(8)) : null;
+    if (curView) this._mpUse(curView.id);
+    if (this._view !== "inicio" && this._view !== "instalador" && !curView && !cats.includes(this._view)) this._view = "inicio";
     this._navOpen ??= this._wide();
     const roomNames = [...new Set(all.filter((e) => e.area).map((e) => e.area))].sort((x, y) => x.localeCompare(y, "es"));
     const item = (act, attrs, icon, label, on) => `<button class="ni ${on ? "on" : ""}" data-act="${act}" ${attrs}>${icon ? `<span class="ic">${ico(icon)}</span>` : ""}${label}</button>`;
     const side = item("nav", 'data-v="inicio"', "home", "Inicio", this._view === "inicio" && this._room === null) +
       cats.map((k) => item("nav", `data-v="${k}"`, defs[k].icon, esc(defs[k].label), this._view === k)).join("") +
-      (mpOk ? item("nav", 'data-v="maquina"', "temp", esc(this._mp.panel.nav), this._view === "maquina") : "") +
+      mviews.map((v) => item("nav", `data-v="maquina:${esc(v.id)}"`, "temp", esc(v.name || v.panel.nav), this._view === `maquina:${v.id}`)).join("") +
       (roomNames.length ? `<div class="sec">Estancias</div>` + roomNames.map((n) => item("room", `data-r="${esc(n)}"`, "", esc(n), this._view === "inicio" && this._room === n)).join("") : "") +
       (this._admin ? `<div class="sec">Ajustes</div>` + item("nav", 'data-v="instalador"', "tool", "Instalador", this._view === "instalador") : "");
     let body, hero;
@@ -602,9 +618,9 @@ class CasaPanel extends HTMLElement {
     if (this._view === "instalador") {
       body = this._renderInstaller();
       hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>Instalador</h1><p>${esc((INSTALL_TABS[this._itab] || INSTALL_TABS.resumen).desc)}</p></div>`;
-    } else if (this._view === "maquina" && mpOk) {
+    } else if (curView) {
       body = this._renderMachine();
-      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>${esc(this._mp.panel.nav)}</h1><p>${esc(this._mp.panel.title)}</p></div>`;
+      hero = back("nav", 'data-v="inicio"') + `<div class="hero"><h1>${esc(curView.name || curView.panel.nav)}</h1><p>${esc(curView.panel.title)}</p></div>`;
     } else if (this._view === "inicio" && this._room !== null) {
       body = this._renderRoom(all.filter((e) => (e.area || "Sin asignar") === this._room));
       hero = back("room", 'data-r=""') + `<div class="hero"><h1>${esc(this._room)}</h1><p>Estancia</p></div>`;
@@ -1104,6 +1120,17 @@ class CasaPanel extends HTMLElement {
       <button class="btn pri" data-act="htreload">Recargar los valores actuales</button></div>`;
   }
   _htTabLive() { return `<div class="htlive">${this._htLiveHtml()}</div>`; }
+  async _htDetectRoles() {
+    const S = this._htS; if (!S || !S.cfg.profile) return;
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/machine_detect", profile: S.cfg.profile }), best = (r.roles || [])[0];
+      if (!best) { this._flash("No he encontrado esta máquina en la casa"); return; }
+      let n = 0; for (const [role, eid] of Object.entries(best.roles)) if (!S.cfg.roles[role]) { S.cfg.roles[role] = eid; n++; }
+      S.dirty = true; this._htRefresh(true);
+      const miss = best.missing.map((k) => (S.st.roles[k] || {}).label || k);
+      this._flash(n ? `${n} entidades enlazadas${miss.length ? `; faltan: ${miss.join(", ")}` : ""}. Revísalas y guarda` : "Ya estaba todo enlazado");
+    } catch (_) { this._flash("No se pudo buscar la máquina"); }
+  }
   _htTabMachine(prof) {
     const S = this._htS, st = S.st, cfg = S.cfg;
     const roleRows = prof ? Object.entries(prof.roles).map(([r, m]) => `<label class="htf"><span>${esc(st.roles[r].label)}${m.optional ? ' <small class="muted">(opcional)</small>' : ""}</span>
@@ -1111,6 +1138,7 @@ class CasaPanel extends HTMLElement {
     return `<div class="card">
         <label class="htf"><span>Perfil de máquina</span><select data-act="htprofile"><option value="">Elige un perfil…</option>${st.profiles.map((p) => `<option value="${esc(p.id)}" ${p.id === cfg.profile ? "selected" : ""}>${esc(p.name)} · ${p.status === "verified" ? "verificado" : "teórico"}</option>`).join("")}</select></label>
         ${prof && prof.status !== "verified" ? `<p class="warn" style="margin:8px 0 0">Este perfil es teórico: no está comprobado en ninguna instalación real. Confirma sus límites con la ficha técnica de la máquina. ${esc(prof.notes || "")}</p>` : ""}
+        ${prof ? `<div class="row" style="gap:8px;margin:10px 0 0"><button class="btn sm" data-act="htdetect">Detectar entidades</button><span class="muted">Busca la máquina por los nombres de sus entidades y rellena las que estén vacías.</span></div>` : ""}
         ${prof ? `<p class="muted" style="margin:10px 0 6px">Entidades de la máquina. Escribe para buscar; los campos opcionales pueden quedar vacíos y el cerebro se adapta a lo que haya.</p><div class="htgrid">${roleRows}</div>` : `<p class="muted" style="margin:8px 0 0">Elige un perfil para enlazar las entidades de la máquina.</p>`}</div>`;
   }
   _htTabZones() {
@@ -1218,17 +1246,20 @@ class CasaPanel extends HTMLElement {
       ${list}${det}<button class="btn" data-act="tdetect">Detectar termostatos</button>`;
   }
   /* ---------- vista de máquina (aerotermia…) guiada por el perfil ---------- */
-  _mpId(e) { if (!this._mp.prefix) return e; const i = e.indexOf("."); return `${e.slice(0, i)}.${this._mp.prefix}_${e.slice(i + 1)}`; }
-  _mpAll() {
-    const P = this._mp && this._mp.panel; if (!P) return [];
+  _mpIdOf(e, pre) { if (!pre) return e; const i = e.indexOf("."); return `${e.slice(0, i)}.${pre}_${e.slice(i + 1)}`; }
+  _mpId(e) { return this._mpIdOf(e, this._mp.prefix); }
+  _mpAllOf(P) {
+    if (!P) return [];
     return [...Object.values(P.header || {}), ...(P.metrics || []).map((m) => m.e), ...P.sections.flatMap((x) => x.items.map((i) => i.e))];
   }
-  _mpActive() {
-    if (!this._mp || !this._mp.panel || !this._hass) return false;
-    const st = this._hass.states; let n = 0;
-    for (const e of this._mpAll()) if (st[this._mpId(e)] && ++n >= 3) return true;
-    return false;
+  _mpAll() { return this._mpAllOf(this._mp && this._mp.panel); }
+  /** Cuántas de las entidades de una vista existen en esta casa. */
+  _mpFound(v) {
+    if (!v || !v.panel || !this._hass) return { n: 0, total: 0 };
+    const st = this._hass.states, all = this._mpAllOf(v.panel);
+    return { n: all.filter((e) => st[this._mpIdOf(e, v.prefix)]).length, total: all.length };
   }
+  _mpActive(v) { return this._mpFound(v).n >= 3; }
   _mpSignature() { const st = this._hass.states; return this._mpAll().map((e) => { const s = st[this._mpId(e)]; return s ? s.state : "-"; }).join("|"); }
   _mpVal(item) {
     const s = this._hass.states[this._mpId(item.e)];
@@ -1240,7 +1271,7 @@ class CasaPanel extends HTMLElement {
   _mpTile(it) {
     const v = this._mpVal(it), id = this._mpId(it.e), u = it.unit ?? (v.s && v.s.attributes.unit_of_measurement) ?? "";
     return `<div class="mtile" data-act="mhist" data-id="${esc(id)}" data-n="${esc(it.label)}" role="button" tabindex="0"><div class="mlab">${esc(it.label)}</div>
-      <div class="mval ${esc(it.tone || "neutral")} ${it.type === "text" ? "txt" : ""}">${esc(v.text)}${v.ok && u && it.type !== "text" ? `<small>${esc(u)}</small>` : ""}</div></div>`;
+      <div class="mval ${esc(mpTone(it, v.ok && v.s ? v.s.state : ""))} ${it.type === "text" ? "txt" : ""}">${esc(v.text)}${v.ok && u && it.type !== "text" ? `<small>${esc(u)}</small>` : ""}</div></div>`;
   }
   _mpItem(it) {
     const id = this._mpId(it.e), s = this._hass.states[id], a = (s && s.attributes) || {}, na = !s || s.state === "unavailable";
@@ -1317,7 +1348,9 @@ class CasaPanel extends HTMLElement {
         <button class="btn sm" data-act="mgsdel" data-s="${si}">Quitar sección</button></div>
       ${sec.items.map((it, ii) => `<div class="mgit"><input data-act="mgilabel" data-s="${si}" data-i="${ii}" value="${esc(it.label)}" maxlength="60" aria-label="Nombre">
         <span class="muted mgtype">${esc(it.type)}</span>
-        ${it.type === "metric" ? `<select data-act="mgitone" data-s="${si}" data-i="${ii}" aria-label="Color">${TONES.map(([v, l]) => `<option value="${v}" ${v === (it.tone || "neutral") ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+        ${it.type === "metric" ? `<select data-act="mgitone" data-s="${si}" data-i="${ii}" aria-label="Color">${TONES.map(([v, l]) => `<option value="${v}" ${v === (it.tone || "neutral") ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <input class="mgrange" type="number" step="any" data-act="mgirfrom" data-s="${si}" data-i="${ii}" placeholder="por encima de…" value="${it.ranges && it.ranges[0] && it.ranges[0].to !== undefined ? it.ranges[0].to : ""}" aria-label="Cambiar de color por encima de este valor">
+          <select data-act="mgirtone" data-s="${si}" data-i="${ii}" aria-label="Color por encima del umbral">${TONES.map(([v, l]) => `<option value="${v}" ${v === ((it.ranges && it.ranges[1] && it.ranges[1].tone) || "warm") ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
         <button class="btn sm" data-act="mgimove" data-s="${si}" data-i="${ii}" data-d="-1" aria-label="Subir">↑</button><button class="btn sm" data-act="mgimove" data-s="${si}" data-i="${ii}" data-d="1" aria-label="Bajar">↓</button>
         <button class="btn sm" data-act="mgidel" data-s="${si}" data-i="${ii}" aria-label="Quitar">×</button></div>`).join("")}</div>`).join("");
     const total = P.sections.reduce((n, x) => n + x.items.length, 0);
@@ -1331,8 +1364,11 @@ class CasaPanel extends HTMLElement {
     const G = this._mg; if (!G) return;
     G.panel.sections = G.panel.sections.filter((x) => x.items.length);
     if (!G.panel.sections.length) { this._flash("La vista no tiene ningún elemento"); return; }
-    const d = this._draft; d.machine = { profile: "", panel: G.panel, ...(G.panel.prefix ? { prefix: G.panel.prefix } : {}) };
-    this._mg = null; this._markDirty(); this._render(); this._flash("Vista añadida: pulsa Guardar cambios");
+    const vs = this._mpDraftViews(this._draft), cur = G.editId && vs.find((x) => x.id === G.editId);
+    if (cur) { cur.panel = G.panel; if (G.panel.prefix) cur.prefix = G.panel.prefix; }
+    else if (vs.length >= 6) { this._flash("Una casa admite hasta 6 vistas de máquina"); return; }
+    else vs.push({ id: this._mpNewId(vs), profile: "", panel: G.panel, ...(G.panel.prefix ? { prefix: G.panel.prefix } : {}) });
+    this._mg = null; this._markDirty(); this._render(); this._flash(cur ? "Vista actualizada: pulsa Guardar cambios" : "Vista añadida: pulsa Guardar cambios");
   }
   _mgExport() {
     const G = this._mg; if (!G) return;
@@ -1351,19 +1387,51 @@ class CasaPanel extends HTMLElement {
     } catch { this._flash("Ese archivo no es un perfil de vista válido"); }
     input.value = "";
   }
+  /** Las vistas de máquina del borrador. Una casa guardada con una sola vista (formato antiguo) pasa a la lista. */
+  _mpDraftViews(d) {
+    const old = d.machine || {};
+    if (!Array.isArray(d.machines)) d.machines = [];
+    if (!d.machines.length && (old.profile || old.panel)) d.machines = [{ id: "main", ...old }];
+    d.machine = {};
+    return d.machines;
+  }
+  _mpNewId(vs) { let n = 1; while (vs.some((x) => x.id === `m${n}`)) n++; return `m${n}`; }
+  async _mpDetect() {
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/machine_detect" }), have = this._mpDraftViews(this._draft);
+      this._mpDet = (r.machines || []).filter((x) => !have.some((m) => m.profile === x.profile && (m.prefix || "") === x.prefix));
+    } catch (_) { this._mpDet = null; this._flash("No se pudo buscar equipos"); }
+    this._render();
+  }
   _mpSetupHtml(d) {
-    const M = d.machine || {}, A = (this._mp && this._mp.available) || [], sel = A.find((x) => x.id === M.profile);
-    const found = this._mp && this._mp.panel && (M.profile === this._mp.profile) ? this._mpAll().filter((e) => this._hass.states[this._mpId(e)]).length : null;
-    const total = this._mp && this._mp.panel ? this._mpAll().length : 0;
-    return `<h2>Vista de máquina</h2>
-      <div class="card"><p class="muted" style="margin:0 0 10px">Una página con todas las lecturas y controles de un equipo (aerotermia, etc.), con el diseño de su perfil. Se encuentra sola por el prefijo de sus entidades.</p>
-        <label class="fld">Equipo<select data-act="mprofile"><option value="">Ninguno</option>${M.panel ? `<option value="__custom" selected>Vista propia (${esc(M.panel.nav)})</option>` : ""}${A.map((x) => `<option value="${esc(x.id)}" ${x.id === M.profile && !M.panel ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
-        <label class="fld">Prefijo de sus entidades<input data-act="mprefix" value="${esc(M.prefix || "")}" placeholder="${esc(sel ? sel.prefix : "p. ej. haier_r290")}" maxlength="60" ${M.panel && M.panel.prefix === "" ? "disabled" : ""}></label>
-        <p class="muted" style="margin:6px 0 0">${found != null ? `Con el prefijo guardado se encuentran ${found} de ${total} entidades.${found < 3 ? " Con menos de 3 la vista no aparece: revisa el prefijo (el nombre del dispositivo ESPHome)." : ""}` : "Guarda los cambios para ver cuántas entidades se encuentran."}</p></div>
-      ${this._mg ? this._mpEditorHtml() : `<div class="card"><p class="muted" style="margin:0 0 10px">¿Otra máquina? Genera su vista desde un dispositivo de Home Assistant: agrupa sus entidades por tipo y luego la ajustas.</p>
+    const views = this._mpDraftViews(d), A = (this._mpData && this._mpData.available) || [], det = this._mpDet;
+    const rows = views.map((m) => {
+      const prof = A.find((x) => x.id === m.profile), panel = m.panel || null;
+      const served = (this._views || []).find((v) => v.id === m.id && v.profile === (m.profile || "") && v.prefix === (m.prefix || (panel ? panel.prefix : prof ? prof.prefix : "")));
+      const f = served ? this._mpFound(served) : null;
+      return `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap">
+        <input data-act="mvname" data-id="${esc(m.id)}" value="${esc(m.name || "")}" placeholder="${esc(panel ? panel.nav : prof ? prof.nav : "Nombre en el menú")}" maxlength="40" aria-label="Nombre en el menú">
+        <span class="muted">${esc(prof ? prof.name : panel ? "Vista propia" : m.profile || "")}</span>
+        <input data-act="mvprefix" data-id="${esc(m.id)}" value="${esc(m.prefix || "")}" placeholder="${esc(panel ? panel.prefix : prof ? prof.prefix : "prefijo")}" maxlength="60" aria-label="Prefijo de sus entidades" ${panel && panel.prefix === "" ? "disabled" : ""}>
+        <span class="sp"></span>
+        ${panel ? `<button class="btn sm" data-act="mgedit" data-id="${esc(m.id)}">Editar</button>` : ""}
+        <button class="btn sm" data-act="mvdel" data-id="${esc(m.id)}">Quitar</button></div>
+        <p class="muted" style="margin:8px 0 0">${f ? `Se encuentran ${f.n} de ${f.total} entidades.${f.n < 3 ? " Con menos de 3 la vista no aparece: revisa el prefijo." : ""}` : "Guarda los cambios para ver cuántas entidades se encuentran."}</p></div>`;
+    }).join("");
+    const found = det === null || det === undefined ? "" : det.length
+      ? `<div class="card" style="margin-top:10px"><p class="muted" style="margin:0 0 8px">Equipos encontrados en esta casa:</p>${det.map((x) => `<div class="row" style="gap:8px;margin-bottom:6px"><span>${esc(x.name)}</span><span class="muted">prefijo «${esc(x.prefix)}» · ${x.found} de ${x.total} entidades</span><span class="sp"></span>
+          <button class="btn sm" data-act="mvadd" data-p="${esc(x.profile)}" data-x="${esc(x.prefix)}">Añadir</button></div>`).join("")}</div>`
+      : `<p class="muted" style="margin:10px 0 0">No he encontrado ningún equipo conocido (o ya están todos añadidos). Si el tuyo no está, genera su vista desde un dispositivo, más abajo.</p>`;
+    return `<h2>Vistas de máquina</h2>
+      <p class="muted" style="margin:0 0 10px">Una página por equipo (aerotermia, etc.) con todas sus lecturas y controles. Cada casa puede tener hasta 6, cada una con su prefijo.</p>
+      ${rows || `<p class="muted">Todavía no hay ninguna.</p>`}
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn" data-act="mvdetect">Detectar equipos</button>
+        <select data-act="mvprof" aria-label="Equipo"><option value="">Añadir a mano…</option>${A.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select>
+        <input data-act="mvpre" placeholder="prefijo (opcional)" maxlength="60" aria-label="Prefijo"><button class="btn" data-act="mvaddm">Añadir</button></div>
+      ${found}
+      ${this._mg ? this._mpEditorHtml() : `<div class="card" style="margin-top:10px"><p class="muted" style="margin:0 0 10px">¿Otra máquina? Genera su vista desde un dispositivo de Home Assistant: agrupa sus entidades por tipo y luego la ajustas.</p>
         <div class="row" style="gap:8px;flex-wrap:wrap"><select data-act="mgdev" aria-label="Dispositivo"><option value="">Elige un dispositivo…</option>${this._mpDevices().map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (${x.n})</option>`).join("")}</select>
           <button class="btn" data-act="mggen">Generar vista</button>
-          ${M.panel ? `<button class="btn" data-act="mgedit">Editar la vista propia</button>` : ""}
           <label class="btn">Importar perfil<input type="file" accept="application/json,.json" hidden data-act="mgfile"></label></div></div>`}`;
   }
   /* ---------- programación horaria de cada termostato ---------- */
@@ -2167,7 +2235,18 @@ class CasaPanel extends HTMLElement {
       case "hclose": this._closeHist(); break;
       case "hbg": if (e.target === t) this._closeHist(); break;
       case "mggen": { const v = this.shadowRoot.querySelector('[data-act="mgdev"]').value; if (!v) { this._flash("Elige primero un dispositivo"); break; } this._mpGenerate(v); break; }
-      case "mgedit": { const m = (this._draft.machine || {}).panel; if (m) { this._mg = { panel: JSON.parse(JSON.stringify(m)), skipped: 0, name: m.nav, from: "saved" }; this._render(); } break; }
+      case "mgedit": { const v = this._mpDraftViews(this._draft).find((x) => x.id === t.dataset.id); if (v && v.panel) { this._mg = { panel: JSON.parse(JSON.stringify(v.panel)), skipped: 0, name: v.panel.nav, from: "saved", editId: v.id }; this._render(); } break; }
+      case "mvdetect": this._mpDetect(); break;
+      case "htdetect": this._htDetectRoles(); break;
+      case "mvdel": { const d = this._draft, vs = this._mpDraftViews(d); d.machines = vs.filter((x) => x.id !== t.dataset.id); this._markDirty(); this._render(); break; }
+      case "mvadd": case "mvaddm": {
+        const vs = this._mpDraftViews(this._draft); let profile = t.dataset.p, prefix = t.dataset.x;
+        if (act === "mvaddm") { profile = this.shadowRoot.querySelector('[data-act="mvprof"]').value; prefix = this.shadowRoot.querySelector('[data-act="mvpre"]').value.trim().toLowerCase().replace(/[^a-z0-9_]/g, ""); if (!profile) { this._flash("Elige primero un equipo"); break; } }
+        if (vs.length >= 6) { this._flash("Una casa admite hasta 6 vistas de máquina"); break; }
+        vs.push({ id: this._mpNewId(vs), profile, ...(prefix ? { prefix } : {}) });
+        this._mpDet = (this._mpDet || []).filter((x) => !(x.profile === profile && x.prefix === prefix));
+        this._markDirty(); this._render(); this._flash("Vista añadida: pulsa Guardar cambios"); break;
+      }
       case "mguse": this._mgSave(); break;
       case "mgexport": this._mgExport(); break;
       case "mgdiscard": this._mg = null; this._render(); break;
@@ -2292,9 +2371,14 @@ class CasaPanel extends HTMLElement {
     else if (act === "mgstitle") { this._mg.panel.sections[+t.dataset.s].title = t.value.trim().slice(0, 40) || "Sección"; }
     else if (act === "mgscols") { this._mg.panel.sections[+t.dataset.s].cols = +t.value; }
     else if (act === "mgilabel") { this._mg.panel.sections[+t.dataset.s].items[+t.dataset.i].label = t.value.trim().slice(0, 60) || "Sin nombre"; }
-    else if (act === "mgitone") { this._mg.panel.sections[+t.dataset.s].items[+t.dataset.i].tone = t.value; }
-    else if (act === "mprofile") { const d = this._draft; if (t.value === "__custom") return; d.machine = { ...(d.machine || {}), profile: t.value }; delete d.machine.panel; if (!t.value) delete d.machine.prefix; this._markDirty(); }
-    else if (act === "mprefix") { const d = this._draft; d.machine = { ...(d.machine || {}) }; const v = t.value.trim().toLowerCase().replace(/[^a-z0-9_]/g, ""); if (v) d.machine.prefix = v; else delete d.machine.prefix; this._markDirty(); }
+    else if (act === "mgitone") { const it = this._mg.panel.sections[+t.dataset.s].items[+t.dataset.i]; it.tone = t.value; if (it.ranges) it.ranges[0].tone = t.value; }
+    else if (act === "mgirfrom" || act === "mgirtone") {
+      const it = this._mg.panel.sections[+t.dataset.s].items[+t.dataset.i], row = t.closest(".mgit");
+      const from = row.querySelector('[data-act="mgirfrom"]').value, tone = row.querySelector('[data-act="mgirtone"]').value;
+      if (from === "" || !Number.isFinite(+from)) delete it.ranges; else it.ranges = [{ to: +from, tone: it.tone || "neutral" }, { tone }];
+    }
+    else if (act === "mvname") { const v = this._mpDraftViews(this._draft).find((x) => x.id === t.dataset.id); if (v) { const n = t.value.trim().slice(0, 40); if (n) v.name = n; else delete v.name; this._markDirty(); } }
+    else if (act === "mvprefix") { const v = this._mpDraftViews(this._draft).find((x) => x.id === t.dataset.id); if (v) { const x = t.value.trim().toLowerCase().replace(/[^a-z0-9_]/g, ""); if (x) v.prefix = x; else delete v.prefix; this._markDirty(); } }
     else if (act === "selopt") { this._busy = false; this._svc(id.split(".")[0], "select_option", { entity_id: id, option: t.value }); }
     else if (act === "pos") { this._busy = false; this._svc("cover", "set_cover_position", { entity_id: id, position: +t.value }); }
     else if (act === "bgfile") this._uploadBg(t);

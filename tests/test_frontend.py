@@ -102,6 +102,29 @@ def test_machine_generator_falls_back_to_full_ids_when_nothing_is_shared():
     assert _run_generator([_item("light.sala", "Sala")], "Nada")["total"] == 0                 # nada que mostrar
 
 
+def test_color_by_value_picks_the_first_range_that_reaches_the_value():
+    """mpTone, la función pura que elige el color de una tarjeta según su valor, con los mismos tramos que valida el servidor."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    src = _source()
+    a, b = src.index("/*MPGEN-START*/"), src.index("/*MPGEN-END*/")
+    ranges = [{"to": 40, "tone": "blue"}, {"to": 60, "tone": "accent"}, {"tone": "warm"}]
+    cases = [("10", "blue"), ("40", "blue"), ("40.1", "accent"), ("60", "accent"), ("60.5", "warm"), ("999", "warm"), ("-5", "blue"),
+             ("unavailable", "neutral"), ("unknown", "neutral"), ("", "neutral"), (None, "neutral"), ("on", "neutral")]
+    code = src[a:b] + f"""
+const item = {json.dumps({"tone": "neutral", "ranges": ranges})}, plain = {json.dumps({"tone": "warm"})};
+const got = {json.dumps([c[0] for c in cases])}.map((v) => mpTone(item, v));
+console.log(JSON.stringify({{got, plain: mpTone(plain, "50"), closed: mpTone({{tone: "accent", ranges: [{{to: 10, tone: "blue"}}]}}, "11")}}));"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:500]
+    r = json.loads(out.stdout.decode("utf-8"))
+    assert r["got"] == [c[1] for c in cases], r
+    assert r["plain"] == "warm"          # sin tramos manda el color fijo del elemento
+    assert r["closed"] == "accent"       # por encima de un último tramo con «to» vuelve al color base
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

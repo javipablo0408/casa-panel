@@ -184,6 +184,29 @@ PANEL_TONES = ("neutral", "warm", "blue", "accent")
 _PANEL_ENTITY_RE = re.compile(r"^(sensor|binary_sensor|number|select|switch)\.[a-z0-9_]{1,80}$")
 
 
+def _panel_ranges(ranges: Any, where: str) -> None:
+    """Color según el valor: [{"to": 40, "tone": "blue"}, {"to": 60, "tone": "accent"}, {"tone": "warm"}].
+
+    Cada tramo vale hasta su «to» (incluido); el último puede no llevarlo y vale para el resto.
+    """
+    if not isinstance(ranges, list) or not 1 <= len(ranges) <= 6:
+        raise ProfileError(f"{where}: ranges debe ser una lista de 1 a 6 tramos")
+    last = -math.inf
+    for i, r in enumerate(ranges):
+        if not isinstance(r, dict) or set(r) - {"to", "tone"} or r.get("tone") not in PANEL_TONES:
+            raise ProfileError(f"{where}.ranges[{i}]: necesita tone ({', '.join(PANEL_TONES)}) y, salvo el último, to")
+        if "to" not in r:
+            if i != len(ranges) - 1:
+                raise ProfileError(f"{where}.ranges[{i}]: solo el último tramo puede no tener «to»")
+            continue
+        to = r["to"]
+        if isinstance(to, bool) or not isinstance(to, (int, float)) or not math.isfinite(to) or not -1000 <= to <= 100000:
+            raise ProfileError(f"{where}.ranges[{i}].to: debe ser un número")
+        if to <= last:
+            raise ProfileError(f"{where}.ranges[{i}].to: los tramos van de menor a mayor")
+        last = to
+
+
 def _panel_item(item: Any, where: str) -> None:
     if not isinstance(item, dict):
         raise ProfileError(f"{where}: cada elemento debe ser un objeto")
@@ -200,6 +223,8 @@ def _panel_item(item: Any, where: str) -> None:
         raise ProfileError(f"{where}: label no válido")
     if item.get("tone", "neutral") not in PANEL_TONES:
         raise ProfileError(f"{where}: tone debe ser uno de {', '.join(PANEL_TONES)}")
+    if "ranges" in item:
+        _panel_ranges(item["ranges"], where)
     if "dec" in item and (isinstance(item["dec"], bool) or not isinstance(item["dec"], int) or not 0 <= item["dec"] <= 3):
         raise ProfileError(f"{where}: dec debe ser un entero de 0 a 3")
     if t == "choice":
@@ -253,6 +278,91 @@ def panels(directory: Path = PROFILES_DIR) -> list[dict[str, str]]:
         except (OSError, json.JSONDecodeError, ProfileError, KeyError):
             continue
     return out
+
+
+def _suffix_hits(suffixes: dict[str, set[str]], entity_ids: Any) -> dict[str, dict[str, str]]:
+    """Por cada prefijo posible, qué «dominio.sufijo» existen: {prefijo: {dominio.sufijo: entity_id}}.
+
+    Una entidad `dominio.<prefijo>_<sufijo>` cuenta para ese prefijo; el prefijo es lo que sobra delante.
+    """
+    hits: dict[str, dict[str, str]] = {}
+    for eid in entity_ids:
+        if not isinstance(eid, str) or "." not in eid:
+            continue
+        dom, obj = eid.split(".", 1)
+        for suf in suffixes.get(dom, ()):
+            if obj == suf:
+                hits.setdefault("", {})[f"{dom}.{suf}"] = eid
+            elif obj.endswith("_" + suf) and len(obj) > len(suf) + 1:
+                hits.setdefault(obj[: -len(suf) - 1], {})[f"{dom}.{suf}"] = eid
+    return hits
+
+
+def detect_prefixes(items: list[str], entity_ids: Any, min_found: int = 3) -> list[dict[str, Any]]:
+    """Prefijos con los que existen al menos `min_found` de las entidades de una vista, de más a menos.
+
+    `items` son los «dominio.sufijo» de la vista (sin el prefijo). Sirve para encontrar solo un equipo
+    cuyas entidades se llaman como las del perfil, aunque lleven otro prefijo en esta casa.
+    """
+    suffixes: dict[str, set[str]] = {}
+    for it in items:
+        dom, _, suf = it.partition(".")
+        suffixes.setdefault(dom, set()).add(suf)
+    total = len(set(items))
+    out = [{"prefix": pre, "found": len(h), "total": total} for pre, h in _suffix_hits(suffixes, entity_ids).items() if len(h) >= min_found]
+    return sorted(out, key=lambda x: (-x["found"], x["prefix"]))
+
+
+def panel_items(panel: dict[str, Any]) -> list[str]:
+    """Todas las entidades («dominio.sufijo») que usa una vista de máquina, sin repetir y en orden."""
+    seen: dict[str, None] = {}
+    for e in [*panel.get("header", {}).values(), *(m["e"] for m in panel.get("metrics", [])), *(i["e"] for s in panel["sections"] for i in s["items"])]:
+        seen.setdefault(e, None)
+    return list(seen)
+
+
+def _role_prefix(prof: dict[str, Any]) -> str:
+    """Prefijo con el que el perfil escribe sus entidades de ejemplo (el de su vista, o el común a los ejemplos)."""
+    ex = [spec["example"].split(".", 1)[1] for spec in prof.get("roles", {}).values() if spec.get("example")]
+    pre = (prof.get("panel") or {}).get("prefix") or ""
+    if pre and all(e.startswith(pre + "_") for e in ex):
+        return pre
+    if not ex:
+        return ""
+    parts = [e.split("_") for e in ex]
+    common = []
+    for toks in zip(*parts):
+        if len(set(toks)) != 1:
+            break
+        common.append(toks[0])
+    return "_".join(common) if len(ex) > 1 else ""
+
+
+def detect_roles(prof: dict[str, Any], entity_ids: Any) -> list[dict[str, Any]]:
+    """Propone los roles del cerebro a partir de las entidades que existen, mejor candidato primero.
+
+    Parte de los ejemplos del perfil: el sufijo de cada uno (lo que sigue a su prefijo) se busca con cualquier
+    otro prefijo. Solo propone prefijos donde aparece el rol obligatorio (marcha y paro).
+    """
+    base = _role_prefix(prof)
+    suffixes: dict[str, set[str]] = {}
+    want: dict[str, str] = {}   # dominio.sufijo → rol
+    for role, spec in prof.get("roles", {}).items():
+        ex = spec.get("example")
+        if not ex:
+            continue
+        dom, obj = ex.split(".", 1)
+        suf = obj[len(base) + 1:] if base and obj.startswith(base + "_") else obj
+        suffixes.setdefault(dom, set()).add(suf)
+        want[f"{dom}.{suf}"] = role
+    out = []
+    for pre, hit in _suffix_hits(suffixes, entity_ids).items():
+        roles = {want[k]: eid for k, eid in hit.items() if k in want}
+        if "power" not in roles:
+            continue
+        missing = [r for r, spec in prof.get("roles", {}).items() if r not in roles and not spec.get("optional") and spec.get("example")]
+        out.append({"prefix": pre, "roles": roles, "found": len(roles), "total": len(want), "missing": missing})
+    return sorted(out, key=lambda x: (-x["found"], x["prefix"]))
 
 
 def params_from_profile(profile: dict[str, Any]) -> Params:

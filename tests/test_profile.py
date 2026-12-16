@@ -348,6 +348,62 @@ def test_a_panel_may_use_full_entity_ids_with_an_empty_prefix():
         raise AssertionError(f"prefijo no válido aceptado: {bad_prefix!r}")
 
 
+def _haier():
+    return profile.load("haier_r290")
+
+
+def test_color_ranges_are_validated():
+    base = {"nav": "X", "title": "X", "prefix": "x_y", "sections": [{"title": "T", "items": [{"type": "metric", "e": "sensor.a", "label": "A"}]}]}
+    def with_ranges(r):
+        p = copy.deepcopy(base); p["sections"][0]["items"][0]["ranges"] = r; return p
+    ok = [{"to": 40, "tone": "blue"}, {"to": 60, "tone": "accent"}, {"tone": "warm"}]
+    assert profile.validate_panel(with_ranges(ok))
+    bad = [[], "x", [{"to": 40}], [{"to": 40, "tone": "rojo"}], [{"to": 60, "tone": "blue"}, {"to": 40, "tone": "warm"}], [{"to": 40, "tone": "blue"}, {"to": 40, "tone": "warm"}],
+           [{"tone": "blue"}, {"to": 40, "tone": "warm"}], [{"to": True, "tone": "blue"}], [{"to": float("nan"), "tone": "blue"}], [{"to": 1, "tone": "blue", "x": 1}],
+           [{"to": i, "tone": "blue"} for i in range(7)]]
+    for r in bad:
+        try:
+            profile.validate_panel(with_ranges(r))
+        except profile.ProfileError:
+            continue
+        raise AssertionError(f"rangos no válidos aceptados: {r!r}")
+
+
+def test_a_machine_is_found_by_the_names_of_its_entities_whatever_its_prefix():
+    items = profile.panel_items(_haier()["panel"])
+    assert len(items) >= 50 and len(items) == len(set(items))
+    sufs = [i.split(".", 1) for i in items]
+    ids = [f"{d}.otra_casa_{s}" for d, s in sufs[:30]] + ["sensor.nada_que_ver", "light.salon", "sensor.temp"]
+    got = profile.detect_prefixes(items, ids)
+    assert got and got[0]["prefix"] == "otra_casa" and got[0]["found"] == 30 and got[0]["total"] == len(items)
+    # con otro prefijo en la misma casa salen los dos, el más completo primero
+    ids2 = ids + [f"{d}.haier_r290_{s}" for d, s in sufs[:5]]
+    assert [g["prefix"] for g in profile.detect_prefixes(items, ids2)] == ["otra_casa", "haier_r290"]
+    # menos de tres no es un equipo
+    assert profile.detect_prefixes(items, [f"{d}.x_{s}" for d, s in sufs[:2]]) == []
+    # una entidad con el sufijo suelto (sin prefijo) cuenta con prefijo vacío
+    assert profile.detect_prefixes(items, [f"{d}.{s}" for d, s in sufs[:4]])[0]["prefix"] == ""
+
+
+def test_the_brain_roles_are_proposed_from_the_entities_that_exist():
+    prof = _haier()
+    ids = [e for spec in prof["roles"].values() for e in [spec.get("example")] if e]
+    # tal cual el perfil: encuentra todo con su prefijo
+    got = profile.detect_roles(prof, ids)
+    assert got[0]["prefix"] == "haier_r290" and got[0]["found"] == len(ids) and got[0]["missing"] == []
+    assert got[0]["roles"]["power"] == "switch.haier_r290_on_off_control"
+    # con otro prefijo: mismas entidades con otro nombre
+    moved = [e.replace("haier_r290_", "bomba_casa_") for e in ids]
+    got = profile.detect_roles(prof, moved)
+    assert got[0]["prefix"] == "bomba_casa" and got[0]["roles"]["outdoor_temp"] == "sensor.bomba_casa_temp_exterior_tao"
+    # sin el rol de marcha y paro no se propone nada: el cerebro no sabría encender la máquina
+    assert profile.detect_roles(prof, [e for e in moved if not e.startswith("switch.")]) == []
+    # entidades que faltan se avisan
+    partial = profile.detect_roles(prof, [e for e in moved if "temp_exterior" not in e])
+    assert "outdoor_temp" in partial[0]["missing"]
+    assert profile.detect_roles(prof, ["light.salon", "sensor.x"]) == []
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
