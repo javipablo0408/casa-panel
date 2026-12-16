@@ -1087,9 +1087,9 @@ class CasaPanel extends HTMLElement {
     } catch (e) { this._flash("No se pudo: " + (e.message || e.code || "error")); }
   }
   /* Abre una operación de red (añadir, quitar) y escucha sus eventos hasta que termina o se cancela. */
-  async _zwOpen(kind, msg, reducer) {
+  async _zwOpen(kind, msg, reducer, retried = false) {
     const S = this._zwState; if (!S || !S.entry || S.op) return;
-    const op = (S.op = { kind, entry: S.entry.entry_id, s: { phase: "starting" } });
+    const op = (S.op = { kind, entry: S.entry.entry_id, s: { phase: "starting" }, msg, reducer });
     this._zwRefresh(true);
     try {
       S.unsub = await this._hass.connection.subscribeMessage((ev) => {
@@ -1102,7 +1102,22 @@ class CasaPanel extends HTMLElement {
       op.s = { phase: "failed", msg: "No se pudo iniciar: " + (e.message || e.code || "error") };
       this._zwRefresh(true);
     }
-    // quitar_nodo_fallido responde al terminar: sin eventos de «exclusión», basta con el aviso de nodo quitado
+    // Si el controlador ya tenía una operación abierta, Home Assistant responde «en curso» sin emitir el evento de inicio.
+    if (!retried) setTimeout(() => this._zwStale(S, op), 3000);
+  }
+  /* Una operación que sigue en «preparando» sin eventos puede ser una anterior a medias (p. ej. tras recargar la página):
+     se cierra en el controlador y se repite una sola vez, en vez de dejar la pantalla esperando para siempre. */
+  async _zwStale(S, op) {
+    if (this._zwState !== S || S.op !== op || op.s.phase !== "starting") return;
+    let st;
+    try { st = (await this._hass.callWS({ type: "zwave_js/network_status", entry_id: op.entry })).controller.inclusion_state; } catch (e) { return; }
+    if (this._zwState !== S || S.op !== op || op.s.phase !== "starting") return;
+    if (!(op.kind === "include" ? [1, 3] : [2, 3]).includes(st)) return;   // 1 añadiendo, 2 quitando, 3 ocupado
+    if (S.unsub) { try { S.unsub(); } catch (e) { /* ya cerrada */ } S.unsub = null; }
+    await this._hass.callWS({ type: op.kind === "include" ? "zwave_js/stop_inclusion" : "zwave_js/stop_exclusion", entry_id: op.entry }).catch(() => {});
+    S.op = null;
+    await new Promise((r) => setTimeout(r, 800));
+    if (this._zwState === S) this._zwOpen(op.kind, op.msg, op.reducer, true);
   }
   _zwInclude() { this._zwOpen("include", { type: "zwave_js/add_node", inclusion_strategy: this._zwState.strat }, zwInclusion); }
   _zwExclude() { this._zwOpen("exclude", { type: "zwave_js/remove_node" }, zwExclusion); }
@@ -1176,10 +1191,10 @@ class CasaPanel extends HTMLElement {
       t = s.phase === "done" ? `Nodo quitado${s.nodeId ? " (" + s.nodeId + ")" : ""}.` : s.phase === "failed" ? s.msg : `Quitando «${esc(op.name)}»…`;
       b = s.phase === "listening" ? "" : close;
     } else if (op.kind === "exclude") {
-      t = { starting: "Preparando…", listening: "La red espera. Activa en el dispositivo el modo de emparejamiento (la misma pulsación que para añadirlo).", done: `Dispositivo quitado de la red${s.nodeId ? " (nodo " + s.nodeId + ")" : ""}. Si seguía en el panel, desaparecerá solo.`, failed: s.msg, stopped: "Operación cancelada." }[s.phase] || "";
+      t = { starting: "Preparando… Si no avanza en unos segundos, pulsa Cancelar y vuelve a intentarlo.", listening: "La red espera. Activa en el dispositivo el modo de emparejamiento (la misma pulsación que para añadirlo).", done: `Dispositivo quitado de la red${s.nodeId ? " (nodo " + s.nodeId + ")" : ""}. Si seguía en el panel, desaparecerá solo.`, failed: s.msg, stopped: "Operación cancelada." }[s.phase] || "";
       b = s.phase === "starting" || s.phase === "listening" ? stop : close;
     } else {
-      if (s.phase === "starting") { t = "Preparando…"; b = stop; }
+      if (s.phase === "starting") { t = `Preparando… <span class="muted">Si no avanza en unos segundos, pulsa Cancelar y vuelve a intentarlo.</span>`; b = stop; }
       else if (s.phase === "listening") { t = "La red espera. Pon el dispositivo en modo de emparejamiento (en la mayoría se pulsa 3 veces su botón). Si pide un código, te lo pediré aquí."; b = stop; }
       else if (s.phase === "grant") {
         const cl = (s.grant && s.grant.classes) || [];

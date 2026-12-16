@@ -129,6 +129,7 @@ const mk = () => ({
         return () => {};
       }
       W.cb = cb; W.sub = msg;
+      if (W.stuck) return () => { W.cb = null; };   // el controlador ya tenía una operación abierta: responde sin emitir «started»
       setTimeout(() => cb({ event: msg.type === "zwave_js/add_node" ? "inclusion started" : "exclusion started" }), 80);
       return () => { W.cb = null; window.__zwunsub = (window.__zwunsub || 0) + 1; };
     }
@@ -139,7 +140,7 @@ const mk = () => ({
   } }, user: { name: "Javi", is_admin: q.get("admin") !== "0" },
   config: { unit_system: { temperature: "°C" } },
   callWS: async (m) => {
-    const W = (window.__zw ||= { entry: q.get("zw") === "1", setup: { state: "idle", detail: "", adapters: [], entry_id: null, finished: null },
+    const W = (window.__zw ||= { entry: q.get("zw") === "1", stuck: q.get("zwstuck") === "1", state: q.get("zwstuck") === "1" ? 1 : 0, setup: { state: "idle", detail: "", adapters: [], entry_id: null, finished: null },
       nodes: [{ node_id: 1, status: 4, ready: true, is_secure: false, highest_security_class: null, is_controller_node: true },
               { node_id: 5, status: 4, ready: true, is_secure: true, highest_security_class: 1, is_controller_node: false },
               { node_id: 7, status: 3, ready: true, is_secure: false, highest_security_class: -1, is_controller_node: false },
@@ -162,7 +163,7 @@ const mk = () => ({
       }
       W.setup = { state: "idle", detail: "", adapters: [], entry_id: null, finished: null }; return { ok: true };
     }
-    if (m.type === "zwave_js/network_status") return { client: { state: "connected" }, controller: { home_id: 3128477405, firmware_version: "7.21", nodes: JSON.parse(JSON.stringify(W.nodes)) } };
+    if (m.type === "zwave_js/network_status") return { client: { state: "connected" }, controller: { home_id: 3128477405, firmware_version: "7.21", inclusion_state: W.state, nodes: JSON.parse(JSON.stringify(W.nodes)) } };
     if (m.type === "config/device_registry/list") return JSON.parse(JSON.stringify(W.devices));
     if (m.type === "zwave_js/grant_security_classes") { setTimeout(() => W.cb && W.cb({ event: "validate dsk and enter pin", dsk: "-----12345-67890" }), 60); return null; }
     if (m.type === "zwave_js/validate_dsk_and_enter_pin") {
@@ -177,7 +178,7 @@ const mk = () => ({
       }, 60);
       return null;
     }
-    if (m.type === "zwave_js/stop_inclusion" || m.type === "zwave_js/stop_exclusion") { setTimeout(() => W.cb && W.cb({ event: m.type === "zwave_js/stop_inclusion" ? "inclusion stopped" : "exclusion stopped" }), 30); return true; }
+    if (m.type === "zwave_js/stop_inclusion" || m.type === "zwave_js/stop_exclusion") { W.state = 0; W.stuck = false; setTimeout(() => W.cb && W.cb({ event: m.type === "zwave_js/stop_inclusion" ? "inclusion stopped" : "exclusion stopped" }), 30); return true; }
     if (m.type === "config/device_registry/update") { const d = W.devices.find((x) => x.id === m.device_id); if (d) d.name_by_user = m.name_by_user; return d; }
     if (m.type === "casa_panel/get_config") return { config: stored, is_admin: q.get("admin") !== "0" };
     if (m.type === "casa_panel/machine_panel") {
