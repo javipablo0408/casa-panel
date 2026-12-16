@@ -70,7 +70,7 @@ const INSTALL_TABS = {
   estancias: { label: "Estancias", desc: "Crea estancias y ponles un fondo de pantalla" },
   dispositivos: { label: "Dispositivos", desc: "Qué se muestra, con qué nombre, dónde y de qué tipo" },
   tipos: { label: "Tipos", desc: "Crea tus propios paneles y clasifica en ellos los dispositivos" },
-  termostatos: { label: "Termostatos", desc: "Une varios termostatos en uno solo" },
+  termostatos: { label: "Termostatos", desc: "Todos los termostatos de la casa: estancia, horario, agrupados y de sonda y consigna" },
   zigbee: { label: "Zigbee", desc: "Red Zigbee2MQTT: emparejar, renombrar, asignar estancia y quitar dispositivos" },
   zwave: { label: "Z-Wave", desc: "Red Z-Wave: instalar Z-Wave JS, emparejar, quitar y reparar dispositivos" },
   calefaccion: { label: "Calefacción", desc: "Cerebro de calefacción en modo sombra: calcula y compara con tu sistema, sin tocar nada" },
@@ -1531,6 +1531,40 @@ class CasaPanel extends HTMLElement {
     out.forEach((x) => { x.name = (x.area && areaCount[x.area] === 1) ? x.area : (x.zt ? x.zt.toUpperCase() : "Termostato"); delete x.zt; delete x.area; });
     return out;
   }
+  /** De dónde viene cada termostato, a partir de la integración que lo crea (no de marcas concretas). */
+  _thermOrigin(e) {
+    if (e.dom === "climate_group") return "Agrupado";
+    if (e.dom === "thermo") return "Sonda + consigna";
+    const p = (this._hass.entities?.[e.id] || {}).platform || "";
+    const names = { generic_thermostat: "Virtual", zwave_js: "Z-Wave", mqtt: "MQTT", esphome: "ESPHome", zha: "Zigbee (ZHA)", homematicip_local: "Homematic", homematic: "Homematic", tuya: "Tuya", daikin: "Daikin", melcloud: "MELCloud", knx: "KNX", modbus: "Modbus" };
+    return names[p] || p || "Climate";
+  }
+  /** Todos los termostatos de la casa en una sola lista: climate, de sonda y consigna, agrupados y virtuales. */
+  _thermListOf(d) { return this._allWith(d).filter((e) => e.dom === "climate" || e.dom === "thermo" || e.dom === "climate_group"); }
+  _thermOverviewHtml(d, areas, list) {
+    const sel = "width:auto;max-width:190px;font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
+    const deg = (v) => (Number.isFinite(+v) && v != null ? `${(+v).toLocaleString("es", { maximumFractionDigits: 1 })}°` : "—");
+    const groupOf = (id) => (d.groups || []).find((g) => (g.members || []).includes(id));
+    const ts = this._cfg.tsched || {};
+    const roomOpts = (cur, empty) => `<option value="">${empty}</option>` + areas.map(([id, n]) => `<option value="${esc(id)}" ${id === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
+    const rows = [...list].sort((a, b) => (!a.area - !b.area) || (a.area || "").localeCompare(b.area || "", "es") || a.name.localeCompare(b.name, "es")).map((e) => {
+      const a = e.st.attributes, off = this._unavailable(e), g = e.dom === "climate" ? groupOf(e.id) : null;
+      let room;
+      if (e.dom === "thermo") room = `<select data-act="troom" data-tid="${esc(e.therm.id)}" style="${sel}">${roomOpts(e.therm.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
+      else if (e.dom === "climate_group") room = `<select data-act="groom" data-gid="${esc(e.group.id)}" style="${sel}">${roomOpts(e.group.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
+      else room = `<select data-act="rm" data-id="${esc(e.id)}" style="${sel}">${roomOpts(d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
+      const detail = [this._thermOrigin(e), off ? "" : `${deg(a.current_temperature)} · consigna ${deg(a.temperature)}`, g ? `en «${esc(g.name)}»` : ""].filter(Boolean).join(" · ");
+      const vis = e.dom === "climate" && !g ? `<label class="chk" style="margin:0" title="Mostrar en el panel del usuario"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""}> <span class="muted">Visible</span></label>` : (g ? `<span class="muted">Sale en el grupo</span>` : "");
+      const on = ts[e.id] && ts[e.id].on;
+      return `<div class="rrow" style="flex-wrap:wrap;gap:8px"><div class="rn" style="min-width:170px">${esc(e.name)}${off ? ` <span class="pill warn">sin datos</span>` : ""}<small>${detail}</small></div>
+        ${room}${vis}<button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div>`;
+    }).join("");
+    const by = { climate: 0, thermo: 0, climate_group: 0 }; list.forEach((e) => { by[e.dom]++; });
+    const bits = [by.climate ? `${by.climate} climate` : "", by.thermo ? `${by.thermo} de sonda y consigna` : "", by.climate_group ? `${by.climate_group} agrupado${by.climate_group > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
+    return `<h2>Todos los termostatos (${list.length})</h2>
+      <p class="muted" style="margin:0 0 10px">${bits ? esc(bits) + ". " : ""}Cada uno con su estancia, su visibilidad y su programación horaria. Los que forman parte de un grupo salen en el grupo y no sueltos.</p>
+      <div class="card">${rows || `<p class="muted" style="margin:0">Aún no hay termostatos. Los «climate» de Home Assistant salen solos; los de sonda y consigna se detectan abajo.</p>`}</div>`;
+  }
   _thermSectionHtml(d, areas) {
     const sel = "width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
     const fname = (id) => { const s = this._hass.states[id]; return s ? this._name(id, s) : id; };
@@ -2406,7 +2440,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       <div class="nmcell"><input data-act="nm" data-id="${esc(e.id)}" value="${esc(d.names[e.id] || "")}" placeholder="${esc(e.st.attributes.friendly_name || e.id)}"><span class="id">${esc(e.id)}</span></div>
       <select data-act="rm" data-id="${esc(e.id)}">${opt(areas, d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>
       <div><select data-act="ct" data-id="${esc(e.id)}"><option value="">Auto (${esc(defs[e.catAuto]?.label || "")})</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}" ${d.cats[e.id] === k ? "selected" : ""}>${esc(defs[k].label)}</option>`).join("")}</select>${this._unavailable(e) ? ` <span class="pill warn">sin datos</span>` : ""}</div>`).join("");
-    const P = {};
+    const P = {}, thermList = this._thermListOf(d);
     const goto = (v, label) => `<button class="btn sm" data-act="itab" data-v="${v}">${label}</button>`;
     if (this._comHt === undefined && this._admin) { this._comHt = null; this._comLoadHeating(); }
     const roomProp = this._roomProposals(d);
@@ -2449,7 +2483,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
           <input data-act="newtypename" placeholder="Nuevo tipo (p. ej. Radiadores)" maxlength="40" style="flex:1;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
           <button class="btn pri" data-act="typeadd">Crear tipo</button></div>
       </div>`;
-    P.termostatos = `${this._thermSectionHtml(d, areas)}<h2>Termostatos agrupados</h2>
+    P.termostatos = `${this._thermOverviewHtml(d, areas, thermList)}${this._thermSectionHtml(d, areas)}<h2>Termostatos agrupados</h2>
       <p class="muted" style="margin:0 0 10px">Une varios termostatos en uno solo: se muestra la temperatura media y, al cambiar la consigna o el modo, se aplica a todos. Los termostatos agrupados dejan de aparecer sueltos.</p>
       ${d.groups.map((g) => `<div class="card" style="margin-bottom:10px">
         <div class="row" style="margin:0 0 10px;flex-wrap:wrap">
@@ -2491,7 +2525,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     P.avisos = this._alertsHtml(d);
     P.calefaccion = `<div class="ht">${this._htHtml()}</div>`;
     const tabs = Object.entries(INSTALL_TABS).filter(([k]) => k !== "zigbee" || this._hasZ2m()).map(([k, m]) => {
-      const n = { estancias: areas.length, dispositivos: all.length, tipos: d.types.length, termostatos: d.groups.length }[k];
+      const n = { estancias: areas.length, dispositivos: all.length, tipos: d.types.length, termostatos: thermList.length }[k];
       return `<button class="itab ${this._itab === k ? "on" : ""}" data-act="itab" data-v="${k}">${m.label}${n ? ` <small>${n}</small>` : ""}${k === "resumen" && na.length ? ` <small class="w">${na.length}</small>` : ""}</button>`;
     }).join("");
     return `<div class="inst">
