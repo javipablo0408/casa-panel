@@ -244,6 +244,25 @@ const mk = () => ({
       e.on = m.mode === "auto"; if (m.mode !== "auto") window.__calls = (window.__calls || []).concat([["climate", "set_temperature", { entity_id: m.key, temperature: m.mode === "comfort" ? e.comfort : e.eco }]]);
       return { entry: e };
     }
+    if (m.type === "casa_panel/outputs_status") {
+      const O = stored.outputs || { items: {} }, last = {};
+      for (const k in O.items) if (O.items[k].on) last[k] = { reason: "dentro de la banda" };
+      return { last, log: [] };
+    }
+    if (m.type === "casa_panel/outputs_set" || m.type === "casa_panel/outputs_global") {
+      // las mismas reglas que outputs.validate del servidor
+      const O = JSON.parse(JSON.stringify(stored.outputs || { mode: "heat", margin: 0.3, items: {} }));
+      if (m.type === "casa_panel/outputs_global") {
+        if (m.mode) O.mode = m.mode;
+        if (m.margin != null) { if (!(m.margin >= 0.1 && m.margin <= 2)) throw { code: "invalid_config", message: "el margen debe estar entre 0,1 y 2 °C" }; O.margin = m.margin; }
+      } else {
+        const e = m.entry, sw = [...new Set(e.switches || [])]; window.__ouSet = m;
+        if (e.on && !sw.length) throw { code: "invalid_config", message: `${m.key}: para activar las salidas elige al menos un relé` };
+        for (const k in O.items) if (k !== m.key && O.items[k].on && e.on) for (const x of sw) if (O.items[k].switches.includes(x)) throw { code: "invalid_config", message: `${x} ya lo controla ${k}: un relé solo puede seguir a un termostato` };
+        if (!e.on && !sw.length) delete O.items[m.key]; else O.items[m.key] = { on: !!e.on, switches: sw, respect_off: e.respect_off !== false };
+      }
+      stored.outputs = O; window.__ouLast = m; return { outputs: O };
+    }
     if (m.type === "casa_panel/set_config") { stored = JSON.parse(JSON.stringify(m.config)); window.__saved = stored; return { config: stored }; }
     if (m.type === "history/history_during_period") {
       window.__hist = m; const t0 = Date.parse(m.start_time), t1 = Date.parse(m.end_time), out = {};

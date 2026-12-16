@@ -114,6 +114,16 @@ const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const nums = (a) => a.map(Number).filter((n) => Number.isFinite(n));
 const live = (s) => s && s.state !== "unavailable" && s.state !== "unknown";
 
+/*OUTPUTS-START*/
+/* Salidas de los termostatos: la misma regla que outputs.decide del servidor (calor: enciende por debajo de consigna − margen y
+   apaga por encima de consigna + margen; frío al revés; dentro de la banda no toca nada). */
+function ouDecide(mode, actual, setpoint, margin) {
+  if (![actual, setpoint, margin].every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+  const low = setpoint - margin, high = setpoint + margin;
+  if (mode === "cool") return actual > high ? "on" : actual < low ? "off" : null;
+  return actual < low ? "on" : actual > high ? "off" : null;
+}
+/*OUTPUTS-END*/
 /*ROOMGUESS-START*/
 /** Palabras de un texto sin acentos, mayúsculas ni plurales sencillos, para comparar nombres. */
 function rgWords(text) {
@@ -414,7 +424,7 @@ option{background:#1a1c20;color:#f7f8fa}
 .mnote{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--sec);margin-top:10px}
 .mfault{display:flex;align-items:center;gap:10px;padding:13px 18px;border:1px solid var(--b);border-radius:var(--r);background:var(--glass)}.mfault i{width:8px;height:8px;border-radius:50%;background:#4fd18b}.mfault.bad i{background:#ff6b6b}.mfault b{margin-left:auto}
 @media(max-width:720px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.mpair{grid-template-columns:1fr}}
-.tsmodal{max-width:760px}
+.tsmodal{max-width:760px}.oumodal{max-width:640px}.ouchip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 6px 4px 10px;border-radius:9px;background:rgba(255,255,255,.1)}.ouchip button{border:0;background:none;color:inherit;cursor:pointer;font:inherit;opacity:.7;padding:0 4px}.ouchip.pick{cursor:pointer;padding:4px 10px;background:rgba(255,255,255,.06)}.ouchip.pick:hover{background:rgba(255,255,255,.14)}.ouchip.used{opacity:.45;cursor:default}
 .tsrow{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin-top:10px;padding:12px 14px;border:1px solid var(--b);border-radius:var(--rs);background:rgba(255,255,255,.03);color:var(--text);font:inherit;font-size:15px;cursor:pointer;text-align:left}
 .tsrow:hover{background:rgba(255,255,255,.07)}.tsrow small{color:var(--sec);font-size:12px}
 .tsboxes{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -496,7 +506,7 @@ class CasaPanel extends HTMLElement {
       l.href = "https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400;500;600;700&family=Instrument+Serif&display=swap";
       document.head.appendChild(l);
     }
-    this._esc = (e) => { if (e.key === "Escape") { if (this._ts) this._tsClose(); else if (this._hist) this._closeHist(); } };
+    this._esc = (e) => { if (e.key === "Escape") { if (this._ou) this._ouClose(); else if (this._ts) this._tsClose(); else if (this._hist) this._closeHist(); } };
     document.addEventListener("keydown", this._esc);
     this._clk = setInterval(() => { const c = this.shadowRoot.querySelector(".clock"); if (c) c.textContent = this._clock(); }, 20000);
   }
@@ -682,7 +692,7 @@ class CasaPanel extends HTMLElement {
     }).join("~");
   }
   _maybeRender() {
-    if (!this._cfg || this._busy || this._hist || this._ts) return;
+    if (!this._cfg || this._busy || this._hist || this._ts || this._ou) return;
     if (this._view.startsWith("maquina:") && this.shadowRoot.activeElement && this.shadowRoot.activeElement.classList.contains("mnum")) return;
     const s = this._signature();
     if (s === null || s === this._sig) return;
@@ -734,7 +744,7 @@ class CasaPanel extends HTMLElement {
           <button class="iconbtn" data-act="side" aria-label="Menú">${ico("menu")}</button><span class="clock">${this._clock()}</span><span class="sp"></span><span class="who">${esc(this._hass.user?.name || "")}</span></div>
         ${hero}${this._error ? `<p class="warn">${esc(this._error)}</p>` : ""}${body}</div></div>
       ${this._toast ? `<div class="toast">${esc(this._toast)}</div>` : ""}</div>
-      ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}${this._ts ? `<div class="hback ts" data-act="tsbg">${this._tsInner()}</div>` : ""}`;
+      ${this._hist ? `<div class="hback" data-act="hbg">${this._histInner()}</div>` : ""}${this._ts ? `<div class="hback ts" data-act="tsbg">${this._tsInner()}</div>` : ""}${this._ou ? `<div class="hback ou" data-act="oubg">${this._ouInner()}</div>` : ""}`;
     this._bindHist(); this._bindTs();
     this._z2mSync(); this._svcSync(); this._zwSync(); this._vtSync(); this._htSync();
     const m = this.shadowRoot.querySelector(".main");
@@ -1555,7 +1565,7 @@ class CasaPanel extends HTMLElement {
     const sel = "width:auto;max-width:190px;font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
     const deg = (v) => (Number.isFinite(+v) && v != null ? `${(+v).toLocaleString("es", { maximumFractionDigits: 1 })}°` : "—");
     const groupOf = (id) => (d.groups || []).find((g) => (g.members || []).includes(id));
-    const ts = this._cfg.tsched || {};
+    const ts = this._cfg.tsched || {}, O = this._outputs();
     const roomOpts = (cur, empty) => `<option value="">${empty}</option>` + areas.map(([id, n]) => `<option value="${esc(id)}" ${id === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
     const rows = [...list].sort((a, b) => (!a.area - !b.area) || (a.area || "").localeCompare(b.area || "", "es") || a.name.localeCompare(b.name, "es")).map((e) => {
       const a = e.st.attributes, off = this._unavailable(e), g = e.dom === "climate" ? groupOf(e.id) : null;
@@ -1565,14 +1575,20 @@ class CasaPanel extends HTMLElement {
       else room = `<select data-act="rm" data-id="${esc(e.id)}" style="${sel}">${roomOpts(d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
       const detail = [this._thermOrigin(e), off ? "" : `${deg(a.current_temperature)} · consigna ${deg(a.temperature)}`, g ? `en «${esc(g.name)}»` : ""].filter(Boolean).join(" · ");
       const vis = e.dom === "climate" && !g ? `<label class="chk" style="margin:0" title="Mostrar en el panel del usuario"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""}> <span class="muted">Visible</span></label>` : (g ? `<span class="muted">Sale en el grupo</span>` : "");
-      const on = ts[e.id] && ts[e.id].on;
+      const on = ts[e.id] && ts[e.id].on, oi = O.items[e.id];
+      const outBtn = this._admin && (e.dom === "climate" || e.dom === "thermo") ? `<button class="btn sm ${oi && oi.on ? "pri" : ""}" data-act="ouopen" data-id="${esc(e.id)}" title="Relés (electroválvulas) que sigue este termostato">${oi && oi.switches.length ? `Salidas · ${oi.switches.length}${oi.on ? "" : " en pausa"}` : "Salidas"}</button>` : "";
       return `<div class="rrow" style="flex-wrap:wrap;gap:8px"><div class="rn" style="min-width:170px">${esc(e.name)}${off ? ` <span class="pill warn">sin datos</span>` : ""}<small>${detail}</small></div>
-        ${room}${vis}<button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div>`;
+        ${room}${vis}${outBtn}<button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div>`;
     }).join("");
     const by = { climate: 0, thermo: 0, climate_group: 0 }; list.forEach((e) => { by[e.dom]++; });
     const bits = [by.climate ? `${by.climate} climate` : "", by.thermo ? `${by.thermo} de sonda y consigna` : "", by.climate_group ? `${by.climate_group} agrupado${by.climate_group > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
+    const bar = this._admin ? `<div class="card" style="margin-bottom:10px"><div class="row" style="gap:14px;flex-wrap:wrap;align-items:flex-end;margin:0">
+        <b style="flex:1;min-width:200px">Salidas de los termostatos</b>
+        <label class="fld" style="margin:0">Modo global<select data-act="oumode" style="${sel}"><option value="heat" ${O.mode === "heat" ? "selected" : ""}>Calor</option><option value="cool" ${O.mode === "cool" ? "selected" : ""}>Frío</option></select></label>
+        <label class="fld" style="margin:0">Margen de histéresis (°C)<input type="number" data-act="oumargin" value="${O.margin}" min="0.1" max="2" step="0.1" style="${sel};width:90px"></label></div>
+        <p class="muted" style="margin:8px 0 0">Cada termostato puede manejar uno o varios relés (electroválvulas). En calor se encienden por debajo de la consigna menos el margen y se apagan por encima de la consigna más el margen; en frío, al revés. Se reevalúa al cambiar la temperatura o la consigna, al arrancar y cada 5 minutos. Elige los relés con el botón «Salidas» de cada fila.</p></div>` : "";
     return `<h2>Todos los termostatos (${list.length})</h2>
-      <p class="muted" style="margin:0 0 10px">${bits ? esc(bits) + ". " : ""}Cada uno con su estancia, su visibilidad y su programación horaria. Los que forman parte de un grupo salen en el grupo y no sueltos.</p>
+      <p class="muted" style="margin:0 0 10px">${bits ? esc(bits) + ". " : ""}Cada uno con su estancia, su visibilidad, su programación horaria y sus salidas. Los que forman parte de un grupo salen en el grupo y no sueltos.</p>${bar}
       <div class="card">${rows || `<p class="muted" style="margin:0">Aún no hay termostatos. Los «climate» de Home Assistant salen solos; los de sonda y consigna se detectan abajo.</p>`}</div>`;
   }
   _thermSectionHtml(d, areas) {
@@ -1815,6 +1831,70 @@ class CasaPanel extends HTMLElement {
     this._render();
   }
   _tsClose() { this._ts = null; this._render(); }
+
+  /* ---------- salidas de los termostatos (relés de electroválvula) ---------- */
+  _outputs() {
+    const o = this._cfg.outputs || {};
+    return { mode: o.mode === "cool" ? "cool" : "heat", margin: Number.isFinite(+o.margin) ? +o.margin : 0.3, items: o.items || {} };
+  }
+  _ouStore(outputs) { this._cfg.outputs = outputs; if (this._draft) this._draft.outputs = JSON.parse(JSON.stringify(outputs)); }
+  async _ouGlobal(patch) {
+    try { const r = await this._hass.callWS({ type: "casa_panel/outputs_global", ...patch }); this._ouStore(r.outputs); this._flash("Guardado"); }
+    catch (e) { this._flash("No se pudo guardar: " + (e.message || e.code || "error")); }
+    this._render();
+  }
+  _ouEntity(key) { return this._all().find((x) => x.id === key); }
+  _ouOpen(key) {
+    const e = this._ouEntity(key); if (!e) return;
+    const it = this._outputs().items[key];
+    this._ou = { key, name: e.name, on: it ? !!it.on : true, switches: it ? [...it.switches] : [], respect: it ? it.respect_off !== false : true, q: "", err: "", busy: false, status: null, existing: !!it };
+    this._render();
+    this._hass.callWS({ type: "casa_panel/outputs_status" }).then((r) => { if (this._ou && this._ou.key === key) { this._ou.status = (r.last || {})[key] || null; this._ouRefresh(); } }).catch(() => {});
+  }
+  _ouClose() { this._ou = null; this._render(); }
+  _ouRefresh() { const el = this.shadowRoot.querySelector(".hback.ou"); if (!el || !this._ou) return; const sc = el.scrollTop; el.innerHTML = this._ouInner(); el.scrollTop = sc; }
+  _ouOwners() { const m = {}; const its = this._outputs().items; for (const k in its) if (its[k].on && k !== (this._ou && this._ou.key)) for (const sw of its[k].switches) m[sw] = k; return m; }
+  _ouCandidates() {
+    const h = this._hass, q = (this._ou.q || "").trim().toLowerCase(), owners = this._ouOwners();
+    return Object.keys(h.states).filter((id) => /^(switch|valve)\./.test(id) && !this._ou.switches.includes(id)).map((id) => ({ id, name: this._name(id, h.states[id]), owner: owners[id] }))
+      .filter((x) => !q || x.name.toLowerCase().includes(q) || x.id.includes(q)).sort((a, b) => a.name.localeCompare(b.name, "es")).slice(0, 30);
+  }
+  _ouResultsHtml() {
+    const rows = this._ouCandidates(), ownerName = (k) => { const e = this._ouEntity(k); return e ? e.name : k; };
+    return rows.map((x) => x.owner ? `<span class="ouchip pick used" title="Ya lo controla otro termostato">${esc(x.name)} · de ${esc(ownerName(x.owner))}</span>`
+      : `<span class="ouchip pick" role="button" tabindex="0" data-act="oupick" data-id="${esc(x.id)}" title="${esc(x.id)}">${esc(x.name)}</span>`).join("") || `<span class="muted">Ningún interruptor o válvula coincide.</span>`;
+  }
+  _ouInner() {
+    const U = this._ou, O = this._outputs(), h = this._hass, e = this._ouEntity(U.key), a = (e && e.st.attributes) || {};
+    const f = (v) => (Number.isFinite(+v) && v != null ? (+v).toLocaleString("es", { maximumFractionDigits: 1 }) + "°" : "sin lectura");
+    const heat = O.mode === "heat", m = O.margin.toLocaleString("es");
+    const dec = ouDecide(O.mode, +a.current_temperature, +a.temperature, O.margin);
+    const stateOf = (id) => { const st = h.states[id]; return !st ? "no existe" : ["unavailable", "unknown"].includes(st.state) ? "sin conexión" : ["on", "open", "opening"].includes(st.state) ? "encendido" : "apagado"; };
+    const sel = U.switches.map((id) => `<span class="ouchip">${esc(this._name(id, h.states[id] || { attributes: {} }))} <span class="muted">${stateOf(id)}</span><button data-act="ourm" data-id="${esc(id)}" aria-label="Quitar" title="Quitar">${ico("x")}</button></span>`).join("") || `<span class="muted">Ninguno todavía.</span>`;
+    const stt = U.status;
+    return `<div class="hmodal oumodal" role="dialog" aria-label="Salidas del termostato">
+      <div class="row" style="margin:0 0 10px"><h2 style="margin:0;flex:1">Salidas · ${esc(U.name)}</h2><button class="iconbtn" data-act="ouclose" aria-label="Cerrar">${ico("x")}</button></div>
+      <p class="muted" style="margin:0 0 10px">Relés (electroválvulas) que sigue este termostato. Modo <b>${heat ? "calor" : "frío"}</b>: se ${heat ? "encienden si la temperatura baja de" : "encienden si la temperatura sube de"} consigna ${heat ? "−" : "+"} ${m}° y se ${heat ? "apagan si sube de" : "apagan si baja de"} consigna ${heat ? "+" : "−"} ${m}°. En medio no se tocan. El modo y el margen son globales y se cambian arriba, en la lista de termostatos.</p>
+      <div class="muted" style="margin:0 0 12px">Ahora: ${f(a.current_temperature)} · consigna ${f(a.temperature)} · ${dec === "on" ? "toca encender" : dec === "off" ? "toca apagar" : "dentro de la banda, no se toca"}${stt && stt.reason ? ` · el panel: ${esc(stt.reason)}` : ""}</div>
+      <h3 style="margin:0 0 6px">Relés de este termostato</h3>
+      <div class="chips" style="margin:0 0 12px">${sel}</div>
+      <input data-act="ouq" value="${esc(U.q)}" placeholder="Buscar un interruptor o una válvula…" style="width:100%;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
+      <div class="chips ouresults" style="margin:8px 0 14px">${this._ouResultsHtml()}</div>
+      <label class="chk"><input type="checkbox" data-act="ouon" ${U.on ? "checked" : ""}> <span>Activas: el panel manda a estos relés<small class="muted" style="display:block">Desmarca para dejarlas pausadas sin perder la elección. No se toca ningún relé mientras estén pausadas.</small></span></label>
+      <label class="chk"><input type="checkbox" data-act="ourespect" ${U.respect ? "checked" : ""}> <span>Cerrar los relés si el termostato está apagado</span></label>
+      ${U.err ? `<p class="warn" style="margin:10px 0 0">${esc(U.err)}</p>` : ""}
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">${U.existing ? `<button class="btn" data-act="ouclear" ${U.busy ? "disabled" : ""}>Quitar las salidas</button>` : ""}<button class="btn" data-act="ouclose">Cancelar</button><button class="btn pri" data-act="ousave" ${U.busy ? "disabled" : ""}>Guardar</button></div></div>`;
+  }
+  async _ouSave(clear = false) {
+    const U = this._ou; if (!U || U.busy) return;
+    if (!clear && U.on && !U.switches.length) { U.err = "Para activarlas elige al menos un relé."; this._ouRefresh(); return; }
+    U.busy = true; U.err = ""; this._ouRefresh();
+    try {
+      const entry = clear ? { on: false, switches: [] } : { on: U.on, switches: U.switches, respect_off: U.respect };
+      const r = await this._hass.callWS({ type: "casa_panel/outputs_set", key: U.key, entry });
+      this._ouStore(r.outputs); this._ou = null; this._flash(clear ? "Salidas quitadas" : U.on ? "Salidas guardadas y activas" : "Salidas guardadas en pausa"); this._render();
+    } catch (e) { U.busy = false; U.err = e.message || e.code || "No se pudo guardar"; this._ouRefresh(); }
+  }
   _tsInner() {
     const T = this._ts, f = (v) => Number(v).toFixed(1), now = this._tsSlot({ plan: this._tsPlanFromGrid(T.grid) }) === "on";
     const stepper = (k, label) => `<div class="tsbox"><div class="tslab ${k}">${label}</div><div class="tsstep"><button data-act="tsstep" data-f="${k}" data-d="-1" aria-label="Bajar ${label}">−</button><span>${f(T[k])}°</span><button data-act="tsstep" data-f="${k}" data-d="1" aria-label="Subir ${label}">+</button></div></div>`;
@@ -2745,6 +2825,13 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "tsmode": this._tsMode(id, t.dataset.m); break;
       case "tsbg": if (e.target === t) this._tsClose(); break;
       case "tsclose": this._tsClose(); break;
+      case "ouopen": this._ouOpen(id); break;
+      case "ouclose": this._ouClose(); break;
+      case "oubg": if (e.target === t) this._ouClose(); break;
+      case "oupick": if (this._ou && !this._ou.switches.includes(id) && this._ou.switches.length < 8) { this._ou.switches.push(id); this._ouRefresh(); } break;
+      case "ourm": if (this._ou) { this._ou.switches = this._ou.switches.filter((x) => x !== id); this._ouRefresh(); } break;
+      case "ousave": this._ouSave(); break;
+      case "ouclear": if (confirm(`¿Quitar los relés de «${this._ou.name}»? No se vuelve a mandar ninguno desde este termostato; los relés se quedan como estén.`)) this._ouSave(true); break;
       case "tssave": this._tsSave(); break;
       case "tsstep": { const T = this._ts; if (T) { const f = t.dataset.f, v = Math.round((T[f] + 0.5 * +t.dataset.d) * 10) / 10; T[f] = Math.min(35, Math.max(5, v)); this._tsRefresh(); } break; }
       case "tscopy": { const T = this._ts; if (T) { for (let d = 1; d < 5; d++) T.grid[d] = [...T.grid[0]]; this._tsRefresh(); } break; }
@@ -2859,6 +2946,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "nm": if (t.value.trim()) d.names[t.dataset.id] = t.value.trim(); else delete d.names[t.dataset.id]; this._markDirty(); break;
       case "title": d.title = t.value; this._markDirty(); break;
       case "vtname": this._vtState().f.name = t.value; break;
+      case "ouq": if (this._ou) { this._ou.q = t.value; const r = this.shadowRoot.querySelector(".ouresults"); if (r) r.innerHTML = this._ouResultsHtml(); } break;
       case "vtqh": this._vtState().f.qh = t.value; clearTimeout(this._vtT); this._vtT = setTimeout(() => this._vtRefresh(), 180); break;
       case "vtq": this._vtState().f.q = t.value; clearTimeout(this._vtT); this._vtT = setTimeout(() => this._vtRefresh(), 180); break;
       case "tname": { const ty = d.types.find((x) => x.id === t.dataset.tid); if (ty) { ty.name = t.value; this._markDirty(); } break; }
@@ -2869,6 +2957,10 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     const t = e.target, act = t.dataset.act, id = t.dataset.id;
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "mnum") { const v = parseFloat(t.value); if (Number.isFinite(v)) { this._busy = false; this._svc("number", "set_value", { entity_id: id, value: v }); } }
+    else if (act === "ouon") { if (this._ou) this._ou.on = t.checked; }
+    else if (act === "ourespect") { if (this._ou) this._ou.respect = t.checked; }
+    else if (act === "oumode") this._ouGlobal({ mode: t.value });
+    else if (act === "oumargin") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ margin: v }); else this._render(); }
     else if (act === "mgfile") this._mgImport(t);
     else if (act === "mgnav") { this._mg.panel.nav = t.value.trim().slice(0, 40) || "Equipo"; this._mg.panel.title = this._mg.panel.nav; }
     else if (act === "mgstitle") { this._mg.panel.sections[+t.dataset.s].title = t.value.trim().slice(0, 40) || "Sección"; }

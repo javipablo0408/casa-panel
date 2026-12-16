@@ -156,6 +156,37 @@ console.log(JSON.stringify(guessRoom("Luz salón", [])));"""
     assert json.loads(lines[1]) is None
 
 
+def test_the_panel_and_the_server_decide_the_outputs_the_same_way():
+    """ouDecide (lo que el panel enseña como «toca encender») debe coincidir con outputs.decide (lo que hace el servidor)."""
+    import json, random, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    from custom_components.casa_panel import outputs
+    src = _source()
+    a, b = src.index("/*OUTPUTS-START*/"), src.index("/*OUTPUTS-END*/")
+    rnd = random.Random(11)
+    cases = []
+    for _ in range(300):
+        sp = round(rnd.uniform(10, 30) * 2) / 2
+        cases.append((rnd.choice(["heat", "cool"]), round(rnd.uniform(sp - 3, sp + 3), 1), sp, round(rnd.uniform(0.1, 2.0), 1)))
+    for sp in (19.0, 21.5):
+        for mar in (0.1, 0.3, 1.0):
+            for d in (-mar, mar, 0.0):
+                cases += [("heat", round(sp + d, 1), sp, mar), ("cool", round(sp + d, 1), sp, mar)]
+    code = src[a:b] + f"""
+const cases = {json.dumps(cases)};
+console.log(JSON.stringify(cases.map(([m, a, s, g]) => ouDecide(m, a, s, g))));
+console.log(JSON.stringify([ouDecide("heat", null, 21, 0.3), ouDecide("heat", 20, NaN, 0.3), ouDecide("heat", "20", 21, 0.3)]));"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:500]
+    lines = out.stdout.decode("utf-8").strip().splitlines()
+    got = json.loads(lines[0])
+    want = [outputs.decide(m, a_, s_, g) for m, a_, s_, g in cases]
+    assert got == want, [(c, g, w) for c, g, w in zip(cases, got, want) if g != w][:5]
+    assert json.loads(lines[1]) == [None, None, None]     # sin lectura válida no decide nada
+
+
 def test_zwave_nodes_are_joined_with_their_ha_devices_and_events_drive_the_screen():
     """zwNodeRows, zwInclusion y zwExclusion: funciones puras que no tocan Home Assistant."""
     import json, shutil, subprocess

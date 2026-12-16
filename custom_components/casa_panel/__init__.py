@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import alerts, heating, profile, services, tsched, virtual, zwave
+from . import alerts, heating, outputs, profile, services, tsched, virtual, zwave
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -42,6 +42,13 @@ _OPT_STR = vol.Any(str, None)
 def _tsched_schema(value):
     try:
         return tsched.validate(value)
+    except ValueError as err:
+        raise vol.Invalid(str(err)) from err
+
+
+def _outputs_schema(value):
+    try:
+        return outputs.validate(value)
     except ValueError as err:
         raise vol.Invalid(str(err)) from err
 
@@ -134,6 +141,7 @@ CONFIG_SCHEMA_WS = vol.Schema(
         vol.Optional("cats"): {str: vol.All(str, vol.Length(max=40))},
         vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
         vol.Optional("tsched"): _tsched_schema,
+        vol.Optional("outputs"): _outputs_schema,
         vol.Optional("machines"): vol.All([_MACHINE_VIEW], vol.Length(max=6), _unique_ids),
         vol.Optional("alerts"): _ALERTS_SCHEMA,
         vol.Optional("machine"): vol.Schema(
@@ -179,6 +187,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_set_config)
     websocket_api.async_register_command(hass, ws_tsched_set)
+    websocket_api.async_register_command(hass, ws_outputs_set)
+    websocket_api.async_register_command(hass, ws_outputs_global)
+    websocket_api.async_register_command(hass, ws_outputs_status)
     websocket_api.async_register_command(hass, ws_machine_panel)
     websocket_api.async_register_command(hass, ws_machine_detect)
     websocket_api.async_register_command(hass, ws_alerts_status)
@@ -213,6 +224,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runner = tsched.Runner(hass, lambda: hass.data[DOMAIN]["config"])
     runner.start()
     hass.data[DOMAIN]["tsched"] = runner
+    out_runner = outputs.Runner(hass, lambda: hass.data[DOMAIN]["config"])
+    out_runner.start()
+    hass.data[DOMAIN]["outputs"] = out_runner
     alert_runner = alerts.Runner(
         hass, lambda: hass.data[DOMAIN]["config"],
         lambda: {"mode": shadow.cfg.get("mode"), "cmp": shadow.last_cmp, "roles": shadow.cfg.get("roles") or {}},
@@ -252,6 +266,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runner = hass.data.get(DOMAIN, {}).get("tsched")
     if runner is not None:
         runner.stop()
+    out_runner = hass.data.get(DOMAIN, {}).get("outputs")
+    if out_runner is not None:
+        out_runner.stop()
     alert_runner = hass.data.get(DOMAIN, {}).get("alerts")
     if alert_runner is not None:
         alert_runner.stop()
@@ -321,6 +338,72 @@ async def ws_tsched_mode(hass, connection, msg):
     else:
         await runner.apply_now(key, "on" if mode == "comfort" else "off", cur["comfort"] if mode == "comfort" else cur["eco"])
     connection.send_result(msg["id"], {"entry": cur})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/outputs_set", vol.Required("key"): vol.All(str, vol.Length(min=1, max=80)), vol.Required("entry"): dict}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_outputs_set(hass, connection, msg):
+    """Guarda los relés que sigue un termostato. Escribe en equipos reales, así que solo lo hace el instalador."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    key = msg["key"]
+    if not outputs.known(hass, data["config"], key):
+        connection.send_error(msg["id"], "unknown_thermostat", "Ese termostato no existe o no tiene temperatura y consigna propias")
+        return
+    cur = data["config"].get("outputs") or outputs.DEFAULT
+    try:
+        new = outputs.validate({"mode": cur.get("mode", "heat"), "margin": cur.get("margin", outputs.DEFAULT_MARGIN),
+                                "items": {**(cur.get("items") or {}), key: msg["entry"]}})
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_config", str(err))
+        return
+    e = new["items"][key]
+    if not e["on"] and not e["switches"]:
+        del new["items"][key]
+    data["config"]["outputs"] = new
+    await data["store"].async_save(data["config"])
+    data["outputs"].config_changed()
+    connection.send_result(msg["id"], {"outputs": new})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/outputs_global", vol.Optional("mode"): vol.In(list(outputs.MODES)), vol.Optional("margin"): vol.Any(int, float)}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_outputs_global(hass, connection, msg):
+    """Modo global (calor o frío) y margen de histéresis de todas las salidas."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    cur = data["config"].get("outputs") or outputs.DEFAULT
+    try:
+        new = outputs.validate({"mode": msg.get("mode", cur.get("mode", "heat")), "margin": msg.get("margin", cur.get("margin", outputs.DEFAULT_MARGIN)),
+                                "items": cur.get("items") or {}})
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_config", str(err))
+        return
+    data["config"]["outputs"] = new
+    await data["store"].async_save(data["config"])
+    data["outputs"].config_changed()
+    connection.send_result(msg["id"], {"outputs": new})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/outputs_status"})
+@websocket_api.require_admin
+@callback
+def ws_outputs_status(hass, connection, msg):
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    connection.send_result(msg["id"], data["outputs"].status())
 
 
 def _configured_machines(cfg: dict) -> list[dict]:
@@ -467,6 +550,8 @@ async def ws_set_config(hass, connection, msg):
         return
     # Los horarios de los termostatos los guardan sus propios comandos: el borrador del Instalador no los pisa.
     clean["tsched"] = data["config"].get("tsched", {})
+    # Igual con las salidas de los termostatos: las guardan sus propios comandos.
+    clean["outputs"] = data["config"].get("outputs", outputs.DEFAULT)
     data["config"] = {**DEFAULT_CONFIG, **clean}
     await data["store"].async_save(data["config"])
     connection.send_result(msg["id"], {"config": data["config"]})

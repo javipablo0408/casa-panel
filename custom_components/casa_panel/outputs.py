@@ -1,0 +1,236 @@
+"""Salidas de los termostatos: relés (electroválvulas) que siguen la consigna con una banda de histéresis.
+
+La regla es la de las automatizaciones «EV … Control por modo global»:
+
+* modo calor: se enciende la salida si la temperatura baja de «consigna − margen» y se apaga si sube de «consigna + margen»;
+* modo frío: al revés;
+* dentro de la banda no se toca nada, así la salida conserva su estado.
+
+Se reevalúa cuando cambia la temperatura o la consigna del termostato, al cambiar el modo o el margen, al arrancar Home Assistant y
+cada 5 minutos, para corregir un relé que se haya quedado desfasado. Sin lectura válida no se toca ninguna salida.
+Solo se llama al servicio de un relé cuando su estado real es distinto del que toca.
+
+La parte que decide (`decide`) es pura y se prueba sin Home Assistant.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+import math
+import re
+from typing import Any
+
+_LOGGER = logging.getLogger(__name__)
+
+MODES = ("heat", "cool")
+MARGIN_MIN, MARGIN_MAX, DEFAULT_MARGIN = 0.1, 2.0, 0.3
+DOMAINS = ("switch", "valve", "input_boolean")
+MAX_SWITCHES, MAX_ITEMS = 8, 200
+DEFAULT: dict[str, Any] = {"mode": "heat", "margin": DEFAULT_MARGIN, "items": {}}
+
+_ENTITY = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+_ON = ("on", "open", "opening")
+_OFF = ("off", "closed", "closing")
+_BAD = ("unavailable", "unknown", "", None)
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, bool) or v in _BAD:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def decide(mode: str, actual: float, setpoint: float, margin: float) -> str | None:
+    """«on» si hay que encender la salida, «off» si hay que apagarla y None si la temperatura está dentro de la banda."""
+    low, high = setpoint - margin, setpoint + margin
+    if mode == "cool":
+        return "on" if actual > high else "off" if actual < low else None
+    return "on" if actual < low else "off" if actual > high else None
+
+
+def validate(value: Any) -> dict[str, Any]:
+    """Valida {mode, margin, items: {clave: {on, switches, respect_off}}}; devuelve una copia limpia."""
+    if not isinstance(value, dict):
+        raise ValueError("salidas: formato no válido")
+    mode = value.get("mode", "heat")
+    if mode not in MODES:
+        raise ValueError("el modo global debe ser calor o frío")
+    margin = value.get("margin", DEFAULT_MARGIN)
+    if isinstance(margin, bool) or not isinstance(margin, (int, float)) or not (MARGIN_MIN <= margin <= MARGIN_MAX):
+        raise ValueError(f"el margen debe estar entre {MARGIN_MIN:g} y {MARGIN_MAX:g} °C")
+    items = value.get("items") or {}
+    if not isinstance(items, dict) or len(items) > MAX_ITEMS:
+        raise ValueError(f"salidas: hasta {MAX_ITEMS} termostatos")
+    out: dict[str, dict[str, Any]] = {}
+    owner: dict[str, str] = {}
+    for key, e in items.items():
+        if not isinstance(key, str) or not (1 <= len(key) <= 80):
+            raise ValueError("clave de termostato no válida")
+        if not isinstance(e, dict):
+            raise ValueError(f"{key}: salidas no válidas")
+        sw = e.get("switches") or []
+        if not isinstance(sw, list) or len(sw) > MAX_SWITCHES:
+            raise ValueError(f"{key}: hasta {MAX_SWITCHES} salidas por termostato")
+        clean_sw: list[str] = []
+        for s in sw:
+            if not isinstance(s, str) or not _ENTITY.match(s) or s.split(".")[0] not in DOMAINS:
+                raise ValueError(f"{key}: «{s}» no es un relé válido (switch, valve o input_boolean)")
+            if s not in clean_sw:
+                clean_sw.append(s)
+        on = bool(e.get("on", False))
+        if on and not clean_sw:
+            raise ValueError(f"{key}: para activar las salidas elige al menos un relé")
+        if on:
+            for s in clean_sw:
+                if s in owner:
+                    raise ValueError(f"{s} ya lo controla {owner[s]}: un relé solo puede seguir a un termostato")
+                owner[s] = key
+        out[key] = {"on": on, "switches": clean_sw, "respect_off": bool(e.get("respect_off", True))}
+    return {"mode": mode, "margin": float(margin), "items": out}
+
+
+def known(hass, cfg: dict[str, Any], key: str) -> bool:
+    """¿Existe ese termostato? Solo los que tienen temperatura y consigna propias: un climate o uno de sonda y consigna."""
+    if key.startswith("climate."):
+        return hass.states.get(key) is not None
+    if key.startswith("therm:"):
+        return any("therm:" + t.get("id", "") == key for t in cfg.get("therms", []))
+    return False
+
+
+class Runner:
+    def __init__(self, hass, get_config):
+        self.hass, self._cfg = hass, get_config
+        self.last: dict[str, dict[str, Any]] = {}
+        self.log: list[dict[str, Any]] = []
+        self._unsub_time = None
+        self._unsub_state = None
+        self._unsub_start = None
+        self._watched: frozenset[str] = frozenset()
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ ciclo de vida
+    def start(self):
+        from homeassistant.helpers.event import async_track_time_interval  # noqa: PLC0415
+        from homeassistant.helpers.start import async_at_started  # noqa: PLC0415
+        self._unsub_time = async_track_time_interval(self.hass, self._tick, dt.timedelta(minutes=5))
+        self._resubscribe()
+        # Como «al arrancar Home Assistant» del YAML: con HA ya en marcha se evalúa ya; si no, cuando termine de arrancar.
+        self._unsub_start = async_at_started(self.hass, self._started)
+
+    def stop(self):
+        for name in ("_unsub_time", "_unsub_state", "_unsub_start"):
+            fn = getattr(self, name)
+            if fn:
+                fn()
+                setattr(self, name, None)
+
+    async def _started(self, hass):
+        await self.async_evaluate()
+
+    async def _tick(self, now):
+        await self.async_evaluate()
+
+    def config_changed(self):
+        """El instalador guardó: se vuelven a vigilar las entidades y se evalúa en el momento."""
+        self._resubscribe()
+        self.hass.async_create_task(self.async_evaluate())
+
+    # ------------------------------------------------------------------ lectura
+    def _settings(self) -> dict[str, Any]:
+        cfg = self._cfg().get("outputs") or DEFAULT
+        return {"mode": cfg.get("mode", "heat"), "margin": float(cfg.get("margin", DEFAULT_MARGIN)), "items": cfg.get("items") or {}}
+
+    def _entities(self, key: str) -> list[str]:
+        if key.startswith("therm:"):
+            t = next((x for x in self._cfg().get("therms", []) if "therm:" + x.get("id", "") == key), None)
+            return [e for e in ((t or {}).get("temp"), (t or {}).get("setpoint")) if e]
+        return [key] if key.startswith("climate.") else []
+
+    def _resubscribe(self):
+        from homeassistant.helpers.event import async_track_state_change_event  # noqa: PLC0415
+        s = self._settings()
+        want = frozenset(e for k, it in s["items"].items() if it.get("on") for e in self._entities(k))
+        if want == self._watched and self._unsub_state:
+            return
+        if self._unsub_state:
+            self._unsub_state()
+            self._unsub_state = None
+        self._watched = want
+        if want:
+            self._unsub_state = async_track_state_change_event(self.hass, list(want), self._on_state)
+
+    async def _on_state(self, event):
+        await self.async_evaluate()
+
+    def _read(self, key: str) -> tuple[float, float, str] | None:
+        """(temperatura, consigna, estado del termostato) o None si falta alguna lectura válida."""
+        if key.startswith("climate."):
+            st = self.hass.states.get(key)
+            if st is None or st.state in ("unavailable", "unknown"):
+                return None
+            actual, setpoint = _num(st.attributes.get("current_temperature")), _num(st.attributes.get("temperature"))
+            return None if actual is None or setpoint is None else (actual, setpoint, st.state)
+        ents = self._entities(key)
+        if len(ents) != 2:
+            return None
+        ts, ss = self.hass.states.get(ents[0]), self.hass.states.get(ents[1])
+        actual, setpoint = _num(ts.state if ts else None), _num(ss.state if ss else None)
+        return None if actual is None or setpoint is None else (actual, setpoint, "on")
+
+    # ------------------------------------------------------------------ decisión y escritura
+    async def async_evaluate(self):
+        async with self._lock:
+            s = self._settings()
+            for key in [k for k in self.last if not (s["items"].get(k) or {}).get("on")]:
+                self.last.pop(key, None)
+            for key, item in s["items"].items():
+                if item.get("on"):
+                    await self._evaluate_one(key, item, s)
+
+    async def _evaluate_one(self, key: str, item: dict[str, Any], s: dict[str, Any]):
+        r = self._read(key)
+        now = dt.datetime.now().timestamp()
+        if r is None:
+            self.last[key] = {"target": None, "reason": "sin lectura: no se toca ninguna salida", "ts": now}
+            return
+        actual, setpoint, hvac = r
+        if item.get("respect_off", True) and hvac == "off":
+            target, reason = "off", "termostato apagado"
+        else:
+            target = decide(s["mode"], actual, setpoint, s["margin"])
+            reason = "dentro de la banda" if target is None else ("pide " + ("calor" if (target == "on") == (s["mode"] == "heat") else "parar"))
+        self.last[key] = {"target": target, "actual": actual, "setpoint": setpoint, "reason": reason, "ts": now}
+        if target is None:
+            return
+        for sw in item.get("switches", []):
+            await self._drive(key, sw, target, actual, setpoint)
+
+    async def _drive(self, key: str, switch: str, target: str, actual: float, setpoint: float):
+        st = self.hass.states.get(switch)
+        if st is None or st.state in ("unavailable", "unknown"):
+            self._note(key, switch, target, actual, setpoint, "sin conexión: no se escribe")
+            return
+        if (target == "on" and st.state in _ON) or (target == "off" and st.state in _OFF):
+            return
+        domain = switch.split(".")[0]
+        service = ("open_valve" if target == "on" else "close_valve") if domain == "valve" else ("turn_on" if target == "on" else "turn_off")
+        try:
+            await self.hass.services.async_call(domain, service, {"entity_id": switch}, blocking=False)
+            self._note(key, switch, target, actual, setpoint, "aplicada")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Salida %s de %s: no se pudo escribir: %s", switch, key, err)
+            self._note(key, switch, target, actual, setpoint, f"error: {err}")
+
+    def status(self) -> dict[str, Any]:
+        return {"last": {k: dict(v) for k, v in self.last.items()}, "log": list(self.log[-15:])}
+
+    def _note(self, key, switch, target, actual, setpoint, result):
+        self.log.append({"key": key, "switch": switch, "target": target, "actual": actual, "setpoint": setpoint, "result": result,
+                         "ts": dt.datetime.now().timestamp()})
+        del self.log[:-40]

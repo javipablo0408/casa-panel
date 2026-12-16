@@ -24,6 +24,8 @@ DEFAULT_CONFIG = {
     "therms": [],
     # Control horario por termostato: {"climate.x" o "therm:<id>": {"on": bool, "comfort": 21, "eco": 17, "plan": [bloques]}}
     "tsched": {},
+    # Relés (electroválvulas) que sigue cada termostato: {"mode": "heat"|"cool", "margin": 0.3, "items": {"climate.x": {"on": true, "switches": ["switch.rele_1"], "respect_off": true}}}
+    "outputs": {"mode": "heat", "margin": 0.3, "items": {}},
     # Vista de máquina (aerotermia…): perfil con diseño de panel y prefijo de sus entidades. {"profile": "haier_r290", "prefix": "haier_r290"}
     "machine": {},
     "machines": [],

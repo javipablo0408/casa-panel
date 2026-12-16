@@ -1,0 +1,374 @@
+# =========================================================
+# EJEMPLO DE LA PERSONA USUARIA: electroválvulas (switch ON = válvula abierta, OFF = cerrada) que siguen a un termostato
+# con modo global calor/frío y margen de histéresis. Copia sin modificar de las automatizaciones; solo se resumen
+# las 7 repeticiones en una lista de (id, alias, climate, relés) porque son idénticas salvo esos tres datos.
+# =========================================================
+input_select:
+  modo_global_climatizacion:
+    name: Modo Global Climatización
+    options:
+      - "calor"
+      - "frio"
+    initial: "calor"
+    icon: mdi:sun-snowflake-variant
+
+input_number:
+  margen_histeresis:
+    name: Margen Histéresis Climatización
+    min: 0.1
+    max: 2.0
+    step: 0.1
+    initial: 0.3
+    unit_of_measurement: "°C"
+    icon: mdi:thermometer-alert
+
+automation:
+
+  - id: control_ev_buhardilla
+    alias: "EV Buhardilla - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_buhardilla
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_buhardilla
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_buhardilla', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_buhardilla', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_3_rele_1
+                    - switch.planta_3_rele_2
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_3_rele_1
+                    - switch.planta_3_rele_2
+
+  - id: control_ev_hab1
+    alias: "EV Hab1 - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_hab1
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_hab1
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_hab1', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_hab1', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_2_rele_6
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_2_rele_6
+
+  - id: control_ev_hab2
+    alias: "EV Hab2 - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_hab2
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_hab2
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_hab2', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_hab2', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_2_rele_4
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_2_rele_4
+
+  - id: control_ev_hab3
+    alias: "EV Hab3 - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_hab3
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_hab3
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_hab3', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_hab3', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_2_rele_5
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_2_rele_5
+
+  - id: control_ev_salon
+    alias: "EV Salón - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_salon
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_salon
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_salon', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_salon', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_1_rele_1
+                    - switch.planta_1_rele_2
+                    - switch.planta_1_rele_3
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_1_rele_1
+                    - switch.planta_1_rele_2
+                    - switch.planta_1_rele_3
+
+  - id: control_ev_sotano1
+    alias: "EV Sótano1 - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_sotano1
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_sotano1
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_sotano1', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_sotano1', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_0_rele_1
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_0_rele_1
+
+  - id: control_ev_sotano2
+    alias: "EV Sótano2 - Control por modo global"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.termostato_sotano2
+        attribute: temperature
+      - platform: state
+        entity_id: climate.termostato_sotano2
+        attribute: current_temperature
+      - platform: state
+        entity_id: input_select.modo_global_climatizacion
+      - platform: state
+        entity_id: input_number.margen_histeresis
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/5"
+    variables:
+      setpoint: "{{ state_attr('climate.termostato_sotano2', 'temperature') }}"
+      actual: "{{ state_attr('climate.termostato_sotano2', 'current_temperature') }}"
+      modo: "{{ states('input_select.modo_global_climatizacion') }}"
+      margen: "{{ states('input_number.margen_histeresis') | float(0.3) }}"
+    condition:
+      - condition: template
+        value_template: "{{ setpoint | is_number and actual | is_number }}"
+    action:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual < (setpoint - margen))
+                     or (modo == 'frio' and actual > (setpoint + margen)) }}
+            sequence:
+              - service: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.planta_0_rele_2
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (modo == 'calor' and actual > (setpoint + margen))
+                     or (modo == 'frio' and actual < (setpoint - margen)) }}
+            sequence:
+              - service: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.planta_0_rele_2
