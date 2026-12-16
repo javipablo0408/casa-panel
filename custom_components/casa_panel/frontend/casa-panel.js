@@ -1149,7 +1149,7 @@ class CasaPanel extends HTMLElement {
     const S = this._zwState; if (!S || !S.op) return;
     const classes = [...this.shadowRoot.querySelectorAll(".zw input[data-cls]:checked")].map((i) => parseInt(i.dataset.cls, 10));
     if (!classes.length) { this._flash("Elige al menos una clave de seguridad, o cancela"); return; }
-    try { await this._hass.callWS({ type: "zwave_js/grant_security_classes", entry_id: S.op.entry, security_classes: classes, client_side_auth: false }); }
+    try { await this._hass.callWS({ type: "zwave_js/grant_security_classes", entry_id: S.op.entry, securityClasses: classes, clientSideAuth: false }); }
     catch (e) { this._flash("No se pudo conceder: " + (e.message || e.code || "error")); }
   }
   async _zwPin() {

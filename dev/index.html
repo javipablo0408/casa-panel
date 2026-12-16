@@ -168,7 +168,9 @@ const mk = () => ({
     }
     if (m.type === "zwave_js/network_status") return { client: { state: "connected" }, controller: { home_id: 3128477405, firmware_version: "7.21", inclusion_state: W.state, nodes: JSON.parse(JSON.stringify(W.nodes)) } };
     if (m.type === "config/device_registry/list") return JSON.parse(JSON.stringify(W.devices));
-    if (m.type === "zwave_js/grant_security_classes") { setTimeout(() => W.cb && W.cb({ event: "validate dsk and enter pin", dsk: "-----12345-67890" }), 60); return null; }
+    if (m.type === "zwave_js/grant_security_classes") {
+      const bad = Object.keys(m).filter((k) => !["type", "entry_id", "securityClasses", "clientSideAuth"].includes(k));
+      if (bad.length || !Array.isArray(m.securityClasses)) throw new Error("extra keys not allowed: " + bad.join(", ")); setTimeout(() => W.cb && W.cb({ event: "validate dsk and enter pin", dsk: "-----12345-67890" }), 60); return null; }
     if (m.type === "zwave_js/validate_dsk_and_enter_pin") {
       setTimeout(() => {
         W.cb && W.cb({ event: "node found", node: { node_id: 14 } });

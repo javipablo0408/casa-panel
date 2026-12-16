@@ -231,6 +231,54 @@ def test_unknown_steps_and_an_unrecognised_menu_stop_with_a_clear_message():
     asyncio.run(run())
 
 
+def test_the_fields_the_panel_sends_are_the_ones_home_assistant_declares():
+    """El panel habla con la API de Z-Wave de Home Assistant (zwave_js/...). Un nombre de campo mal escrito solo falla
+    con el controlador delante («not a valid option, did you mean securityClasses»), así que se compara con el código
+    real de Home Assistant: cada campo enviado debe existir y todos los obligatorios deben ir."""
+    import importlib.util
+    import re
+    from pathlib import Path
+
+    spec = importlib.util.find_spec("homeassistant.components.zwave_js")
+    api = Path(spec.submodule_search_locations[0], "api.py")
+    if not api.exists():
+        return
+    src = api.read_text(encoding="utf-8")
+    consts = dict(re.findall(r'^([A-Z_]+) = "([^"]+)"$', src, re.M))
+    panel = (Path(__file__).parent.parent / "custom_components" / "casa_panel" / "frontend" / "casa-panel.js").read_text(encoding="utf-8")
+
+    def declared(command):
+        i = src.index(f'Required(TYPE): "zwave_js/{command}"')
+        block = src[src.rfind("@websocket_api.websocket_command", 0, i):src.index("async def", i)]
+        out = {}
+        for kind, key in re.findall(r"(Required|Optional|Exclusive)\(\s*([A-Za-z_\"]+)", block):
+            key = key.strip('"')
+            out[consts.get(key, key)] = kind == "Required"
+        return out
+
+    # Los campos que lleva cada mensaje con type: "zwave_js/..." dentro del panel, y los que el esquema real declara.
+    seen = 0
+    for m in re.finditer(r'\{ type: "zwave_js/([a-z_]+)"([^{}]*)\}', panel):
+        command, rest = m.group(1), m.group(2)
+        sent = set()
+        for part in rest.split(","):
+            if ":" in part:
+                key = part.split(":", 1)[0].strip()
+            else:
+                key = part.strip()          # propiedad abreviada, p. ej. { type, pin }
+            if re.fullmatch(r"[A-Za-z_]+", key):
+                sent.add(key)
+        want = declared(command)
+        unknown = sorted(k for k in sent if k not in want)
+        assert not unknown, f"zwave_js/{command}: campos que Home Assistant no conoce {unknown}; declara {sorted(want)}"
+        missing = sorted(k for k, required in want.items() if required and k not in sent and k != "type")
+        # entry_id/device_id pueden ir en una variable aparte (op.entry): solo se exige lo demás
+        missing = [k for k in missing if k not in ("entry_id", "device_id", "id")]
+        assert not missing, f"zwave_js/{command}: faltan campos obligatorios {missing}"
+        seen += 1
+    assert seen >= 6, f"se esperaban al menos 6 mensajes zwave_js/ en el panel, hay {seen}"
+
+
 if __name__ == "__main__":
     import sys
     fails = 0
