@@ -73,10 +73,13 @@ const INSTALL_TABS = {
   termostatos: { label: "Termostatos", desc: "Une varios termostatos en uno solo" },
   zigbee: { label: "Zigbee", desc: "Red Zigbee2MQTT: emparejar, renombrar, asignar estancia y quitar dispositivos" },
   calefaccion: { label: "Calefacción", desc: "Cerebro de calefacción en modo sombra: calcula y compara con tu sistema, sin tocar nada" },
+  avisos: { label: "Avisos", desc: "Notificación al móvil cuando algo falla: fallo de la máquina, dispositivo sin conexión o calefacción que no coincide" },
   servicios: { label: "Servicios", desc: "Instala Mosquitto, Zigbee2MQTT y Tailscale en esta casa" },
   ajustes: { label: "Ajustes", desc: "Nombre del panel y sensores de energía" },
   copia: { label: "Copia", desc: "Copia esta configuración a otra instalación" },
 };
+const ALERT_DEFAULTS = { on: false, notify: [], kinds: { fault: true, offline: true, disagree: true }, offline_min: 15, disagree_min: 60, repeat_hours: 12 };
+const ALERT_LIMITS = { offline_min: [1, 1440], disagree_min: [5, 1440], repeat_hours: [1, 168] };
 const HRANGES = { "1h": ["1H", 3600e3], "6h": ["6H", 6 * 3600e3], "24h": ["24H", 24 * 3600e3], "7d": ["7D", 7 * 86400e3], "30d": ["1 MES", 30 * 86400e3] };
 const Z2M = "zigbee2mqtt";
 const ico = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
@@ -110,6 +113,25 @@ const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const nums = (a) => a.map(Number).filter((n) => Number.isFinite(n));
 const live = (s) => s && s.state !== "unavailable" && s.state !== "unknown";
 
+/*ROOMGUESS-START*/
+/** Palabras de un texto sin acentos, mayúsculas ni plurales sencillos, para comparar nombres. */
+function rgWords(text) {
+  return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w));
+}
+/** Estancia que menciona el nombre de un dispositivo («Luz salón» → Salón). rooms = [[id, nombre]]. Da el id, o null si no hay ninguna o hay dudas. */
+function guessRoom(text, rooms) {
+  const w = rgWords(text); let best = null, bestLen = 0, tie = false;
+  for (const [id, name] of rooms) {
+    const r = rgWords(name); if (!r.length) continue;
+    let hit = false;
+    for (let i = 0; i + r.length <= w.length && !hit; i++) hit = r.every((t, j) => w[i + j] === t);
+    if (!hit) continue;
+    if (r.length > bestLen) { best = id; bestLen = r.length; tie = false; }
+    else if (r.length === bestLen && id !== best) tie = true;
+  }
+  return tie ? null : best;
+}
+/*ROOMGUESS-END*/
 /*MPGEN-START*/
 /** Vista de máquina generada desde las entidades de un dispositivo de Home Assistant (función pura, sin acceso a la red).
  *  items: [{ id, name, unit, dc, options, state }] → { panel, skipped, total }. Misma estructura que el bloque `panel` de un perfil. */
@@ -281,6 +303,7 @@ input[type=range]{width:100%;margin:14px 0 2px;accent-color:var(--c)}
 .empty{text-align:center;color:var(--sec);padding:40px 10px}
 .inst .bar{position:sticky;top:-6px;z-index:2;background:var(--glass-strong);border:1px solid var(--b);border-radius:var(--rs);padding:10px 14px;gap:8px;flex-wrap:wrap;backdrop-filter:blur(14px)}
 .fld{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-size:12px;letter-spacing:.06em;color:var(--sec)}
+.chk{display:flex;align-items:flex-start;gap:8px;margin:8px 0;font-size:14px;letter-spacing:0;color:inherit;cursor:pointer}.chk input{margin-top:3px}.alnum{width:90px}
 .fld input,.fld select,.inst textarea,.tbl input,.tbl select{font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:10px;background:rgba(255,255,255,.05);color:var(--text);min-width:0;width:100%}
 .inst textarea{height:110px;font-family:ui-monospace,monospace;font-size:12px}
 option{background:#1a1c20;color:#f7f8fa}
@@ -1948,6 +1971,139 @@ class CasaPanel extends HTMLElement {
       <div class="nm">${esc(e.name)}${e.area ? `<small>${esc(e.area)}</small>` : ""}</div>${right}</div>${body}</div>`;
   }
 
+  /* ---------- estancias propuestas por el nombre ---------- */
+  _roomProposals(d) {
+    if (this._roomIgnore) return [];
+    const areas = Object.entries(this._hass.areas || {}).map(([id, a]) => [id, a.name]);
+    if (!areas.length) return [];
+    return this._allWith(d).filter((e) => !e.virtual && e.visible && !e.area && !d.rooms[e.id]).map((e) => {
+      const r = guessRoom(`${e.st.attributes.friendly_name || ""} ${e.id.split(".")[1] || ""}`, areas);
+      return r ? { e, room: r, roomName: this._hass.areas[r].name } : null;
+    }).filter(Boolean);
+  }
+  _roomBoxHtml(prop) {
+    if (!prop.length) return "";
+    return `<div class="card"><div class="row" style="gap:8px;margin-bottom:6px"><b>Estancias propuestas por el nombre</b><span class="sp"></span>
+      <button class="btn sm" data-act="roomaccept">Aceptar las ${prop.length}</button><button class="btn sm" data-act="roomignore">Ignorar</button></div>
+      <p class="muted" style="margin:0 0 8px">Dispositivos sin estancia cuyo nombre menciona una. Es una propuesta: revisa antes de aceptar.</p>
+      ${prop.slice(0, 12).map((x) => `<div class="rrow"><div class="rn">${esc(x.e.name)}<small>${esc(x.e.id)}</small></div><span>${esc(x.roomName)}</span><button class="btn sm" data-act="roomone" data-id="${esc(x.e.id)}" data-r="${esc(x.room)}">Aceptar</button></div>`).join("")}
+      ${prop.length > 12 ? `<p class="muted" style="margin:8px 0 0">y ${prop.length - 12} más</p>` : ""}</div>`;
+  }
+
+  /* ---------- puesta en marcha: lista de comprobaciones e informe ---------- */
+  async _comLoadHeating() {
+    try { const r = await this._hass.callWS({ type: "casa_panel/heating_get" }), c = r.config || {}, st = r.stats || {}; this._comHt = { mode: c.mode, profile: c.profile, cycles: st.cycles || 0, agree: st.machine_agree_pct }; }
+    catch (_) { this._comHt = { error: true }; }
+    this._render();
+  }
+  /** Lo que falta antes de entregar la casa. Cada comprobación: ok, opt (opcional), t (título), d (detalle), go (pestaña) e items (lista completa para el informe). */
+  _commissionChecks(d, all, areas, na, nProp = 0) {
+    const list = (arr, n = 5) => arr.slice(0, n).join(", ") + (arr.length > n ? `… (+${arr.length - n})` : "");
+    const nm = (e) => e.name || e.id;
+    const sinRoom = all.filter((e) => e.visible && !e.area);
+    const prop = nProp;
+    const therm = all.filter((e) => e.visible && ["climate", "climate_group", "thermo"].includes(e.dom) && !this._unavailable(e));
+    const noSched = therm.filter((e) => { const t = (d.tsched || {})[e.id]; return !t || !(t.plan || []).length; });
+    const low = [];
+    for (const [id, st] of Object.entries(this._hass.states)) {
+      const a = st.attributes || {};
+      if (a.device_class !== "battery") continue;
+      const n = parseFloat(st.state), dom = id.split(".")[0];
+      if (dom === "sensor" && Number.isFinite(n) && n <= 20) low.push(`${a.friendly_name || id} (${Math.round(n)} %)`);
+      else if (dom === "binary_sensor" && st.state === "on") low.push(`${a.friendly_name || id} (batería baja)`);
+    }
+    const views = this._views || [], badViews = views.filter((v) => this._mpFound(v).n < 3);
+    const al = { ...ALERT_DEFAULTS, ...(d.alerts || {}) }, H = this._comHt;
+    const out = [
+      { ok: areas.length > 0, t: "Estancias", d: areas.length ? `${areas.length} definidas` : "Aún no hay ninguna", go: "estancias" },
+      { ok: !sinRoom.length, t: "Dispositivos con estancia", d: sinRoom.length ? `${sinRoom.length} visibles sin estancia: ${list(sinRoom.map(nm))}${prop ? `. ${prop} con propuesta por el nombre` : ""}` : "Todos los visibles tienen estancia", go: "dispositivos", items: sinRoom.map(nm) },
+      { ok: !na.length, t: "Conexión de dispositivos", d: na.length ? `${na.length} sin conexión: ${list(na.map(nm))}` : "Todos responden", go: "dispositivos", items: na.map(nm) },
+      { ok: !low.length, t: "Baterías", d: low.length ? `${low.length} con batería baja: ${list(low)}` : "Ninguna batería baja", go: "dispositivos", items: low },
+      { ok: !noSched.length, opt: true, t: "Termostatos con horario", d: therm.length ? (noSched.length ? `${noSched.length} de ${therm.length} sin horario: ${list(noSched.map(nm))}` : `${therm.length} con horario`) : "No hay termostatos", go: "termostatos", items: noSched.map(nm) },
+      { ok: views.length > 0 && !badViews.length, opt: !views.length, t: "Vistas de máquina", d: !views.length ? "Ninguna configurada" : badViews.length ? `${badViews.length} sin entidades: ${list(badViews.map((v) => v.name || v.panel.nav))}` : `${views.length} encuentran sus entidades`, go: "ajustes", items: badViews.map((v) => v.name || v.panel.nav) },
+    ];
+    if (H === null) out.push({ ok: false, opt: true, t: "Calefacción", d: "Comprobando…", go: "calefaccion" });
+    else if (H.error) out.push({ ok: false, opt: true, t: "Calefacción", d: "No se pudo leer su estado", go: "calefaccion" });
+    else if (!H.profile || H.mode === "off") out.push({ ok: false, opt: true, t: "Calefacción", d: "Sin configurar (opcional si la casa no tiene máquina)", go: "calefaccion" });
+    else if (H.cycles < 50) out.push({ ok: false, t: "Calefacción", d: `En sombra con solo ${H.cycles} ciclos: déjala funcionar unos días antes de fiarte. Solo compara, no gobierna`, go: "calefaccion" });
+    else if (H.agree != null && H.agree < 90) out.push({ ok: false, t: "Calefacción", d: `En sombra: coincide el ${H.agree} % con la instalación en ${H.cycles} ciclos. Revisa las diferencias`, go: "calefaccion" });
+    else out.push({ ok: true, t: "Calefacción", d: `En sombra: coincide el ${H.agree ?? "—"} % en ${H.cycles} ciclos. Solo compara, no gobierna`, go: "calefaccion" });
+    out.push({ ok: !!(al.on && al.notify.length), opt: true, t: "Avisos automáticos", d: al.on && al.notify.length ? `Activos hacia ${al.notify.length} dispositivo${al.notify.length > 1 ? "s" : ""}` : "No configurados", go: "avisos" });
+    const ng = (d.groups || []).length;
+    out.push({ ok: ng > 0, opt: true, t: "Termostatos agrupados", d: ng ? `${ng} grupo${ng > 1 ? "s" : ""}` : "Opcional: unir varios termostatos en uno", go: "termostatos" });
+    out.push({ ok: Object.keys(d.bg || {}).length > 0, opt: true, t: "Fondos de estancia", d: Object.keys(d.bg || {}).length ? `${Object.keys(d.bg).length} con fondo` : "Opcional: una foto por estancia", go: "estancias" });
+    return out;
+  }
+  /** Informe de la puesta en marcha como página que se descarga y se imprime o se guarda como PDF. */
+  _commissionReport() {
+    const d = this._draft || this._cfg, all = this._allWith(d).filter((e) => !e.virtual);
+    const areas = Object.entries(this._hass.areas || {}).map(([id, a]) => [id, a.name]);
+    const na = all.filter((e) => this._unavailable(e) && (e.visible || !(e.dom === "sensor" || e.dom === "binary_sensor")));
+    const checks = this._commissionChecks(d, all, areas, na, this._roomProposals(d).length);
+    const date = new Date().toLocaleDateString("es", { day: "numeric", month: "long", year: "numeric" });
+    const state = (c) => (c.ok ? ["Correcto", "ok"] : c.opt ? ["Opcional", "opt"] : ["Pendiente", "todo"]);
+    const pend = checks.filter((c) => !c.ok && !c.opt).length;
+    const therm = all.filter((e) => e.visible && ["climate", "climate_group", "thermo"].includes(e.dom)).length;
+    const rows = checks.map((c) => { const [label, cls] = state(c); const items = (c.items || []).slice(0, 40);
+      return `<tr><td class="s ${cls}">${label}</td><td><b>${esc(c.t)}</b><div>${esc(c.d)}</div>${items.length ? `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}${(c.items || []).length > 40 ? `<li>y ${(c.items || []).length - 40} más</li>` : ""}</ul>` : ""}</td></tr>`; }).join("");
+    const title = esc(d.title || "Casa");
+    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Informe de puesta en marcha · ${title}</title><style>
+body{font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;color:#1d2126;max-width:820px;margin:32px auto;padding:0 20px}
+h1{font-size:24px;margin:0 0 4px}.sub{color:#5b6570;margin:0 0 20px}.sum{display:flex;gap:12px;flex-wrap:wrap;margin:0 0 20px}.sum div{flex:1;min-width:120px;border:1px solid #d6dbe0;border-radius:10px;padding:10px 14px}.sum b{display:block;font-size:22px}
+table{border-collapse:collapse;width:100%}td{border-top:1px solid #d6dbe0;padding:10px 8px;vertical-align:top}td.s{width:96px;font-weight:600}.ok{color:#1b7f4b}.opt{color:#6b7580}.todo{color:#b45a00}
+ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b7580;font-size:12px}button{font:inherit;padding:8px 14px;border:1px solid #9aa4ae;border-radius:8px;background:#fff;cursor:pointer}
+@media print{.noprint{display:none}body{margin:0}}</style></head><body>
+<p class="noprint"><button onclick="window.print()">Imprimir o guardar como PDF</button></p>
+<h1>Informe de puesta en marcha</h1><p class="sub">${title} · ${esc(date)}</p>
+<div class="sum"><div><b>${all.filter((e) => e.visible).length}</b>dispositivos visibles</div><div><b>${areas.length}</b>estancias</div><div><b>${therm}</b>termostatos</div><div><b class="${pend ? "todo" : "ok"}">${pend}</b>pendientes</div></div>
+<table>${rows}</table>
+<p class="foot">Generado por Casa Panel. Lo marcado como opcional no impide entregar la instalación.</p></body></html>`;
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([html], { type: "text/html" })); a.download = "informe-puesta-en-marcha.html"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    this._flash("Informe descargado");
+  }
+
+  /* ---------- avisos automáticos ---------- */
+  async _alLoad() {
+    if (this._alBusy) return;
+    this._alBusy = true;
+    try { this._al = await this._hass.callWS({ type: "casa_panel/alerts_status" }); } catch (_) { this._al = { log: [], active: [], services: [], error: true }; }
+    this._alBusy = false; this._render();
+  }
+  async _alTest() {
+    const list = (this._draft.alerts || {}).notify || [];
+    if (!list.length) { this._flash("Elige primero a qué dispositivo avisar"); return; }
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/alerts_test", notify: list });
+      this._flash(r.sent.length ? `Aviso enviado a ${r.sent.length} dispositivo${r.sent.length > 1 ? "s" : ""}` : `No se pudo enviar: ${(r.errors || []).join("; ")}`);
+    } catch (e) { this._flash("Error: " + (e.message || e.code)); }
+    this._al = undefined; this._alLoad();
+  }
+  _alertsHtml(d) {
+    if (this._itab !== "avisos") return "";
+    if (this._al === undefined) { this._al = null; this._alLoad(); }
+    const a = { ...ALERT_DEFAULTS, ...(d.alerts || {}), kinds: { ...ALERT_DEFAULTS.kinds, ...((d.alerts || {}).kinds || {}) } }, A = this._al || { log: [], active: [], services: [] };
+    const svc = [...new Set([...(A.services || []), ...a.notify])];
+    const KIND = [["fault", "Fallo de la máquina", "Cuando una vista de máquina muestra un código de fallo distinto de 0."], ["offline", "Dispositivo sin conexión", "Termostatos, la marcha de las máquinas y las entidades del cerebro de calefacción."], ["disagree", "Calefacción no coincide", "El cerebro en sombra no coincide con la instalación (marcha/paro o impulsión) durante un rato seguido."]];
+    const num = (k, label, unit) => `<label class="fld">${label}<span class="row" style="gap:8px"><input class="alnum" type="number" min="${ALERT_LIMITS[k][0]}" max="${ALERT_LIMITS[k][1]}" data-act="alnum" data-k="${k}" value="${a[k]}"><span class="muted">${unit}</span></span></label>`;
+    const nameOf = (key) => { const id = key.split(":").slice(1).join(":"), s = this._hass.states[id]; return (s && s.attributes.friendly_name) || id; };
+    const when = (ts) => new Date(ts * 1000).toLocaleString("es", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    return `<h2>Avisos automáticos</h2>
+      <div class="card"><label class="chk"><input type="checkbox" data-act="alon" ${a.on ? "checked" : ""}> Activar los avisos de esta casa</label>
+        <p class="muted" style="margin:6px 0 0">Una notificación cuando algo falla y se mantiene. No repite el mismo aviso antes del plazo indicado y avisa una vez cuando se resuelve. Solo manda notificaciones: no toca ningún dispositivo.</p></div>
+      <h2>A quién avisar</h2>
+      <div class="card">${this._al === null ? `<p class="muted" style="margin:0">Buscando los servicios de notificación…</p>` : svc.length
+        ? svc.map((x) => `<label class="chk"><input type="checkbox" data-act="alnotify" data-s="${esc(x)}" ${a.notify.includes(x) ? "checked" : ""}> ${esc(x)}${(A.services || []).includes(x) ? "" : ' <span class="muted">(ya no existe)</span>'}</label>`).join("")
+        : `<p class="muted" style="margin:0">Esta casa no tiene servicios de notificación. Instala la app de Home Assistant en el móvil (crea uno «notify.mobile_app_…») o usa «notify.persistent_notification».</p>`}
+        <div class="row" style="gap:8px;margin-top:10px"><button class="btn" data-act="altest" ${a.notify.length ? "" : "disabled"}>Enviar aviso de prueba</button><span class="muted">Usa lo elegido aquí, sin necesidad de guardar.</span></div></div>
+      <h2>Qué avisar</h2>
+      <div class="card">${KIND.map(([k, t, desc]) => `<label class="chk"><input type="checkbox" data-act="alkind" data-k="${k}" ${a.kinds[k] ? "checked" : ""}> <span>${t}<small class="muted" style="display:block">${desc}</small></span></label>`).join("")}
+        <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:6px">${num("offline_min", "Sin conexión durante", "minutos")}${num("disagree_min", "No coincide durante", "minutos")}${num("repeat_hours", "No repetir antes de", "horas")}</div></div>
+      <h2>Últimos avisos</h2>
+      <div class="card">${(A.active || []).length ? `<p class="warn" style="margin:0 0 8px">En vigilancia ahora: ${A.active.map((x) => esc(nameOf(x.key))).join(", ")}</p>` : ""}
+        ${(A.log || []).length ? A.log.slice(0, 12).map((x) => `<div class="rrow"><div class="rn">${esc(x.title)}<small>${esc(x.message)}</small></div><span class="muted">${when(x.ts)}</span><span class="${x.errors && x.errors.length ? "warn" : "muted"}">${x.errors && x.errors.length ? "con errores" : `${x.sent.length} enviado${x.sent.length === 1 ? "" : "s"}`}</span></div>`).join("") : `<p class="muted" style="margin:0">Todavía no se ha avisado de nada desde que arrancó Home Assistant.</p>`}</div>`;
+  }
+
   /* ---------- instalador ---------- */
   _renderInstaller() {
     if (!this._draft) { this._draft = JSON.parse(JSON.stringify(this._cfg)); this._dirty = false; }
@@ -1971,20 +2127,16 @@ class CasaPanel extends HTMLElement {
       <div><select data-act="ct" data-id="${esc(e.id)}"><option value="">Auto (${esc(defs[e.catAuto]?.label || "")})</option>${this._catOrder(d).map((k) => `<option value="${esc(k)}" ${d.cats[e.id] === k ? "selected" : ""}>${esc(defs[k].label)}</option>`).join("")}</select>${this._unavailable(e) ? ` <span class="pill warn">sin datos</span>` : ""}</div>`).join("");
     const P = {};
     const goto = (v, label) => `<button class="btn sm" data-act="itab" data-v="${v}">${label}</button>`;
-    const sinRoom = all.filter((e) => e.visible && !e.area).length;
-    const steps = [
-      { ok: areas.length > 0, t: "Estancias", d: areas.length ? `${areas.length} definidas` : "Aún no hay ninguna", go: "estancias" },
-      { ok: sinRoom === 0, t: "Dispositivos con estancia", d: sinRoom ? `${sinRoom} visibles sin estancia` : "Todos los visibles tienen estancia", go: "dispositivos" },
-      { ok: d.groups.length > 0, opt: true, t: "Termostatos agrupados", d: d.groups.length ? `${d.groups.length} grupo${d.groups.length > 1 ? "s" : ""}` : "Opcional: unir varios termostatos en uno", go: "termostatos" },
-      { ok: Object.keys(d.bg || {}).length > 0, opt: true, t: "Fondos de estancia", d: Object.keys(d.bg || {}).length ? `${Object.keys(d.bg).length} con fondo` : "Opcional: una foto por estancia", go: "estancias" },
-      { ok: na.length === 0, t: "Conexión de dispositivos", d: na.length ? `${na.length} sin conexión` : "Todos responden", go: "dispositivos" },
-    ];
+    if (this._comHt === undefined && this._admin) { this._comHt = null; this._comLoadHeating(); }
+    const roomProp = this._roomProposals(d);
+    const steps = this._commissionChecks(d, all, areas, na, roomProp.length);
+    const pend = steps.filter((x) => !x.ok && !x.opt).length;
     P.resumen = `<div class="stats">
         <div class="card"><div class="n">${all.length}</div><div class="l">Entidades detectadas</div></div>
         <div class="card"><div class="n">${all.filter((e) => e.visible).length}</div><div class="l">Visibles para el usuario</div></div>
         <div class="card"><div class="n">${areas.length}</div><div class="l">Estancias</div></div>
         <div class="card"><div class="n ${na.length ? "warn" : ""}">${na.length}</div><div class="l">Sin conexión</div></div></div>
-      <h2>Puesta en marcha</h2>
+      <div class="row" style="gap:8px;align-items:center;margin:18px 0 8px"><h2 style="margin:0">Puesta en marcha</h2><span class="${pend ? "warn" : "muted"}">${pend ? `${pend} pendiente${pend > 1 ? "s" : ""}` : "Todo en orden"}</span><span class="sp"></span><button class="btn sm" data-act="report">Exportar informe</button></div>
       <div class="card">${steps.map((x) => `<div class="rrow"><span class="dot ${x.ok ? "ok" : x.opt ? "opt" : "todo"}"></span>
         <div class="rn">${x.t}<small>${esc(x.d)}</small></div>${goto(x.go, x.ok ? "Revisar" : "Abrir")}</div>`).join("")}</div>
       ${na.length ? `<h2>Dispositivos sin conexión</h2><div class="card"><p class="warn" style="margin:0">${na.slice(0, 12).map((e) => esc(e.name)).join(", ")}${na.length > 12 ? "…" : ""}</p></div>` : ""}
@@ -2031,6 +2183,7 @@ class CasaPanel extends HTMLElement {
       <h2>Termostatos virtuales</h2>
       <div class="vt">${this._vtHtml()}</div>`;
     P.dispositivos = `<h2>Dispositivos</h2>
+      ${this._roomBoxHtml(roomProp)}
       <label class="fld"><input data-act="q" value="${esc(this._q)}" placeholder="Buscar por nombre, entidad o estancia…"></label>
       <div class="row" style="flex-wrap:wrap;margin:0 0 10px">
         <select data-act="tf" style="width:auto;font:inherit;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit">
@@ -2053,6 +2206,7 @@ class CasaPanel extends HTMLElement {
         <p class="muted">Sirve para dejar una casa igual que otra. Los entity_id que no existan aquí se ignoran.</p></div>`;
     P.zigbee = `<div class="z2m">${this._z2mHtml()}</div>`;
     P.servicios = `<div class="svc">${this._svcHtml()}</div>`;
+    P.avisos = this._alertsHtml(d);
     P.calefaccion = `<div class="ht">${this._htHtml()}</div>`;
     const tabs = Object.entries(INSTALL_TABS).filter(([k]) => k !== "zigbee" || this._hasZ2m()).map(([k, m]) => {
       const n = { estancias: areas.length, dispositivos: all.length, tipos: d.types.length, termostatos: d.groups.length }[k];
@@ -2237,6 +2391,11 @@ class CasaPanel extends HTMLElement {
       case "mggen": { const v = this.shadowRoot.querySelector('[data-act="mgdev"]').value; if (!v) { this._flash("Elige primero un dispositivo"); break; } this._mpGenerate(v); break; }
       case "mgedit": { const v = this._mpDraftViews(this._draft).find((x) => x.id === t.dataset.id); if (v && v.panel) { this._mg = { panel: JSON.parse(JSON.stringify(v.panel)), skipped: 0, name: v.panel.nav, from: "saved", editId: v.id }; this._render(); } break; }
       case "mvdetect": this._mpDetect(); break;
+      case "report": this._commissionReport(); break;
+      case "roomignore": this._roomIgnore = true; this._render(); break;
+      case "roomone": { this._draft.rooms[t.dataset.id] = t.dataset.r; this._markDirty(); this._render(); break; }
+      case "roomaccept": { const d = this._draft, prop = this._roomProposals(d); for (const x of prop) d.rooms[x.e.id] = x.room; this._markDirty(); this._render(); this._flash(`${prop.length} dispositivos asignados: pulsa Guardar cambios`); break; }
+      case "altest": this._alTest(); break;
       case "htdetect": this._htDetectRoles(); break;
       case "mvdel": { const d = this._draft, vs = this._mpDraftViews(d); d.machines = vs.filter((x) => x.id !== t.dataset.id); this._markDirty(); this._render(); break; }
       case "mvadd": case "mvaddm": {
@@ -2377,6 +2536,10 @@ class CasaPanel extends HTMLElement {
       const from = row.querySelector('[data-act="mgirfrom"]').value, tone = row.querySelector('[data-act="mgirtone"]').value;
       if (from === "" || !Number.isFinite(+from)) delete it.ranges; else it.ranges = [{ to: +from, tone: it.tone || "neutral" }, { tone }];
     }
+    else if (act === "alon") { (this._draft.alerts ||= {}).on = t.checked; this._markDirty(); }
+    else if (act === "alnotify") { const A = (this._draft.alerts ||= {}), cur = new Set(A.notify || []); if (t.checked) cur.add(t.dataset.s); else cur.delete(t.dataset.s); A.notify = [...cur].slice(0, 5); this._markDirty(); this._render(); }
+    else if (act === "alkind") { const A = (this._draft.alerts ||= {}); A.kinds = { ...ALERT_DEFAULTS.kinds, ...(A.kinds || {}), [t.dataset.k]: t.checked }; this._markDirty(); }
+    else if (act === "alnum") { const A = (this._draft.alerts ||= {}), [lo, hi] = ALERT_LIMITS[t.dataset.k], v = Math.round(+t.value); A[t.dataset.k] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : ALERT_DEFAULTS[t.dataset.k]; t.value = A[t.dataset.k]; this._markDirty(); }
     else if (act === "mvname") { const v = this._mpDraftViews(this._draft).find((x) => x.id === t.dataset.id); if (v) { const n = t.value.trim().slice(0, 40); if (n) v.name = n; else delete v.name; this._markDirty(); } }
     else if (act === "mvprefix") { const v = this._mpDraftViews(this._draft).find((x) => x.id === t.dataset.id); if (v) { const x = t.value.trim().toLowerCase().replace(/[^a-z0-9_]/g, ""); if (x) v.prefix = x; else delete v.prefix; this._markDirty(); } }
     else if (act === "selopt") { this._busy = false; this._svc(id.split(".")[0], "select_option", { entity_id: id, option: t.value }); }

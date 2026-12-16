@@ -227,6 +227,16 @@ Cada perfil de máquina puede traer el diseño de su página: secciones con lect
 - **Color según el valor:** cualquier tarjeta puede cambiar de color con su valor con `ranges`, por ejemplo `[{"to": 40, "tone": "blue"}, {"to": 60, "tone": "accent"}, {"tone": "warm"}]`: azul hasta 40, verde hasta 60 y cálido por encima. Hasta 6 tramos, de menor a mayor, y solo el último puede no llevar `to`. En el editor de la vista, cada tarjeta de lectura tiene «por encima de…» y el color para ese caso. Los perfiles incluidos no traen umbrales, porque eso depende de cada máquina.
 - **Perfil completo con cerebro:** un perfil como `haier_r290` añade además `roles`, `limits` y `demand`, y su bloque `panel` se valida al cargarlo (dominios, tipos, tonos, columnas).
 
+## Puesta en marcha, avisos y estancias por nombre
+
+- **Puesta en marcha:** Instalador › Resumen lista lo que falta antes de entregar la casa: estancias, dispositivos visibles sin estancia, entidades sin conexión, baterías bajas (sensores con clase «battery» al 20 % o menos, o con aviso de batería baja), termostatos sin horario, vistas de máquina que no encuentran sus entidades, estado de la calefacción en sombra (pocos ciclos o poca coincidencia cuentan como pendiente; no se da por buena una calefacción con menos de 50 ciclos) y si hay avisos configurados. Lo opcional no cuenta como pendiente. **Exportar informe** descarga una página con el resultado, lista para imprimir o guardar como PDF y entregar al cliente.
+- **Estancias por nombre:** en Instalador › Dispositivos, los dispositivos visibles sin estancia cuyo nombre menciona una estancia existente («Luz salón») se proponen para esa estancia. Se aceptan de uno en uno o todas a la vez, y hay que guardar. Compara palabras enteras sin acentos ni mayúsculas, gana la estancia más específica («Baño principal» antes que «Baño») y, si el nombre menciona dos estancias distintas, no propone nada.
+- **Avisos automáticos:** Instalador › Avisos. Una notificación al móvil (o a cualquier servicio `notify.*` de la casa; cada móvil con la app de Home Assistant tiene el suyo, `notify.mobile_app_…`) cuando:
+  - **Fallo de la máquina:** un elemento de fallo de una vista de máquina marca un código distinto de 0 durante un minuto.
+  - **Dispositivo sin conexión:** un termostato, la marcha de una máquina o una entidad del cerebro de calefacción lleva sin conexión el tiempo indicado (15 minutos por omisión). No vigila el resto de dispositivos, para no avisar por cada sensor Zigbee que parpadee.
+  - **Calefacción no coincide:** el cerebro en sombra no coincide con la instalación (marcha/paro o impulsión a más de 1 °C) durante el tiempo indicado (60 minutos por omisión).
+  Un problema no repite aviso antes de las horas indicadas (12 por omisión) y, al resolverse, manda un único «resuelto». Tras reiniciar Home Assistant se empieza de cero. **Enviar aviso de prueba** usa lo elegido en pantalla sin necesidad de guardar. Este módulo solo lee estados y llama al dominio `notify`: nunca escribe en un dispositivo, y hay una prueba que lo comprueba.
+
 ## Licencia
 
 MIT, ver [LICENSE](LICENSE).

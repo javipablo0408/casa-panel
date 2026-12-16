@@ -589,6 +589,8 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "tsched_mode": {"key": "climate.a", "mode": "eco"},
         "machine_panel": {},
         "machine_detect": {"profile": "haier_r290"},
+        "alerts_status": {},
+        "alerts_test": {"notify": ["notify.mobile_app_javi"]},
         "heating_reset": {},
     }
     seen = set()

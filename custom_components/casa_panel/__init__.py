@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import heating, profile, services, tsched, virtual
+from . import alerts, heating, profile, services, tsched, virtual
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -93,6 +93,23 @@ _MACHINE_VIEW = vol.Schema(
 )
 
 
+def _int_in(lo, hi):
+    def check(v):
+        if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+            raise vol.Invalid(f"debe ser un entero de {lo} a {hi}")
+        return v
+    return check
+
+
+_ALERTS_SCHEMA = vol.Schema(
+    {vol.Optional("on"): bool,
+     vol.Optional("notify"): vol.All([vol.All(str, vol.Match(alerts.NOTIFY_RE))], vol.Length(max=5)),
+     vol.Optional("kinds"): vol.Schema({vol.Optional(k): bool for k in alerts.KINDS}, extra=vol.PREVENT_EXTRA),
+     vol.Optional("offline_min"): _int_in(1, 1440), vol.Optional("disagree_min"): _int_in(5, 1440), vol.Optional("repeat_hours"): _int_in(1, 168)},
+    extra=vol.PREVENT_EXTRA,
+)
+
+
 CONFIG_SCHEMA_WS = vol.Schema(
     {
         vol.Optional("title"): vol.All(str, vol.Length(max=60)),
@@ -118,6 +135,7 @@ CONFIG_SCHEMA_WS = vol.Schema(
         vol.Optional("bg"): {vol.All(str, vol.Length(min=1, max=80)): vol.All(str, vol.Match(_BG_URL_RE))},
         vol.Optional("tsched"): _tsched_schema,
         vol.Optional("machines"): vol.All([_MACHINE_VIEW], vol.Length(max=6), _unique_ids),
+        vol.Optional("alerts"): _ALERTS_SCHEMA,
         vol.Optional("machine"): vol.Schema(
             {vol.Optional("profile"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,40}$")), vol.Optional("prefix"): vol.All(str, vol.Match(r"^[a-z0-9_]{0,60}$")),
              vol.Optional("panel"): _panel_valid},   # vista propia (generada desde un dispositivo o importada): manda sobre la del perfil
@@ -163,6 +181,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_tsched_set)
     websocket_api.async_register_command(hass, ws_machine_panel)
     websocket_api.async_register_command(hass, ws_machine_detect)
+    websocket_api.async_register_command(hass, ws_alerts_status)
+    websocket_api.async_register_command(hass, ws_alerts_test)
     websocket_api.async_register_command(hass, ws_tsched_mode)
     websocket_api.async_register_command(hass, ws_upload_bg)
     websocket_api.async_register_command(hass, ws_delete_bg)
@@ -191,6 +211,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runner = tsched.Runner(hass, lambda: hass.data[DOMAIN]["config"])
     runner.start()
     hass.data[DOMAIN]["tsched"] = runner
+    alert_runner = alerts.Runner(
+        hass, lambda: hass.data[DOMAIN]["config"],
+        lambda: {"mode": shadow.cfg.get("mode"), "cmp": shadow.last_cmp, "roles": shadow.cfg.get("roles") or {}},
+        lambda cfg: _load_views(hass, cfg),
+    )
+    alert_runner.start()
+    hass.data[DOMAIN]["alerts"] = alert_runner
 
     if not hass.data.get(f"{DOMAIN}_static"):
         await hass.http.async_register_static_paths(
@@ -223,6 +250,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runner = hass.data.get(DOMAIN, {}).get("tsched")
     if runner is not None:
         runner.stop()
+    alert_runner = hass.data.get(DOMAIN, {}).get("alerts")
+    if alert_runner is not None:
+        alert_runner.stop()
     shadow = hass.data.get(DOMAIN, {}).get("heating")
     if shadow is not None:
         await shadow.async_close()
@@ -299,16 +329,10 @@ def _configured_machines(cfg: dict) -> list[dict]:
     return [{"id": "main", **old}] if (old.get("profile") or old.get("panel")) else []
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/machine_panel"})
-@websocket_api.async_response
-async def ws_machine_panel(hass, connection, msg):
-    """Vistas de máquina de la casa (cualquier usuario) y, para el instalador, los diseños disponibles."""
-    data = hass.data.get(DOMAIN)
-    if data is None:
-        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
-        return
+async def _load_views(hass, cfg: dict) -> list[dict]:
+    """Las vistas de máquina de la casa con su diseño y su prefijo ya resueltos. Una que no se pueda cargar se salta."""
     views = []
-    for m in _configured_machines(data["config"]):
+    for m in _configured_machines(cfg):
         pid, panel = m.get("profile", ""), m.get("panel")
         if panel is None and pid:
             try:
@@ -320,6 +344,18 @@ async def ws_machine_panel(hass, connection, msg):
         ppre = panel.get("prefix", "")
         prefix = "" if ppre == "" else (m.get("prefix") or ppre)   # una vista de ids completos no lleva prefijo
         views.append({"id": m["id"], "name": m.get("name") or panel.get("nav", ""), "profile": pid, "panel": panel, "prefix": prefix})
+    return views
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/machine_panel"})
+@websocket_api.async_response
+async def ws_machine_panel(hass, connection, msg):
+    """Vistas de máquina de la casa (cualquier usuario) y, para el instalador, los diseños disponibles."""
+    data = hass.data.get(DOMAIN)
+    if data is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    views = await _load_views(hass, data["config"])
     available = await hass.async_add_executor_job(profile.panels) if connection.user.is_admin else []
     first = views[0] if views else {"profile": "", "panel": None, "prefix": ""}
     connection.send_result(msg["id"], {"views": views, "profile": first["profile"], "panel": first["panel"], "prefix": first["prefix"], "available": available})
@@ -362,6 +398,42 @@ async def ws_machine_detect(hass, connection, msg):
             taken.add((m["profile"], m.get("prefix") or ""))
     result = await hass.async_add_executor_job(_detect_machines, ids, taken, msg.get("profile", ""))
     connection.send_result(msg["id"], result)
+
+
+def _notify_services(hass) -> list[str]:
+    """Servicios de notificación que existen en esta casa (los móviles primero)."""
+    names = [f"notify.{k}" for k in hass.services.async_services().get("notify", {}) if k != "send_message"]
+    return sorted(names, key=lambda n: (not n.startswith("notify.mobile_app_"), n))
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/alerts_status"})
+@websocket_api.require_admin
+@callback
+def ws_alerts_status(hass, connection, msg):
+    """Servicios de notificación disponibles y lo último que se ha avisado."""
+    data = hass.data.get(DOMAIN)
+    runner = data.get("alerts") if data else None
+    if runner is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    connection.send_result(msg["id"], {**runner.status(), "services": _notify_services(hass)})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/alerts_test", vol.Optional("notify"): vol.All([vol.All(str, vol.Match(alerts.NOTIFY_RE))], vol.Length(max=5))})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_alerts_test(hass, connection, msg):
+    """Manda un aviso de prueba a los servicios elegidos (o a los guardados) para comprobar que llegan."""
+    data = hass.data.get(DOMAIN)
+    runner = data.get("alerts") if data else None
+    if runner is None:
+        connection.send_error(msg["id"], "not_ready", "Casa Panel no está cargado")
+        return
+    services = msg.get("notify") or alerts.normalize(data["config"].get("alerts"))["notify"]
+    if not services:
+        connection.send_error(msg["id"], "no_target", "Elige primero a qué dispositivo avisar")
+        return
+    connection.send_result(msg["id"], await runner.send_test(services, data["config"].get("title") or "Casa"))
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/get_config"})

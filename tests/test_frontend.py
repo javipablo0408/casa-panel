@@ -125,6 +125,37 @@ console.log(JSON.stringify({{got, plain: mpTone(plain, "50"), closed: mpTone({{t
     assert r["closed"] == "accent"       # por encima de un último tramo con «to» vuelve al color base
 
 
+def test_a_room_is_proposed_only_when_the_device_name_clearly_mentions_one():
+    """guessRoom, la función pura que propone estancia por el nombre; ante la duda no propone nada."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    src = _source()
+    a, b = src.index("/*ROOMGUESS-START*/"), src.index("/*ROOMGUESS-END*/")
+    rooms = [["salon", "Salón"], ["cocina", "Cocina"], ["bano", "Baño"], ["bano_p", "Baño principal"], ["pa", "Planta alta"], ["", ""]]
+    cases = [
+        ("Luz salón", "salon"), ("LUZ SALON", "salon"), ("light.luz_techo_salon", "salon"), ("Luz techo salon", "salon"),    # acentos, mayúsculas y el id
+        ("Luces cocinas", "cocina"),                                           # plural sencillo
+        ("Luz baño principal", "bano_p"), ("Luz baño", "bano"),                # gana la más específica
+        ("Lámpara cocina comedor", "cocina"),                                  # una sola estancia mencionada
+        ("Termostato", None), ("", None), (None, None),                         # nada que proponer
+        ("Luz cocinita", None), ("Luz micrococina", None),                      # solo palabras enteras
+        ("Luz planta alta", "pa"), ("Luz alta", None), ("Planta baja", None),   # la estancia de varias palabras va entera
+        ("Cocina y salón", None),                                              # dos estancias distintas: duda
+    ]
+    code = src[a:b] + f"""
+const rooms = {json.dumps(rooms)}, cases = {json.dumps([c[0] for c in cases])};
+console.log(JSON.stringify(cases.map((t) => guessRoom(t, rooms))));
+console.log(JSON.stringify(guessRoom("Luz salón", [])));"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:500]
+    lines = out.stdout.decode("utf-8").strip().splitlines()
+    got = json.loads(lines[0])
+    assert got == [c[1] for c in cases], [(c[0], g, c[1]) for c, g in zip(cases, got) if g != c[1]]
+    assert json.loads(lines[1]) is None
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

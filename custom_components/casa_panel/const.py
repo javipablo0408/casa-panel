@@ -27,6 +27,7 @@ DEFAULT_CONFIG = {
     # Vista de máquina (aerotermia…): perfil con diseño de panel y prefijo de sus entidades. {"profile": "haier_r290", "prefix": "haier_r290"}
     "machine": {},
     "machines": [],
+    "alerts": {},
     # Tipos de dispositivo propios (cada uno es un panel en el menú) y la clasificación manual.
     # types: [{"id": "t_x", "name": "Radiadores", "icon": "🔥"}]   cats: {entity_id: id_de_tipo}
     "types": [],

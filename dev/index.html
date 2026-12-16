@@ -160,6 +160,12 @@ const mk = () => ({
       const first = views[0] || { profile: "", panel: null, prefix: "" };
       return { views, profile: first.profile, panel: first.panel, prefix: first.prefix, available };
     }
+    if (m.type === "casa_panel/alerts_status") return { log: window.__alog || [], active: window.__aactive || [], services: ["notify.mobile_app_javi", "notify.persistent_notification"] };
+    if (m.type === "casa_panel/alerts_test") {
+      window.__altest = m;
+      (window.__alog ||= []).unshift({ ts: Date.now() / 1000, kind: "test", title: "Casa Demo: aviso de prueba", message: "Si lees esto, las notificaciones de esta casa llegan a este dispositivo.", sent: m.notify, errors: [] });
+      return { sent: m.notify, errors: [] };
+    }
     if (m.type === "casa_panel/machine_detect") {
       window.__detects = (window.__detects || 0) + 1;
       const prof = await (await fetch("../custom_components/casa_panel/profiles/haier_r290.json")).json(), P = prof.panel;
