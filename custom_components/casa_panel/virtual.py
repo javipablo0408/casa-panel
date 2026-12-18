@@ -133,6 +133,33 @@ def _resolve(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _dew_conf(hass: HomeAssistant, spec: dict[str, Any], conf: dict[str, Any]) -> dict[str, Any]:
+    """Protección contra condensación: solo el suelo radiante que refrigera la necesita (humedad obligatoria salvo que se desactive)."""
+    from . import dewpoint
+
+    humidity = spec.get("humidity") or None
+    if humidity:
+        st = hass.states.get(humidity)
+        if st is None:
+            raise VirtualError(f"No existe la entidad {humidity}")
+        if humidity.split(".")[0] != "sensor":
+            raise VirtualError(f"{humidity} no es una sonda de humedad")
+
+    def get(eid: str):
+        s = hass.states.get(eid)
+        return None if s is None else (s.state, dict(s.attributes))
+
+    try:
+        dew = dewpoint.validate(spec.get("dew"), get)
+    except ValueError as err:
+        raise VirtualError(str(err)) from err
+    guard = conf["kind"] == "floor" and "cool" in conf["modes"]
+    if guard and dew["enabled"] and not humidity:
+        raise VirtualError("Para refrigerar con suelo radiante elige la sonda de humedad (protección contra condensación) "
+                           "o desactiva la protección")
+    return {"humidity": humidity, "dew": dew, "dew_guard": guard}
+
+
 async def _wait_entity_id(hass: HomeAssistant, item_id: str) -> str:
     from .climate import unique_id
 
@@ -158,6 +185,7 @@ async def async_create(hass: HomeAssistant, spec: dict[str, Any]) -> dict[str, A
     sensors = list(spec["sensors"])
     conf = _resolve(spec)
     _check_sources(hass, [o for o in (conf["heater"], conf["cooler"], conf["fan"]) if o], sensors)
+    conf.update(_dew_conf(hass, spec, conf))
 
     add = hass.data.get(f"{DOMAIN}_vt_add_entities")
     if add is None:

@@ -21,13 +21,15 @@ import math
 import re
 from typing import Any
 
+from . import dewpoint
+
 _LOGGER = logging.getLogger(__name__)
 
 MODES = ("heat", "cool")
 MARGIN_MIN, MARGIN_MAX, DEFAULT_MARGIN = 0.1, 2.0, 0.3
 DOMAINS = ("switch", "valve", "input_boolean")
 MAX_SWITCHES, MAX_ITEMS = 8, 200
-DEFAULT: dict[str, Any] = {"mode": "heat", "margin": DEFAULT_MARGIN, "items": {}}
+DEFAULT: dict[str, Any] = {"mode": "heat", "margin": DEFAULT_MARGIN, "items": {}, "dew": dict(dewpoint.DEFAULTS)}
 
 _ENTITY = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 _ON = ("on", "open", "opening")
@@ -63,6 +65,10 @@ def validate(value: Any) -> dict[str, Any]:
     margin = value.get("margin", DEFAULT_MARGIN)
     if isinstance(margin, bool) or not isinstance(margin, (int, float)) or not (MARGIN_MIN <= margin <= MARGIN_MAX):
         raise ValueError(f"el margen debe estar entre {MARGIN_MIN:g} y {MARGIN_MAX:g} °C")
+    try:
+        dew = dewpoint.validate(value.get("dew"), None, "Condensación")
+    except ValueError as err:
+        raise ValueError(str(err)) from err
     items = value.get("items") or {}
     if not isinstance(items, dict) or len(items) > MAX_ITEMS:
         raise ValueError(f"salidas: hasta {MAX_ITEMS} termostatos")
@@ -90,8 +96,14 @@ def validate(value: Any) -> dict[str, Any]:
                 if s in owner:
                     raise ValueError(f"{s} ya lo controla {owner[s]}: un relé solo puede seguir a un termostato")
                 owner[s] = key
-        out[key] = {"on": on, "switches": clean_sw, "respect_off": bool(e.get("respect_off", True))}
-    return {"mode": mode, "margin": float(margin), "items": out}
+        humidity = e.get("humidity") or None
+        if humidity is not None and (not isinstance(humidity, str) or not _ENTITY.match(humidity) or humidity.split(".")[0] != "sensor"):
+            raise ValueError(f"{key}: la sonda de humedad debe ser un sensor")
+        guard = e.get("dew", True)
+        if not isinstance(guard, bool):
+            raise ValueError(f"{key}: «proteger contra condensación» debe ser verdadero o falso")
+        out[key] = {"on": on, "switches": clean_sw, "respect_off": bool(e.get("respect_off", True)), "humidity": humidity, "dew": guard}
+    return {"mode": mode, "margin": float(margin), "items": out, "dew": dew}
 
 
 def known(hass, cfg: dict[str, Any], key: str) -> bool:
@@ -112,6 +124,7 @@ class Runner:
         self._unsub_state = None
         self._unsub_start = None
         self._watched: frozenset[str] = frozenset()
+        self._dew: dict[str, dewpoint.Verdict] = {}
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ ciclo de vida
@@ -144,7 +157,8 @@ class Runner:
     # ------------------------------------------------------------------ lectura
     def _settings(self) -> dict[str, Any]:
         cfg = self._cfg().get("outputs") or DEFAULT
-        return {"mode": cfg.get("mode", "heat"), "margin": float(cfg.get("margin", DEFAULT_MARGIN)), "items": cfg.get("items") or {}}
+        return {"mode": cfg.get("mode", "heat"), "margin": float(cfg.get("margin", DEFAULT_MARGIN)), "items": cfg.get("items") or {},
+                "dew": dewpoint.settings(cfg.get("dew"))}
 
     def _entities(self, key: str) -> list[str]:
         if key.startswith("therm:"):
@@ -156,6 +170,10 @@ class Runner:
         from homeassistant.helpers.event import async_track_state_change_event  # noqa: PLC0415
         s = self._settings()
         want = frozenset(e for k, it in s["items"].items() if it.get("on") for e in self._entities(k))
+        if s["mode"] == "cool" and s["dew"]["enabled"]:
+            # En frío también cuentan la humedad de cada termostato y la sonda fría: si cambian, hay que revaluar.
+            want |= frozenset(e for k, it in s["items"].items() if it.get("on") and it.get("dew", True)
+                              for e in (it.get("humidity"), s["dew"].get("surface_sensor")) if e)
         if want == self._watched and self._unsub_state:
             return
         if self._unsub_state:
@@ -200,16 +218,46 @@ class Runner:
             self.last[key] = {"target": None, "reason": "sin lectura: no se toca ninguna salida", "ts": now}
             return
         actual, setpoint, hvac = r
+        verdict = self._dew_verdict(key, item, s, actual)
         if item.get("respect_off", True) and hvac == "off":
             target, reason = "off", "termostato apagado"
+        elif verdict is not None and verdict.blocked:
+            # Riesgo de condensación: se cierra ya (cerrar siempre es seguro) y no se vuelve a abrir hasta que pase.
+            target, reason = "off", verdict.reason
         else:
             target = decide(s["mode"], actual, setpoint, s["margin"])
             reason = "dentro de la banda" if target is None else ("pide " + ("calor" if (target == "on") == (s["mode"] == "heat") else "parar"))
-        self.last[key] = {"target": target, "actual": actual, "setpoint": setpoint, "reason": reason, "ts": now}
+        self.last[key] = {"target": target, "actual": actual, "setpoint": setpoint, "reason": reason, "ts": now,
+                          "dew": None if verdict is None else verdict.public()}
         if target is None:
             return
         for sw in item.get("switches", []):
             await self._drive(key, sw, target, actual, setpoint)
+
+    def _humidity_of(self, key: str, item: dict[str, Any]) -> float | None:
+        """Humedad del termostato: su sonda propia o, en un climate, la que él mismo da."""
+        if item.get("humidity"):
+            st = self.hass.states.get(item["humidity"])
+            return None if st is None else _num(st.state)
+        if key.startswith("climate."):
+            st = self.hass.states.get(key)
+            return None if st is None else _num(st.attributes.get("current_humidity"))
+        return None
+
+    def _dew_verdict(self, key: str, item: dict[str, Any], s: dict[str, Any], actual: float) -> dewpoint.Verdict | None:
+        """Solo en modo frío, con la protección activa en la casa y en ese termostato."""
+        if s["mode"] != "cool" or not s["dew"]["enabled"] or not item.get("dew", True):
+            self._dew.pop(key, None)
+            return None
+        sensor = s["dew"].get("surface_sensor")
+        surface = None
+        if sensor:
+            ss = self.hass.states.get(sensor)
+            surface = None if ss is None else _num(ss.state)
+        prev = key in self._dew and self._dew[key].blocked
+        v = dewpoint.evaluate(prev, actual, self._humidity_of(key, item), surface, s["dew"]["margin"], s["dew"]["min_surface"])
+        self._dew[key] = v
+        return v
 
     async def _drive(self, key: str, switch: str, target: str, actual: float, setpoint: float):
         st = self.hass.states.get(switch)

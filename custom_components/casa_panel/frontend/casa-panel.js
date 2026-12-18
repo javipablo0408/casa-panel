@@ -67,7 +67,7 @@ const VT_KINDS = {
 const VT_ENABLED = ["radiator", "floor"];
 /* Termostato mixto: varios equipos con una sola temperatura. Los valores de partida son los mismos que usa el servidor (mixed.EQUIPMENT). */
 const MX_KINDS = {
-  floor: { label: "Suelo radiante", modes: ["heat", "cool"], tol: 0.5, cycle: 600, fan: false },
+  floor: { label: "Suelo radiante", modes: ["heat", "cool"], tol: 0.5, cycle: 600, fan: false, dew: true },
   radiator: { label: "Radiadores", modes: ["heat"], tol: 0.3, cycle: 180, fan: false },
   fancoil: { label: "Fancoil", modes: ["heat", "cool", "fan_only"], tol: 0.5, cycle: 180, fan: true },
 };
@@ -766,7 +766,8 @@ class CasaPanel extends HTMLElement {
       const a = e.st.attributes;
       // Un termostato mixto cambia por dentro (equipos, modos, velocidades) sin que cambie su estado general: se incluye todo eso.
       const mx = a.casa_mixed ? `|${a.target_heat}|${a.target_cool}|${a.problem || ""}|${(a.equipment || []).map((q) => `${q.id}:${q.on}:${q.mode}:${q.speed}:${q.action}:${q.valve}`).join(",")}` : "";
-      return `${e.id}|${e.st.state}|${a.brightness}|${a.temperature}|${a.current_temperature}|${a.current_position}|${a.hvac_action}${mx}`;
+      const vp = a.engine === "casa_panel" && !a.casa_mixed ? `|${a.problem || ""}` : "";
+      return `${e.id}|${e.st.state}|${a.brightness}|${a.temperature}|${a.current_temperature}|${a.current_position}|${a.hvac_action}${mx}${vp}`;
     }).join("~");
   }
   _maybeRender() {
@@ -977,7 +978,7 @@ class CasaPanel extends HTMLElement {
 
   /* ---------- Termostatos virtuales (calentador + sondas) ---------- */
   _vtState() {
-    return (this._vt = this._vt || { list: [], loaded: false, loading: false, err: null, busy: false, f: { name: "", heater: "", cooler: "", fan: "", sensors: [], room: "", q: "", qh: "", ...VT_KINDS.radiator.f, kind: "radiator", modes: [...VT_KINDS.radiator.modes] } });
+    return (this._vt = this._vt || { list: [], loaded: false, loading: false, err: null, busy: false, f: { name: "", heater: "", cooler: "", fan: "", sensors: [], room: "", q: "", qh: "", humidity: "", dewOn: true, dewMargin: 2, dewMin: 18, dewSensor: "", ...VT_KINDS.radiator.f, kind: "radiator", modes: [...VT_KINDS.radiator.modes] } });
   }
   _vtKind(k) {
     const f = this._vtState().f, d = VT_KINDS[k]; if (!d) return;
@@ -1012,6 +1013,7 @@ class CasaPanel extends HTMLElement {
     const roomOf = (id) => { const e = (h.entities || {})[id]; const d = e && e.device_id && (h.devices || {})[e.device_id]; return (e && e.area_id) || (d && d.area_id) || ""; };
     const heaters = Object.keys(st).filter((id) => /^(switch|fan|input_boolean)\./.test(id)).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const probes = Object.keys(st).filter((id) => id.startsWith("sensor.") && (st[id].attributes.device_class === "temperature" || (!st[id].attributes.device_class && ["°C", "°F", "K"].includes(st[id].attributes.unit_of_measurement)))).map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const humids = Object.keys(st).filter((id) => id.startsWith("sensor.") && st[id].attributes.device_class === "humidity").map((id) => [id, nm(id)]).sort((a, b) => a[1].localeCompare(b[1], "es"));
     const norm = (x) => x.toLowerCase();
     const hq = norm(f.qh), pq = norm(f.q);
     const hShow = heaters.filter(([id, n]) => [f.heater, f.cooler, f.fan].includes(id) || !hq || norm(n + id).includes(hq)).slice(0, 80);
@@ -1047,6 +1049,16 @@ class CasaPanel extends HTMLElement {
           <input data-act="vtq" value="${esc(f.q)}" placeholder="Buscar sonda… (${probes.length})" style="${fld}">
           <div style="max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--b);border-radius:8px;padding:6px 8px">
             ${pShow.length ? pShow.map(([id, n]) => `<label style="display:flex;gap:8px;align-items:center;justify-content:flex-start;font-size:14px;letter-spacing:0;text-transform:none;color:inherit;cursor:pointer;margin:0"><input type="checkbox" data-act="vtsensor" data-id="${esc(id)}" ${f.sensors.includes(id) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${esc(n)} <small style="opacity:.6">${st[id] ? esc(st[id].state) + " " + esc(st[id].attributes.unit_of_measurement || "") : ""}</small></label>`).join("") : `<span class="muted">Ninguna sonda coincide</span>`}</div></div>
+        ${f.kind === "floor" && has("cool") ? `<div class="fld">Condensación (el suelo no debe enfriarse por debajo del punto de rocío)
+          <label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;letter-spacing:0;text-transform:none;font-size:14px;color:inherit;margin:4px 0;cursor:pointer"><input type="checkbox" data-act="vtdewon" ${f.dewOn ? "checked" : ""} style="width:auto;margin:0"> Bloquear la refrigeración si hay riesgo de condensación (recomendado)</label>
+          ${f.dewOn ? `<span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8">Sonda de humedad (necesaria)</span>
+            <input data-act="vthum" value="${esc(f.humidity)}" list="vt-hum" placeholder="Elige la sonda de humedad…" autocomplete="off" spellcheck="false" style="${fld}">
+            <datalist id="vt-hum">${humids.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("")}</datalist>
+            <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px"><label class="fld" style="margin:0">Margen sobre el punto de rocío (°)<input type="number" data-act="vtdewmargin" value="${f.dewMargin}" min="0.5" max="6" step="0.5" style="${fld};width:90px"></label>
+              <label class="fld" style="margin:0">Temperatura mínima del agua (°)<input type="number" data-act="vtdewmin" value="${f.dewMin}" min="8" max="30" step="0.5" style="${fld};width:90px"></label>
+              <label class="fld" style="margin:0;flex:1;min-width:200px">Sonda del agua o del suelo (opcional)<input data-act="vtdewsensor" value="${esc(f.dewSensor)}" list="vt-cold" placeholder="Ninguna" autocomplete="off" spellcheck="false" style="${fld};width:100%;box-sizing:border-box"></label></div>
+            <datalist id="vt-cold">${probes.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("")}</datalist>
+            <span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8">Se bloquea cuando el punto de rocío más el margen alcanza esa temperatura. Si hay sonda se usa su lectura; si no, la mínima. Sin lectura de humedad no se refrigera.</span>` : `<span style="letter-spacing:0;text-transform:none;font-size:12.5px;opacity:.8">Sin protección: el suelo puede enfriarse por debajo del punto de rocío y condensar.</span>`}</div>` : ""}
         <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px">
           ${has("heat") ? `<label class="fld" style="margin:0">Consigna calefacción (°)<input type="number" data-act="vttheat" value="${f.theat}" min="0" max="45" step="0.5" style="${fld};width:90px"></label>` : ""}
           ${has("cool") ? `<label class="fld" style="margin:0">Consigna refrigeración (°)<input type="number" data-act="vttcool" value="${f.tcool}" min="0" max="45" step="0.5" style="${fld};width:90px"></label>` : ""}
@@ -1059,10 +1071,10 @@ class CasaPanel extends HTMLElement {
         <div class="row" style="margin-top:14px"><button class="btn pri" data-act="vtcreate" ${V.busy ? "disabled" : ""}>${V.busy ? "Creando…" : "Crear termostato virtual"}</button></div></div>`;
   }
   /* ---------- Termostatos mixtos: varios equipos (suelo, radiadores, fancoil) con una sola temperatura ---------- */
-  _mxNew() { return { name: "", sensors: [], q: "", humidity: "", room: "", theat: 21, tcool: 24, min: 10, max: 30, equip: [this._mxEq("floor")] }; }
+  _mxNew() { return { name: "", sensors: [], q: "", humidity: "", room: "", theat: 21, tcool: 24, min: 10, max: 30, dew: { on: true, margin: 2, min: 18, sensor: "" }, equip: [this._mxEq("floor")] }; }
   _mxEq(kind) {
     const k = MX_KINDS[kind];
-    return { kind, name: k.label, modes: [...k.modes], heater: "", cooler: "", cold: k.tol, hot: k.tol, cycle: k.cycle, fan: { type: "none", entity: "", n: 3, relays: {}, map: {}, preset: false, band: 1 } };
+    return { kind, name: k.label, modes: [...k.modes], heater: "", cooler: "", cold: k.tol, hot: k.tol, cycle: k.cycle, dew: !!k.dew, fan: { type: "none", entity: "", n: 3, relays: {}, map: {}, preset: false, band: 1 } };
   }
   _mxState() { return (this._mx = this._mx || { f: this._mxNew(), edit: null, busy: false }); }
   /** Rellena el formulario con un termostato mixto ya creado, para editarlo. */
@@ -1070,9 +1082,11 @@ class CasaPanel extends HTMLElement {
     const f = this._mxNew();
     Object.assign(f, { name: it.name, sensors: [...it.sensors], humidity: it.humidity || "", theat: it.target_heat, tcool: it.target_cool, min: it.min_temp, max: it.max_temp });
     f.room = ((this._cfg && this._cfg.rooms) || {})[it.climate] || "";
+    const dw = it.dew || {};
+    f.dew = { on: dw.enabled !== false, margin: dw.margin ?? 2, min: dw.min_surface ?? 18, sensor: dw.surface_sensor || "" };
     f.equip = it.equipment.map((e) => {
       const q = this._mxEq(e.kind), fan = e.fan || { type: "none" }, keys = Object.keys(fan.map || fan.relays || {}).filter((k) => /^[1-5]$/.test(k));
-      return { ...q, id: e.id, name: e.name, modes: [...e.modes], heater: e.heater || "", cooler: e.cooler || "", cold: e.cold_tolerance, hot: e.hot_tolerance, cycle: e.min_cycle_s,
+      return { ...q, id: e.id, name: e.name, modes: [...e.modes], heater: e.heater || "", cooler: e.cooler || "", cold: e.cold_tolerance, hot: e.hot_tolerance, cycle: e.min_cycle_s, dew: !!e.dew_guard,
         fan: { ...q.fan, type: fan.type, entity: fan.entity || "", n: fan.type === "fan" && !fan.map ? fan.speeds || 3 : keys.length || 3, relays: { ...(fan.relays || {}) },
           map: Object.fromEntries(Object.entries(fan.map || {}).map(([k, v]) => [k, String(v)])), preset: fan.type === "fan" && !!fan.map, band: fan.auto_band || 1 } };
     });
@@ -1094,7 +1108,7 @@ class CasaPanel extends HTMLElement {
   _mxPayload(f) {
     const msg = { name: f.name.trim(), sensors: f.sensors, min_temp: Number(f.min), max_temp: Number(f.max), target_heat: Number(f.theat), target_cool: Number(f.tcool), step: "0.5",
       equipment: f.equip.map((e) => {
-        const o = { kind: e.kind, name: (e.name || "").trim() || MX_KINDS[e.kind].label, modes: e.modes, cold_tolerance: Number(e.cold), hot_tolerance: Number(e.hot), min_cycle_s: Number(e.cycle) };
+        const o = { kind: e.kind, name: (e.name || "").trim() || MX_KINDS[e.kind].label, modes: e.modes, cold_tolerance: Number(e.cold), hot_tolerance: Number(e.hot), min_cycle_s: Number(e.cycle), dew_guard: !!e.dew };
         if (e.id) o.id = e.id;
         if (e.heater) o.heater = e.heater;
         if (e.cooler) o.cooler = e.cooler;
@@ -1102,6 +1116,8 @@ class CasaPanel extends HTMLElement {
         return o;
       }) };
     if (f.humidity) msg.humidity = f.humidity;
+    msg.dew = { enabled: !!f.dew.on, margin: Number(f.dew.margin), min_surface: Number(f.dew.min) };
+    if (f.dew.sensor) msg.dew.surface_sensor = f.dew.sensor;
     return msg;
   }
   _mxSetPath(t) {
@@ -1230,6 +1246,7 @@ class CasaPanel extends HTMLElement {
           <input data-act="mxset" data-p="equip.${i}.name" value="${esc(q.name)}" maxlength="40" aria-label="Nombre del equipo" style="${fld};width:180px">
           ${f.equip.length > 1 ? `<button class="btn sm" data-act="mxdeleq" data-i="${i}">Quitar</button>` : ""}</div>
         ${k.modes.length > 1 ? `<div class="row" style="gap:16px;flex-wrap:wrap;margin-top:8px">${k.modes.map((m) => `<label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;letter-spacing:0;text-transform:none;font-size:14px;color:inherit;margin:0;cursor:pointer"><input type="checkbox" data-act="mxmodeck" data-i="${i}" data-m="${m}" ${has(m) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${MX_MODES[m]}</label>`).join("")}</div>` : ""}
+        ${has("cool") ? `<label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;${small};cursor:pointer;margin:8px 0 0"><input type="checkbox" data-act="mxset" data-p="equip.${i}.dew" data-r="1" ${q.dew ? "checked" : ""} style="width:auto;margin:0"> Proteger contra condensación: no refrigera si el punto de rocío se acerca a la temperatura del agua</label>` : ""}
         <div class="mxrow">
           ${has("heat") || has("cool") ? `<label class="fld" style="margin:0;flex:1;min-width:220px">${has("heat") ? "Válvula o relé de calefacción" : "Válvula o relé de refrigeración"}${ent(`equip.${i}.${has("heat") ? "heater" : "cooler"}`, has("heat") ? q.heater : q.cooler, "mx-sw", "Elige una…")}</label>` : ""}
           ${has("heat") && has("cool") ? `<label class="fld" style="margin:0;flex:1;min-width:220px">Válvula o relé de refrigeración${ent(`equip.${i}.cooler`, q.cooler, "mx-sw", "La misma que calefacción (dos tubos)")}</label>` : ""}</div>
@@ -1250,7 +1267,13 @@ class CasaPanel extends HTMLElement {
           <input data-act="mxq" value="${esc(f.q)}" placeholder="Buscar sonda… (${probes.length})" style="${fld}">
           <div style="max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--b);border-radius:8px;padding:6px 8px">
             ${pShow.length ? pShow.map(([i, n]) => `<label style="display:flex;gap:8px;align-items:center;justify-content:flex-start;font-size:14px;letter-spacing:0;text-transform:none;color:inherit;cursor:pointer;margin:0"><input type="checkbox" data-act="mxsensor" data-id="${esc(i)}" ${f.sensors.includes(i) ? "checked" : ""} style="width:auto;flex:none;margin:0;padding:0"> ${esc(n)}</label>`).join("") : `<span class="muted">No hay sondas de temperatura.</span>`}</div></div>
-        <label class="fld">Sonda de humedad (opcional)${ent("humidity", f.humidity, "mx-hum", "Ninguna")}</label>
+        <label class="fld">Sonda de humedad${f.equip.some((q) => q.dew && q.modes.includes("cool")) && f.dew.on ? " (necesaria para proteger contra condensación)" : " (opcional)"}${ent("humidity", f.humidity, "mx-hum", "Ninguna")}</label>
+        ${f.equip.some((q) => q.dew && q.modes.includes("cool")) ? `<div class="mxeq" style="margin-top:6px"><div style="font-weight:600">Condensación</div>
+          <label style="display:flex;gap:6px;align-items:center;justify-content:flex-start;letter-spacing:0;text-transform:none;font-size:14px;color:inherit;margin:6px 0;cursor:pointer"><input type="checkbox" data-act="mxset" data-p="dew.on" data-r="1" ${f.dew.on ? "checked" : ""} style="width:auto;margin:0"> Bloquear la refrigeración si hay riesgo de condensación (recomendado)</label>
+          ${f.dew.on ? `<div class="mxrow"><label class="fld" style="margin:0">Margen sobre el punto de rocío (°)${num("dew.margin", f.dew.margin, 0.5, 6, 0.5)}</label>
+            <label class="fld" style="margin:0">Temperatura mínima del agua (°)${num("dew.min", f.dew.min, 8, 30, 0.5)}</label>
+            <label class="fld" style="margin:0;flex:1;min-width:220px">Sonda del agua o del suelo (opcional)${ent("dew.sensor", f.dew.sensor, "mx-cold", "Ninguna: se usa la temperatura mínima")}</label></div>
+          <span style="${small}">Se bloquea cuando el punto de rocío más el margen alcanza esa temperatura. Si hay sonda se usa su lectura; si no, la mínima que indicas. Sin lectura de humedad no se refrigera.</span>` : `<span style="${small}">Sin protección: el suelo puede enfriarse por debajo del punto de rocío y condensar.</span>`}</div>` : ""}
         <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px">
           <label class="fld" style="margin:0">Consigna calefacción (°)${num("theat", f.theat, 0, 45, 0.5)}</label><label class="fld" style="margin:0">Consigna refrigeración (°)${num("tcool", f.tcool, 0, 45, 0.5)}</label>
           <label class="fld" style="margin:0">Mínima (°)${num("min", f.min, 0, 40, 0.5, "80px")}</label><label class="fld" style="margin:0">Máxima (°)${num("max", f.max, 5, 45, 0.5, "80px")}</label>
@@ -1258,7 +1281,7 @@ class CasaPanel extends HTMLElement {
         <div style="font-weight:600;margin:16px 0 0">Equipos (${f.equip.length} de 4)</div>${f.equip.map(eqHtml).join("")}
         <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">${addBtns}</div>
         <div class="row" style="margin-top:14px;gap:8px"><button class="btn pri" data-act="mxcreate" ${M.busy ? "disabled" : ""}>${M.busy ? "Guardando…" : M.edit ? "Guardar cambios" : "Crear termostato mixto"}</button>${M.edit ? `<button class="btn" data-act="mxcancel">Cancelar</button>` : ""}</div></div>
-      ${dl("mx-sw", by(/^(switch|input_boolean|light|valve)\./))}${dl("mx-sel", by(/^(select|input_select)\./))}${dl("mx-num", by(/^(number|input_number)\./))}${dl("mx-fan", by(/^fan\./))}${dl("mx-cl", by(/^climate\./))}${dl("mx-hum", by(/^sensor\./, (s) => s.attributes.device_class === "humidity"))}</div>`;
+      ${dl("mx-cold", probes)}${dl("mx-sw", by(/^(switch|input_boolean|light|valve)\./))}${dl("mx-sel", by(/^(select|input_select)\./))}${dl("mx-num", by(/^(number|input_number)\./))}${dl("mx-fan", by(/^fan\./))}${dl("mx-cl", by(/^climate\./))}${dl("mx-hum", by(/^sensor\./, (s) => s.attributes.device_class === "humidity"))}</div>`;
   }
   _vtRoomOf(id) {
     const h = this._hass, e = (h.entities || {})[id], d = e && e.device_id && (h.devices || {})[e.device_id];
@@ -1283,6 +1306,7 @@ class CasaPanel extends HTMLElement {
     if (f.modes.includes("fan_only") && !f.fan) { this._flash("Elige la salida del ventilador"); return; }
     if (f.fan && [f.heater, f.cooler].includes(f.fan)) { this._flash("El ventilador debe ser una salida distinta de las válvulas"); return; }
     if (!f.sensors.length) { this._flash("Elige al menos una sonda"); return; }
+    if (f.kind === "floor" && f.modes.includes("cool") && f.dewOn && !f.humidity) { this._flash("Elige la sonda de humedad o desactiva la protección contra condensación"); return; }
     if (!(Number(f.min) < Number(f.max))) { this._flash("La mínima debe ser menor que la máxima"); return; }
     for (const [m, v, n] of [["heat", f.theat, "calefacción"], ["cool", f.tcool, "refrigeración"]]) {
       if (f.modes.includes(m) && !(Number(v) >= Number(f.min) && Number(v) <= Number(f.max))) { this._flash(`La consigna de ${n} debe estar entre la mínima y la máxima`); return; }
@@ -1296,6 +1320,11 @@ class CasaPanel extends HTMLElement {
       if (f.modes.includes("cool") && f.cooler) msg.cooler = f.cooler;
       if (f.modes.includes("cool") && !f.modes.includes("heat")) msg.cooler = f.cooler;
       if (f.modes.includes("fan_only")) msg.fan = f.fan;
+      if (f.kind === "floor" && f.modes.includes("cool")) {
+        msg.dew = { enabled: !!f.dewOn, margin: Number(f.dewMargin), min_surface: Number(f.dewMin) };
+        if (f.dewSensor) msg.dew.surface_sensor = f.dewSensor;
+        if (f.humidity) msg.humidity = f.humidity;
+      }
       if (room) msg.room = room;
       const r = await this._hass.callWS(msg);
       this._vtApplyCfg(r.climate, r.name, room);
@@ -1876,6 +1905,15 @@ class CasaPanel extends HTMLElement {
           <div class="fld">Modo global<div class="ouseg" role="group" aria-label="Modo global"><button data-act="oumode" data-v="heat" class="heat ${heat ? "on" : ""}" aria-pressed="${heat}">Calor</button><button data-act="oumode" data-v="cool" class="cool ${heat ? "" : "on"}" aria-pressed="${!heat}">Frío</button></div></div>
           <div class="fld">Margen de histéresis<div class="oustep"><button data-act="oumstep" data-d="-1" aria-label="Bajar el margen">−</button><input type="number" data-act="oumargin" value="${O.margin}" min="0.1" max="2" step="0.1" aria-label="Margen en grados"><button data-act="oumstep" data-d="1" aria-label="Subir el margen">+</button></div></div>
         </div></div>
+        <div class="ouglobal" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--b)">
+          <div class="oulead"><b>Condensación (solo en frío)</b><small>El suelo radiante no debe enfriarse por debajo del punto de rocío. Si el punto de rocío más el margen alcanza la temperatura del agua, se cierran los relés y no se abren hasta que pase. Sin lectura de humedad no se refrigera.</small></div>
+          <div class="oucontrols">
+            <label class="chk" style="margin:0"><input type="checkbox" data-act="oudewon" ${O.dew.enabled ? "checked" : ""}> <span>Proteger</span></label>
+            ${O.dew.enabled ? `<div class="fld">Margen (°)<div class="oustep"><input type="number" data-act="oudewm" value="${O.dew.margin}" min="0.5" max="6" step="0.5" aria-label="Margen sobre el punto de rocío"></div></div>
+            <div class="fld">Agua mínima (°)<div class="oustep"><input type="number" data-act="oudewmin" value="${O.dew.min_surface}" min="8" max="30" step="0.5" aria-label="Temperatura mínima del agua"></div></div>
+            <div class="fld">Sonda del agua<input data-act="oudewsensor" value="${esc(O.dew.surface_sensor)}" list="ou-cold" placeholder="Ninguna" autocomplete="off" spellcheck="false" style="font:inherit;font-size:14px;padding:6px 8px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit;width:170px"></div>
+            <datalist id="ou-cold">${Object.keys(this._hass.states).filter((id) => id.startsWith("sensor.") && this._hass.states[id].attributes.device_class === "temperature").map((id) => `<option value="${esc(id)}">${esc(this._name(id, this._hass.states[id]))}</option>`).join("")}</datalist>` : ""}
+          </div></div>
         <details class="ouhow"><summary>Cómo funciona</summary><p style="margin:6px 0 0">En ${heat ? "calor" : "frío"}, los relés se ${heat ? "encienden si la temperatura baja" : "encienden si la temperatura sube"} de la consigna ${heat ? "menos" : "más"} el margen y se ${heat ? "apagan si sube" : "apagan si baja"} de la consigna ${heat ? "más" : "menos"} el margen. Dentro de esa banda no se toca nada. Se reevalúa al cambiar la temperatura o la consigna, al arrancar y cada 5 minutos.</p></details></div>` : "";
     return `<h2>Todos los termostatos (${list.length})</h2>
       <p class="muted" style="margin:0 0 12px">${bits ? esc(bits) + ". " : ""}Los que forman parte de un grupo salen en el grupo y no sueltos.</p>${bar}
@@ -2125,7 +2163,9 @@ class CasaPanel extends HTMLElement {
   /* ---------- salidas de los termostatos (relés de electroválvula) ---------- */
   _outputs() {
     const o = this._cfg.outputs || {};
-    return { mode: o.mode === "cool" ? "cool" : "heat", margin: Number.isFinite(+o.margin) ? +o.margin : 0.3, items: o.items || {} };
+    const dw = o.dew || {};
+    return { mode: o.mode === "cool" ? "cool" : "heat", margin: Number.isFinite(+o.margin) ? +o.margin : 0.3, items: o.items || {},
+      dew: { enabled: dw.enabled !== false, margin: Number.isFinite(+dw.margin) ? +dw.margin : 2, min_surface: Number.isFinite(+dw.min_surface) ? +dw.min_surface : 18, surface_sensor: dw.surface_sensor || "" } };
   }
   _ouStore(outputs) { this._cfg.outputs = outputs; if (this._draft) this._draft.outputs = JSON.parse(JSON.stringify(outputs)); }
   async _ouGlobal(patch) {
@@ -2137,7 +2177,7 @@ class CasaPanel extends HTMLElement {
   _ouOpen(key) {
     const e = this._ouEntity(key); if (!e) return;
     const it = this._outputs().items[key];
-    this._ou = { key, name: e.name, on: it ? !!it.on : true, switches: it ? [...it.switches] : [], respect: it ? it.respect_off !== false : true, q: "", err: "", busy: false, status: null, existing: !!it };
+    this._ou = { key, name: e.name, on: it ? !!it.on : true, switches: it ? [...it.switches] : [], respect: it ? it.respect_off !== false : true, dew: it ? it.dew !== false : true, humidity: (it && it.humidity) || "", q: "", err: "", busy: false, status: null, existing: !!it };
     this._render();
     this._hass.callWS({ type: "casa_panel/outputs_status" }).then((r) => { if (this._ou && this._ou.key === key) { this._ou.status = (r.last || {})[key] || null; this._ouRefresh(); } }).catch(() => {});
   }
@@ -2172,6 +2212,9 @@ class CasaPanel extends HTMLElement {
       <div class="chips ouresults" style="margin:8px 0 14px">${this._ouResultsHtml()}</div>
       <label class="chk"><input type="checkbox" data-act="ouon" ${U.on ? "checked" : ""}> <span>Activas: el panel manda a estos relés<small class="muted" style="display:block">Desmarca para dejarlas pausadas sin perder la elección. No se toca ningún relé mientras estén pausadas.</small></span></label>
       <label class="chk"><input type="checkbox" data-act="ourespect" ${U.respect ? "checked" : ""}> <span>Cerrar los relés si el termostato está apagado</span></label>
+      <label class="chk"><input type="checkbox" data-act="oudew" ${U.dew ? "checked" : ""}> <span>Proteger contra condensación en modo frío<small class="muted" style="display:block">Si el punto de rocío se acerca a la temperatura del agua, se cierran los relés y no se abren hasta que pase. Desmárcalo para un aire acondicionado u otro equipo que no enfríe el agua.</small></span></label>
+      ${U.dew ? `<label class="fld" style="margin:6px 0 0">Sonda de humedad (si el termostato no la da él mismo)<input data-act="ouhum" value="${esc(U.humidity)}" list="ou-hum" placeholder="${a.current_humidity != null ? "Usa la del propio termostato" : "Elige la sonda de humedad…"}" autocomplete="off" spellcheck="false" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit"></label>
+        <datalist id="ou-hum">${Object.keys(h.states).filter((id) => id.startsWith("sensor.") && h.states[id].attributes.device_class === "humidity").map((id) => `<option value="${esc(id)}">${esc(this._name(id, h.states[id]))}</option>`).join("")}</datalist>` : ""}
       ${U.err ? `<p class="warn" style="margin:10px 0 0">${esc(U.err)}</p>` : ""}
       <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">${U.existing ? `<button class="btn" data-act="ouclear" ${U.busy ? "disabled" : ""}>Quitar las salidas</button>` : ""}<button class="btn" data-act="ouclose">Cancelar</button><button class="btn pri" data-act="ousave" ${U.busy ? "disabled" : ""}>Guardar</button></div></div>`;
   }
@@ -2180,7 +2223,7 @@ class CasaPanel extends HTMLElement {
     if (!clear && U.on && !U.switches.length) { U.err = "Para activarlas elige al menos un relé."; this._ouRefresh(); return; }
     U.busy = true; U.err = ""; this._ouRefresh();
     try {
-      const entry = clear ? { on: false, switches: [] } : { on: U.on, switches: U.switches, respect_off: U.respect };
+      const entry = clear ? { on: false, switches: [] } : { on: U.on, switches: U.switches, respect_off: U.respect, dew: !!U.dew, humidity: U.dew && U.humidity ? U.humidity : null };
       const r = await this._hass.callWS({ type: "casa_panel/outputs_set", key: U.key, entry });
       this._ouStore(r.outputs); this._ou = null; this._flash(clear ? "Salidas quitadas" : U.on ? "Salidas guardadas y activas" : "Salidas guardadas en pausa"); this._render();
     } catch (e) { U.busy = false; U.err = e.message || e.code || "No se pudo guardar"; this._ouRefresh(); }
@@ -2652,6 +2695,7 @@ class CasaPanel extends HTMLElement {
       if (!a.casa_mixed && (dom === "climate" || dom === "climate_group") && (a.hvac_modes || []).length) {
         body += `<div class="chips" style="justify-content:center">${a.hvac_modes.map((m) => `<button class="btn sm ${st.state === m ? "on" : ""}" data-act="hvac" data-m="${esc(m)}" data-id="${esc(id)}">${HVAC[m] || esc(m)}</button>`).join("")}</div>`;
       }
+      if (!a.casa_mixed && a.engine === "casa_panel" && a.problem) body += `<div class="warn" style="margin-top:8px;font-size:13px;text-align:center">${esc(a.problem)}</div>`;
       if (dom !== "water_heater") body += this._tsCardHtml(id, a);
       if (dom !== "thermo") body += `<button class="btn chartbtn" data-act="hist" data-id="${esc(id)}">${ico("chart")}Ver gráficas</button>`;
       const info = [dom === "climate_group" ? `${a.members} termostato${a.members > 1 ? "s" : ""}${a.members_on < a.members ? ` (${a.members - a.members_on} sin conexión)` : ""}${st.state === "mixed" ? " · modos distintos" : ""}` : ""].filter(Boolean);
@@ -3264,6 +3308,12 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     if (act === "bri") { this._busy = false; this._svc("light", "turn_on", { entity_id: id, brightness_pct: +t.value }); }
     else if (act === "mnum") { const v = parseFloat(t.value); if (Number.isFinite(v)) { this._busy = false; this._svc("number", "set_value", { entity_id: id, value: v }); } }
     else if (act === "ouon") { if (this._ou) this._ou.on = t.checked; }
+    else if (act === "oudew") { if (this._ou) { this._ou.dew = t.checked; this._ouRefresh(); } }
+    else if (act === "ouhum") { if (this._ou) this._ou.humidity = t.value.trim(); }
+    else if (act === "oudewon") this._ouGlobal({ dew: { ...this._outputs().dew, enabled: t.checked } });
+    else if (act === "oudewm") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ dew: { ...this._outputs().dew, margin: v } }); else this._render(); }
+    else if (act === "oudewmin") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ dew: { ...this._outputs().dew, min_surface: v } }); else this._render(); }
+    else if (act === "oudewsensor") this._ouGlobal({ dew: { ...this._outputs().dew, surface_sensor: t.value.trim() || null } });
     else if (act === "ourespect") { if (this._ou) this._ou.respect = t.checked; }
     else if (act === "oumargin") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ margin: v }); else this._render(); }
     else if (act === "mgfile") this._mgImport(t);
@@ -3310,6 +3360,11 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "vttheat") this._vtState().f.theat = parseFloat(t.value);
     else if (act === "vttcool") this._vtState().f.tcool = parseFloat(t.value);
     else if (act === "vtmin") this._vtState().f.min = parseFloat(t.value);
+    else if (act === "vtdewon") { this._vtState().f.dewOn = t.checked; this._vtRefresh(); }
+    else if (act === "vthum") this._vtState().f.humidity = t.value.trim();
+    else if (act === "vtdewmargin") this._vtState().f.dewMargin = parseFloat(t.value);
+    else if (act === "vtdewmin") this._vtState().f.dewMin = parseFloat(t.value);
+    else if (act === "vtdewsensor") this._vtState().f.dewSensor = t.value.trim();
     else if (act === "vtmax") this._vtState().f.max = parseFloat(t.value);
     else if (act === "vtcold") this._vtState().f.cold = Math.min(5, Math.max(0, parseFloat(t.value) || 0));
     else if (act === "vthot") this._vtState().f.hot = Math.min(5, Math.max(0, parseFloat(t.value) || 0));

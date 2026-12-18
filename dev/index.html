@@ -266,14 +266,22 @@ const mk = () => ({
     if (m.type === "casa_panel/outputs_set" || m.type === "casa_panel/outputs_global") {
       // las mismas reglas que outputs.validate del servidor
       const O = JSON.parse(JSON.stringify(stored.outputs || { mode: "heat", margin: 0.3, items: {} }));
+      O.dew = O.dew || { enabled: true, margin: 2, min_surface: 18, surface_sensor: null };
       if (m.type === "casa_panel/outputs_global") {
         if (m.mode) O.mode = m.mode;
+        if (m.dew) {
+          const d = m.dew; window.__dewmsg = m;
+          if (typeof (d.enabled ?? true) !== "boolean") throw { code: "invalid_config", message: "Condensación: «activa» debe ser verdadero o falso" };
+          if (!(d.margin >= 0.5 && d.margin <= 6)) throw { code: "invalid_config", message: "Condensación: el margen debe estar entre 0,5 y 6 °C" };
+          if (!(d.min_surface >= 8 && d.min_surface <= 30)) throw { code: "invalid_config", message: "Condensación: la temperatura mínima de impulsión debe estar entre 8 y 30 °C" };
+          O.dew = { enabled: d.enabled !== false, margin: d.margin, min_surface: d.min_surface, surface_sensor: d.surface_sensor || null };
+        }
         if (m.margin != null) { if (!(m.margin >= 0.1 && m.margin <= 2)) throw { code: "invalid_config", message: "el margen debe estar entre 0,1 y 2 °C" }; O.margin = m.margin; }
       } else {
         const e = m.entry, sw = [...new Set(e.switches || [])]; window.__ouSet = m;
         if (e.on && !sw.length) throw { code: "invalid_config", message: `${m.key}: para activar las salidas elige al menos un relé` };
         for (const k in O.items) if (k !== m.key && O.items[k].on && e.on) for (const x of sw) if (O.items[k].switches.includes(x)) throw { code: "invalid_config", message: `${x} ya lo controla ${k}: un relé solo puede seguir a un termostato` };
-        if (!e.on && !sw.length) delete O.items[m.key]; else O.items[m.key] = { on: !!e.on, switches: sw, respect_off: e.respect_off !== false };
+        if (!e.on && !sw.length) delete O.items[m.key]; else O.items[m.key] = { on: !!e.on, switches: sw, respect_off: e.respect_off !== false, humidity: e.humidity || null, dew: e.dew !== false };
       }
       stored.outputs = O; window.__ouLast = m; return { outputs: O };
     }
@@ -310,10 +318,12 @@ const mk = () => ({
       if (!m.equipment || !m.equipment.length) throw { code: "mixed_error", message: "Añade entre 1 y 4 equipos" };
       const bad = m.equipment.find((e) => e.kind === "fancoil" && (e.modes || []).includes("fan_only") && (!e.fan || e.fan.type === "none"));
       if (bad) throw { code: "mixed_error", message: `«${bad.name}»: para el modo solo ventilador elige cómo se controla el ventilador` };
+      const guarded = m.equipment.find((e) => e.dew_guard && (e.modes || []).includes("cool"));
+      if (guarded && m.dew && m.dew.enabled !== false && !m.humidity) throw { code: "mixed_error", message: `«${guarded.name}»: para refrigerar con este equipo elige la sonda de humedad (protección contra condensación) o desactiva la protección en su opción de condensación` };
       const upd = m.type.endsWith("update"), id = upd ? m.mx_id : Math.random().toString(16).slice(2, 10).padEnd(8, "0");
       if (!upd && window.__vts.some((x) => x.name.toLowerCase() === m.name.toLowerCase())) throw { code: "mixed_error", message: "Ya existe un termostato con ese nombre" };
       const seen = new Set(); const equipment = m.equipment.map((e, i) => ({ ...e, id: e.id || (seen.has(e.kind) ? e.kind + (i + 1) : e.kind), _s: seen.add(e.kind) && undefined, cold_tolerance: e.cold_tolerance, hot_tolerance: e.hot_tolerance, min_cycle_s: e.min_cycle_s, fan: e.fan || { type: "none" } }));
-      const it = { id, name: m.name, climate: "climate.mx_" + id, engine: "mixed", kind: "mixed", sensors: m.sensors, humidity: m.humidity || null, min_temp: m.min_temp, max_temp: m.max_temp, target_heat: m.target_heat, target_cool: m.target_cool, equipment, state: "off" };
+      const it = { id, name: m.name, climate: "climate.mx_" + id, engine: "mixed", kind: "mixed", sensors: m.sensors, humidity: m.humidity || null, dew: m.dew || { enabled: true, margin: 2, min_surface: 18, surface_sensor: null }, min_temp: m.min_temp, max_temp: m.max_temp, target_heat: m.target_heat, target_cool: m.target_cool, equipment, state: "off" };
       window.__vts = upd ? window.__vts.map((x) => (x.id === id ? it : x)) : [...window.__vts, it];
       return it;
     }
@@ -322,6 +332,7 @@ const mk = () => ({
       window.__vtmsg = m;
       if (new URLSearchParams(location.search).get("vterr")) throw { code: "vt_error", message: "Home Assistant no ha aceptado la configuración (base: min_max_temp)" };
       if (window.__vts.some((x) => x.name.toLowerCase() === m.name.toLowerCase())) throw { code: "vt_error", message: "Ya existe un termostato virtual con ese nombre" };
+      if (m.kind === "floor" && (m.modes || []).includes("cool") && !(m.dew && m.dew.enabled === false) && !m.humidity) throw { code: "vt_error", message: "Para refrigerar con suelo radiante elige la sonda de humedad (protección contra condensación) o desactiva la protección" };
       const id = Math.random().toString(16).slice(2, 10).padEnd(8, "0");
       const it = { id, name: m.name, climate: "climate.vt_" + id, engine: "panel", heater: m.heater || null, cooler: m.cooler || null, fan: m.fan || null, sensors: m.sensors, modes: m.modes, kind: m.kind, target_heat: m.target_heat, target_cool: m.target_cool, state: "off" };
       window.__vts.push(it); return it;

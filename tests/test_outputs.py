@@ -100,8 +100,10 @@ def test_it_is_reevaluated_every_five_minutes_like_the_yaml():
 def test_validate():
     ok = outputs.validate({"mode": "cool", "margin": 0.5, "items": {"climate.a": {"on": True, "switches": ["switch.r1", "valve.v1", "switch.r1"]}}})
     assert ok["mode"] == "cool" and ok["margin"] == 0.5
-    assert ok["items"]["climate.a"] == {"on": True, "switches": ["switch.r1", "valve.v1"], "respect_off": True}   # sin repetidos
-    assert outputs.validate({}) == {"mode": "heat", "margin": 0.3, "items": {}}
+    assert ok["items"]["climate.a"] == {"on": True, "switches": ["switch.r1", "valve.v1"], "respect_off": True,
+                                        "humidity": None, "dew": True}   # sin repetidos
+    assert outputs.validate({}) == {"mode": "heat", "margin": 0.3, "items": {},
+                                    "dew": {"enabled": True, "margin": 2.0, "min_surface": 18.0, "surface_sensor": None}}
     assert outputs.validate({"items": {"k": {"on": False}}})["items"]["k"]["switches"] == []   # desactivado puede estar vacío
     for bad in (
         {"mode": "auto"}, {"margin": 0.05}, {"margin": 2.5}, {"margin": True}, {"margin": "0.3"}, "no es un mapa",
@@ -138,7 +140,8 @@ def _cfg(items, mode="heat", margin=0.3, **extra):
 
 
 def _clim(hass, actual, setpoint, state="heat"):
-    hass.states.async_set("climate.t", state, {"current_temperature": actual, "temperature": setpoint})
+    # con una humedad normal (45 %): la protección contra condensación no interviene en estas pruebas de la regla
+    hass.states.async_set("climate.t", state, {"current_temperature": actual, "temperature": setpoint, "current_humidity": 45})
 
 
 async def _rule_flow():

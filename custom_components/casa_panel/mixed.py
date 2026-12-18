@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import engine
+from . import dewpoint, engine
 from .const import DOMAIN
 
 Action = tuple[str, str, dict[str, Any]]
@@ -44,8 +44,9 @@ ID = re.compile(r"^[a-z0-9_]{1,16}$")
 MODE_NAMES = {"heat": "calefacción", "cool": "refrigeración", "fan_only": "solo ventilador"}
 
 # Valores de partida por tipo de equipo: modes · tol: tolerancia (°) · cycle: ciclo mínimo (s) · fan: admite ventilador con velocidades
+# · dew: se protege por defecto contra condensación al refrigerar (el suelo; el fancoil lleva bandeja de condensados)
 EQUIPMENT: dict[str, dict[str, Any]] = {
-    "floor": {"label": "Suelo radiante", "modes": ["heat", "cool"], "tol": 0.5, "cycle": 600, "fan": False},
+    "floor": {"label": "Suelo radiante", "modes": ["heat", "cool"], "tol": 0.5, "cycle": 600, "fan": False, "dew": True},
     "radiator": {"label": "Radiadores", "modes": ["heat"], "tol": 0.3, "cycle": 180, "fan": False},
     "fancoil": {"label": "Fancoil", "modes": ["heat", "cool", "fan_only"], "tol": 0.5, "cycle": 180, "fan": True},
 }
@@ -338,6 +339,10 @@ def validate(spec: dict[str, Any], st: StateFn) -> dict[str, Any]:
     humidity = spec.get("humidity") or None
     if humidity:
         _entity(st, humidity, ("sensor",), "Sonda de humedad")
+    try:
+        dew = dewpoint.validate(spec.get("dew"), st)
+    except ValueError as err:
+        raise MixedError(str(err)) from err
 
     t_min, t_max = _num(spec.get("min_temp", 10)), _num(spec.get("max_temp", 30))
     t_heat, t_cool = _num(spec.get("target_heat", 21)), _num(spec.get("target_cool", 24))
@@ -403,10 +408,18 @@ def validate(spec: dict[str, Any], st: StateFn) -> dict[str, Any]:
                 if e in used:
                     raise MixedError(f"{e} se usa en dos sitios ({used[e]} y {what}): cada salida solo puede gobernarla un equipo")
                 used[e] = what
+        guard = r.get("dew_guard", k.get("dew", False))
+        if not isinstance(guard, bool):
+            raise MixedError(f"{what}: «proteger contra condensación» debe ser verdadero o falso")
+        if guard and "cool" not in modes:
+            guard = False            # sin refrigeración no hay nada que proteger
+        if guard and dew["enabled"] and not humidity:
+            raise MixedError(f"{what}: para refrigerar con este equipo elige la sonda de humedad (protección contra condensación) "
+                             "o desactiva la protección en su opción de condensación")
         equipment.append({"id": eq_id, "kind": kind, "name": ename, "modes": modes, "heater": heater, "cooler": cooler,
-                          "cold_tolerance": tol_c, "hot_tolerance": tol_h, "min_cycle_s": cycle, "fan": fan})
+                          "cold_tolerance": tol_c, "hot_tolerance": tol_h, "min_cycle_s": cycle, "fan": fan, "dew_guard": guard})
     return {"name": name, "sensors": sensors, "humidity": humidity, "min_temp": t_min, "max_temp": t_max, "step": float(step),
-            "target_heat": t_heat, "target_cool": t_cool, "equipment": equipment}
+            "target_heat": t_heat, "target_cool": t_cool, "dew": dew, "equipment": equipment}
 
 
 # ----------------------------------------------------------------------------- control
@@ -458,8 +471,12 @@ def fan_target(fan: dict[str, Any], chosen: str, mode: str, valve_on: bool, cur:
 
 
 def control(item: dict[str, Any], eqs: dict[str, EqState], targets: dict[str, float], cur: float | None, st: StateFn,
-            since: dict[str, float | None], name_of: Callable[[str], str] = lambda e: e) -> Plan:
-    """Decide, equipo a equipo, qué órdenes hacen falta. No toca nada: devuelve el plan."""
+            since: dict[str, float | None], name_of: Callable[[str], str] = lambda e: e,
+            dew: dewpoint.Verdict | None = None) -> Plan:
+    """Decide, equipo a equipo, qué órdenes hacen falta. No toca nada: devuelve el plan.
+
+    `dew` es el veredicto de condensación del termostato: si bloquea, los equipos protegidos (el suelo radiante) no refrigeran
+    y cierran su válvula en el acto, sin esperar al ciclo mínimo (cerrar siempre es seguro)."""
     plan = Plan()
     for eq in item["equipment"]:
         s = eqs[eq["id"]]
@@ -485,11 +502,19 @@ def control(item: dict[str, Any], eqs: dict[str, EqState], targets: dict[str, fl
                     plan.valve_changed.add(eq["id"])
             else:
                 is_on = _is_on(ss)
-                d = engine.decide(mode, cur, targets[mode], eq["cold_tolerance"], eq["hot_tolerance"], is_on, since.get(eq["id"]), eq["min_cycle_s"])
-                want = is_on if d.turn_on is None else d.turn_on
-                if d.turn_on is not None:
-                    plan.actions.append(binary_action(active, d.turn_on))
-                    plan.valve_changed.add(eq["id"])
+                if mode == "cool" and eq.get("dew_guard") and dew is not None and dew.blocked:
+                    want = False
+                    info["dew"] = True
+                    if is_on:
+                        plan.actions.append(binary_action(active, False))
+                        plan.valve_changed.add(eq["id"])
+                    plan.problems.append(f"{ename}: {dew.reason}")
+                else:
+                    d = engine.decide(mode, cur, targets[mode], eq["cold_tolerance"], eq["hot_tolerance"], is_on, since.get(eq["id"]), eq["min_cycle_s"])
+                    want = is_on if d.turn_on is None else d.turn_on
+                    if d.turn_on is not None:
+                        plan.actions.append(binary_action(active, d.turn_on))
+                        plan.valve_changed.add(eq["id"])
                 # El ventilador solo gira con la válvula realmente abierta y deja de girar a la vez que se cierra: soplar antes
                 # de que llegue el agua daría aire frío en calefacción (o caliente en refrigeración).
                 valve_on = is_on and want

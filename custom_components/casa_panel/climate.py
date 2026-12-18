@@ -23,7 +23,7 @@ from homeassistant.const import ATTR_TEMPERATURE, SERVICE_TURN_OFF, SERVICE_TURN
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
-from . import engine
+from . import dewpoint, engine
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +76,11 @@ class VirtualThermostat(RestoreClimate):
             "heat": float(item.get("target_heat", item.get("target", 21.0))),
             "cool": float(item.get("target_cool", item.get("target", 24.0))),
         }
+        self._humidity: str | None = item.get("humidity") or None
+        self._dew_cfg = dewpoint.settings(item.get("dew"))
+        # Solo protege si el alta lo marcó (suelo radiante con refrigeración) y el instalador no lo desactivó.
+        self._dew_guard = bool(item.get("dew_guard")) and self._dew_cfg["enabled"]
+        self._dew: dewpoint.Verdict | None = None
         self._attr_native_temperature_unit = hass.config.units.temperature_unit
         self._attr_min_temp = float(item.get("min_temp", 7.0))
         self._attr_max_temp = float(item.get("max_temp", 35.0))
@@ -114,12 +119,14 @@ class VirtualThermostat(RestoreClimate):
             "target_heat": self._targets["heat"],
             "target_cool": self._targets["cool"] if "cool" in self._modes else None,
             "problem": self._problem,
+            "dew": None if self._dew is None else self._dew.public(),
         }
 
     # ------------------------------------------------------------------ ciclo de vida
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        watch = [*self._sensors, *{o for o in self._outputs.values() if o}]
+        watch = [*self._sensors, *{o for o in self._outputs.values() if o},
+                 *[e for e in (self._humidity, self._dew_cfg.get("surface_sensor")) if self._dew_guard and e]]
         self.async_on_remove(async_track_state_change_event(self.hass, watch, self._async_changed))
         self.async_on_remove(async_track_time_interval(self.hass, self._async_control, CHECK_EVERY))
 
@@ -206,6 +213,12 @@ class VirtualThermostat(RestoreClimate):
             (self.hass.states.get(s).state if self.hass.states.get(s) is not None else None) for s in self._sensors
         )
 
+    def _dew_verdict(self, cur: float | None) -> dewpoint.Verdict:
+        rh, surface = dewpoint.read_inputs(
+            lambda e: (lambda s: None if s is None else (s.state, {}))(self.hass.states.get(e)), self._humidity, self._dew_cfg["surface_sensor"])
+        prev = self._dew is not None and self._dew.blocked
+        return dewpoint.evaluate(prev, cur, rh, surface, self._dew_cfg["margin"], self._dew_cfg["min_surface"])
+
     async def _async_control(self, *_: Any) -> None:
         async with self._lock:
             cur = self._read_temperature()
@@ -231,13 +244,22 @@ class VirtualThermostat(RestoreClimate):
                 self._attr_hvac_action = HVACAction.IDLE
             elif mode in ("heat", "cool") and active is not None:
                 on = self._output_on(active)
-                since = None if self._last_change is None else time.monotonic() - self._last_change
-                d = engine.decide(mode, cur, self._targets[mode], self._cold, self._hot, on, since, self._cycle)
-                if d.turn_on is not None:
-                    _LOGGER.debug("%s: %s -> %s (%s)", self.entity_id, mode, "on" if d.turn_on else "off", d.reason)
-                    await self._async_switch(active, d.turn_on)
-                    self._last_change = time.monotonic()
-                    on = d.turn_on
+                self._dew = self._dew_verdict(cur) if self._dew_guard else None
+                if mode == "cool" and self._dew is not None and self._dew.blocked and cur is not None:
+                    # Riesgo de condensación: se cierra ya, sin esperar al ciclo mínimo (cerrar siempre es seguro).
+                    problems.append(self._dew.reason or "refrigeración bloqueada por condensación")
+                    if on:
+                        await self._async_switch(active, False)
+                        self._last_change = time.monotonic()
+                    on = False
+                else:
+                    since = None if self._last_change is None else time.monotonic() - self._last_change
+                    d = engine.decide(mode, cur, self._targets[mode], self._cold, self._hot, on, since, self._cycle)
+                    if d.turn_on is not None:
+                        _LOGGER.debug("%s: %s -> %s (%s)", self.entity_id, mode, "on" if d.turn_on else "off", d.reason)
+                        await self._async_switch(active, d.turn_on)
+                        self._last_change = time.monotonic()
+                        on = d.turn_on
                 valve_on = on
                 self._attr_hvac_action = (HVACAction.HEATING if mode == "heat" else HVACAction.COOLING) if on else HVACAction.IDLE
             elif mode == "fan_only":

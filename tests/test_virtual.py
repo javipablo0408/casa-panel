@@ -439,7 +439,8 @@ def test_modbus_probes_without_device_class_are_accepted_if_they_measure_tempera
 
 
 # ----------------------------------------------------------------------------- alta, lista y baja
-SPEC = {"name": "Suelo salón", "kind": "floor", "heater": "switch.caldera", "cooler": "switch.frio", "sensors": ["sensor.sonda_a"]}
+SPEC = {"name": "Suelo salón", "kind": "floor", "heater": "switch.caldera", "cooler": "switch.frio", "sensors": ["sensor.sonda_a"],
+        "humidity": "sensor.humedad"}   # el suelo que refrigera necesita la humedad (protección contra condensación)
 
 
 def test_create_registers_the_entity_and_remembers_it():

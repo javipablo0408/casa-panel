@@ -19,7 +19,7 @@ from homeassistant.const import ATTR_TEMPERATURE
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
-from . import engine, mixed
+from . import dewpoint, engine, mixed
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ class MixedThermostat(RestoreClimate):
         self._last_change: dict[str, float | None] = {}
         self._info: dict[str, dict[str, Any]] = {}
         self._problem: str | None = None
+        self._dew: dewpoint.Verdict | None = None
         self._unsubs: list = []
         self._attr_native_current_temperature = None
         self._attr_current_humidity = None
@@ -87,7 +88,8 @@ class MixedThermostat(RestoreClimate):
         return next((e for e in self._item["equipment"] if e["id"] == eq_id), None)
 
     def _watched(self) -> list[str]:
-        return [*self._item["sensors"], *([self._item["humidity"]] if self._item.get("humidity") else []), *mixed.all_outputs(self._item)]
+        extra = [e for e in (self._item.get("humidity"), dewpoint.settings(self._item.get("dew")).get("surface_sensor")) if e]
+        return [*self._item["sensors"], *extra, *mixed.all_outputs(self._item)]
 
     def _subscribe(self) -> None:
         for u in self._unsubs:
@@ -220,6 +222,15 @@ class MixedThermostat(RestoreClimate):
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("%s: no se pudo ejecutar %s.%s sobre %s: %s", self.entity_id, domain, service, data.get("entity_id"), err)
 
+    def _dew_verdict(self, cur: float | None) -> dewpoint.Verdict | None:
+        """Riesgo de condensación, solo si hay algún equipo protegido que sepa refrigerar y la protección está activa."""
+        cfg = dewpoint.settings(self._item.get("dew"))
+        if not cfg["enabled"] or not any(e.get("dew_guard") and "cool" in e["modes"] for e in self._item["equipment"]):
+            return None
+        rh, surface = dewpoint.read_inputs(self._state, self._item.get("humidity"), cfg["surface_sensor"])
+        prev = self._dew is not None and self._dew.blocked
+        return dewpoint.evaluate(prev, cur, rh, surface, cfg["margin"], cfg["min_surface"])
+
     async def _async_control(self, *_: Any) -> None:
         async with self._lock:
             cur = engine.mean_temperature((self.hass.states.get(s).state if self.hass.states.get(s) is not None else None) for s in self._item["sensors"])
@@ -228,7 +239,8 @@ class MixedThermostat(RestoreClimate):
             self._attr_current_humidity = mixed._num(h.state) if h is not None else None
             now = time.monotonic()
             since = {k: (None if v is None else now - v) for k, v in self._last_change.items()}
-            plan = mixed.control(self._item, self._eqs, self._targets, cur, self._state, since, self._name_of)
+            self._dew = self._dew_verdict(cur)
+            plan = mixed.control(self._item, self._eqs, self._targets, cur, self._state, since, self._name_of, self._dew)
             await self._async_run(plan.actions)
             for eid in plan.valve_changed:
                 self._last_change[eid] = time.monotonic()
@@ -249,6 +261,8 @@ class MixedThermostat(RestoreClimate):
             fan = eq.get("fan") or {"type": "none"}
             eqs.append({"id": eq["id"], "kind": eq["kind"], "name": eq["name"], "on": s.on, "mode": s.mode, "modes": eq["modes"],
                         "speed": s.speed, "speeds": self._speeds(eq), "fan_type": fan["type"], "n_speeds": len(mixed.speed_keys(fan)),
-                        "valve": i.get("valve"), "action": i.get("action", "off"), "fan_now": i.get("fan_now")})
+                        "valve": i.get("valve"), "action": i.get("action", "off"), "fan_now": i.get("fan_now"),
+                        "dew_guard": bool(eq.get("dew_guard")), "dew_blocked": bool(i.get("dew"))})
         return {"casa_mixed": True, "engine": "casa_panel", "probes": self._item["sensors"], "equipment": eqs,
-                "target_heat": self._targets["heat"], "target_cool": self._targets["cool"], "problem": self._problem}
+                "target_heat": self._targets["heat"], "target_cool": self._targets["cool"], "problem": self._problem,
+                "dew": None if self._dew is None else self._dew.public()}

@@ -233,6 +233,22 @@ en el fancoil, su velocidad (Off, Auto, 1, 2, 3).
   Una salida sin conexión se señala y no se manda nada. Al borrar el termostato, las salidas quedan apagadas.
 - **Quién puede qué:** el instalador crea, edita y borra; cualquier usuario del panel enciende, apaga y cambia modo y velocidad.
 
+## Protección contra condensación (suelo radiante)
+
+Refrigerar por el suelo con el agua más fría que el punto de rocío del aire produce condensación: gotas, humedad en el pavimento y moho. Casa Panel lo evita calculando el punto de rocío con la temperatura y la humedad de la estancia (fórmula de Magnus) y bloqueando la refrigeración cuando
+
+> punto de rocío + margen ≥ temperatura fría de referencia
+
+La temperatura fría de referencia es la que lee una **sonda del agua o del suelo** (opcional) o, si no la hay, la **temperatura mínima del agua** que indiques (18 °C por defecto). El margen por defecto es de 2 °C. Con esos valores, 26 °C y 70 % de humedad (punto de rocío 20 °C) bloquean el frío, y 24 °C con 45 % (11 °C) lo permiten.
+
+- **Dónde actúa:** en el suelo radiante de un **termostato mixto**, en un **termostato virtual de suelo radiante** y en las **salidas (relés)** de cualquier termostato cuando el modo global es frío. El fancoil no se protege por defecto (lleva bandeja de condensados), aunque se puede activar. La calefacción nunca se bloquea.
+- **Cierra al instante:** el bloqueo ignora el ciclo mínimo del equipo (cerrar una válvula siempre es seguro) y no se vuelve a abrir mientras dure el riesgo.
+- **Sin parpadeos:** una vez bloqueado, solo se libera cuando el punto de rocío más el margen queda 0,5 °C por debajo del límite.
+- **Falla hacia el lado seguro:** si la sonda de humedad no da lectura (o da un valor imposible), o falta la temperatura, **no se refrigera** y la tarjeta lo explica. En las salidas de un `climate`, la humedad es la que da el propio termostato (`current_humidity`) o la sonda que elijas en «Salidas».
+- **Obligatoria al crear:** un suelo que refrigera exige la sonda de humedad. Si el instalador asume el riesgo, puede desactivar la protección en el propio termostato; en las salidas, se desmarca por termostato o para toda la casa (Instalador › Termostatos).
+- **Lo que verás:** el atributo `dew` de la entidad (estado, punto de rocío, límite) y un aviso en la tarjeta («refrigeración bloqueada por condensación: punto de rocío 20,1 °C…»).
+- **Límites:** las temperaturas se entienden en °C. La aerotermia (modo frío de la máquina) todavía no lleva esta protección: se gobierna desde su propio perfil.
+
 ## Parámetros de máquinas (números, selectores y botones)
 
 El panel muestra y controla también `number`, `input_number`, `select`, `input_select`, `button` e `input_button`: los parámetros de una aerotermia, un PLC o cualquier equipo. Los números suben y bajan con su propio paso y límites, los selectores ofrecen sus opciones y los botones piden confirmación antes de pulsarse. Las entidades de diagnóstico o configuración, y los sensores sin datos, siguen ocultos por defecto; en cada estancia el instalador ve un aviso con cuántas quedan ocultas y cómo mostrarlas (Instalador › Dispositivos, buscar la estancia y «Mostrar los N»).

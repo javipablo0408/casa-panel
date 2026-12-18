@@ -361,7 +361,7 @@ async def ws_outputs_set(hass, connection, msg):
     cur = data["config"].get("outputs") or outputs.DEFAULT
     try:
         new = outputs.validate({"mode": cur.get("mode", "heat"), "margin": cur.get("margin", outputs.DEFAULT_MARGIN),
-                                "items": {**(cur.get("items") or {}), key: msg["entry"]}})
+                                "dew": cur.get("dew"), "items": {**(cur.get("items") or {}), key: msg["entry"]}})
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_config", str(err))
         return
@@ -375,7 +375,8 @@ async def ws_outputs_set(hass, connection, msg):
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/outputs_global", vol.Optional("mode"): vol.In(list(outputs.MODES)), vol.Optional("margin"): vol.Any(int, float)}
+    {vol.Required("type"): f"{DOMAIN}/outputs_global", vol.Optional("mode"): vol.In(list(outputs.MODES)), vol.Optional("margin"): vol.Any(int, float),
+     vol.Optional("dew"): dict}
 )
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -388,7 +389,7 @@ async def ws_outputs_global(hass, connection, msg):
     cur = data["config"].get("outputs") or outputs.DEFAULT
     try:
         new = outputs.validate({"mode": msg.get("mode", cur.get("mode", "heat")), "margin": msg.get("margin", cur.get("margin", outputs.DEFAULT_MARGIN)),
-                                "items": cur.get("items") or {}})
+                                "dew": msg.get("dew", cur.get("dew")), "items": cur.get("items") or {}})
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_config", str(err))
         return
@@ -688,6 +689,8 @@ async def ws_vt_list(hass, connection, msg):
         vol.Optional("fan"): vol.Any(None, vol.Match(r"^(switch|fan|input_boolean)\.[a-z0-9_]+$")),
         vol.Required("sensors"): vol.All([vol.Match(r"^sensor\.[a-z0-9_]+$")], vol.Length(min=1, max=6)),
         vol.Optional("kind"): vol.In(list(virtual.KINDS)),
+        vol.Optional("humidity"): vol.Any(None, "", vol.Match(r"^sensor\.[a-z0-9_]+$")),
+        vol.Optional("dew"): vol.Any(None, dict),
         vol.Optional("modes"): vol.All([vol.In(list(virtual.ALL_MODES))], vol.Length(min=1, max=3)),
         vol.Optional("cold_tolerance"): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         vol.Optional("hot_tolerance"): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
@@ -736,6 +739,7 @@ _MIXED_FIELDS = {
     vol.Required("name"): vol.All(str, vol.Length(min=1, max=60)),
     vol.Required("sensors"): vol.All([vol.Match(r"^sensor\.[a-z0-9_]+$")], vol.Length(min=1, max=6)),
     vol.Optional("humidity"): vol.Any(None, "", vol.Match(r"^sensor\.[a-z0-9_]+$")),
+    vol.Optional("dew"): vol.Any(None, dict),
     vol.Required("equipment"): vol.All([dict], vol.Length(min=1, max=mixed.MAX_EQUIPMENT)),
     vol.Optional("min_temp"): vol.All(vol.Coerce(float), vol.Range(min=0, max=40)),
     vol.Optional("max_temp"): vol.All(vol.Coerce(float), vol.Range(min=5, max=45)),
