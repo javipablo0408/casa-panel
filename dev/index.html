@@ -366,7 +366,12 @@ const mk = () => ({
         const learning = { autocal: { enabled: true, last: { ts: Date.now() / 1000, zones: { Z1: { slope: [0.6, 0.65], offset: [0, 0.5], err: -0.9 } } } }, enabled: true, can_run: !!(H.cfg.roles || {}).zone_call, zones: Object.fromEntries(H.cfg.zones.map((z, i) => [z.name, {
           learned: i === 0 ? { ...L0, ...(H.imported ? { overshoot: 0.06 } : { overshoot: 0, lag_min: 0, ramp_up: 0, ramp_down: 0, cycles: 0 }), measuring: true } : { ...L0, overshoot: 0, lag_min: 0, ramp_up: 0, ramp_down: 0, cycles: 0 },
           helpers: z.overshoot ? { overshoot: 0.06, lag_min: 49, ramp_up: 0.24, ramp_down: 0.19, cycles: 37, err_ema: -0.18, slope: 0.65, offset: 0.5, inertia_hs: 540 } : {}, uses: { overshoot: z.overshoot ? "entity" : "own", lag_min: "own", ramp_up: "own" } }])) };
-        return { rev: H.rev, learning, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
+        const A = (H.act = H.act || { armed: false, since: null, forced: false, max_jump: 3, reason: null, note: null, last_write_ts: null, last_written: null, log: [] });
+        const gaps = on && n < 100 && !new URLSearchParams(location.search).get("evidence") ? [`Solo hay ${n} ciclos comparados; hacen falta al menos 100.`] : [];
+        const blockers = !on ? ["La calefacción tiene que estar en modo sombra."] : new URLSearchParams(location.search).get("blocked") ? ["El perfil de la máquina no está verificado: no se le deja escribir."] : [];
+        const active = { ...A, log: A.log.slice(), blockers, warnings: (H.cfg.extras || {}).applied_ts ? ["Tu instalación ya escribe esta consigna (hay entidades de su automatización enlazadas). Desactiva esa automatización antes de armar, o las dos se pelearán por la misma consigna; si se detecta, Casa Panel se para sola."] : [], gaps,
+          can_arm: !blockers.length && !gaps.length, can_force: !blockers.length && !!gaps.length, thresholds: { cycles: 100, machine_agree: 85, supply_cycles: 30, supply_agree: 70, max_jump: [0.5, 10] } };
+        return { rev: H.rev, learning, active, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
           roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
           zone_fields: { temp: { domains: ["sensor", "number", "input_number", "climate"], required: true }, setpoint: { domains: ["number", "input_number", "sensor", "climate"], required: true }, overshoot: { domains: ["input_number", "number", "sensor"], required: false }, lag: { domains: ["input_number", "number", "sensor"], required: false }, occupied: { domains: ["binary_sensor", "input_boolean", "switch"], required: false }, schedule: { domains: ["schedule"], required: false }, ramp_up: { domains: ["input_number", "number", "sensor"], required: false }, slope: { domains: ["input_number", "number"], required: false }, offset: { domains: ["input_number", "number"], required: false }, cycle: { domains: ["input_boolean", "binary_sensor"], required: false } },
           extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
@@ -389,6 +394,15 @@ const mk = () => ({
       }
       if (m.type === "casa_panel/heating_import_learning") { H.imported = true; return { ...status(), imported: { [H.cfg.zones[0] ? H.cfg.zones[0].name : "Z1"]: ["cycles", "lag_min", "overshoot", "ramp_down", "ramp_up"] } }; }
       if (m.type === "casa_panel/heating_reset") { H.cycles = 0; return status(); }
+      if (m.type === "casa_panel/heating_arm") {
+        window.__arm = m; const st = status().active;
+        if (st.blockers.length) { const e = new Error(st.blockers.join(" ")); e.code = "active_blocked"; throw e; }
+        if (st.gaps.length && !m.force) { const e = new Error(st.gaps.join(" ")); e.code = "needs_force"; throw e; }
+        if (!(m.max_jump >= 0.5 && m.max_jump <= 10)) { const e = new Error("El salto máximo por escritura tiene que estar entre 0,5 y 10 °C."); e.code = "active_blocked"; throw e; }
+        const A = H.act; A.armed = true; A.since = Date.now() / 1000; A.forced = st.gaps.length > 0; A.max_jump = m.max_jump; A.reason = null; A.note = "La máquina está parada: no se escribe.";
+        A.log.push({ ts: A.since, kind: "arm", forced: A.forced, max_jump: m.max_jump }); return status();
+      }
+      if (m.type === "casa_panel/heating_disarm") { window.__disarm = m; const A = H.act; if (A && A.armed) { A.armed = false; A.reason = "parada manual"; A.note = null; A.log.push({ ts: Date.now() / 1000, kind: "disarm", reason: "parada manual" }); } return status(); }
     }
     if (m.type === "casa_panel/services_install") {
       window.__inst = m;

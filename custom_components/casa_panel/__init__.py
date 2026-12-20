@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import alerts, heating, mixed, outputs, profile, services, tsched, virtual, zwave
+from . import active, alerts, heating, mixed, outputs, profile, services, tsched, virtual, zwave
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -210,6 +210,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_heating_get)
     websocket_api.async_register_command(hass, ws_heating_set)
     websocket_api.async_register_command(hass, ws_heating_reset)
+    websocket_api.async_register_command(hass, ws_heating_arm)
+    websocket_api.async_register_command(hass, ws_heating_disarm)
     websocket_api.async_register_command(hass, ws_heating_import_learning)
     return True
 
@@ -232,7 +234,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN]["outputs"] = out_runner
     alert_runner = alerts.Runner(
         hass, lambda: hass.data[DOMAIN]["config"],
-        lambda: {"mode": shadow.cfg.get("mode"), "cmp": shadow.last_cmp, "roles": shadow.cfg.get("roles") or {}},
+        lambda: {"mode": shadow.cfg.get("mode"), "cmp": shadow.last_cmp, "roles": shadow.cfg.get("roles") or {},
+                 "active_stop": shadow.gov.reason if shadow.gov.auto_stop and not shadow.gov.armed else None},
         lambda cfg: _load_views(hass, cfg),
     )
     alert_runner.start()
@@ -861,7 +864,7 @@ async def ws_heating_get(hass, connection, msg):
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_heating_set(hass, connection, msg):
-    """Guarda la configuración del cerebro (solo «off» o «shadow»: no hay modo que escriba)."""
+    """Guarda la configuración del cerebro (solo «off» o «shadow»; el modo activo se arma aparte con heating_arm)."""
     shadow = _shadow(hass, connection, msg)
     if shadow is None:
         return
@@ -898,3 +901,32 @@ async def ws_heating_reset(hass, connection, msg):
         return
     await shadow.async_reset_stats()
     connection.send_result(msg["id"], shadow.status())
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_arm", vol.Optional("max_jump"): vol.Any(int, float), vol.Optional("force", default=False): bool})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_arm(hass, connection, msg):
+    """Arma el modo activo: el cerebro pasa a escribir la consigna de impulsión. Sin evidencia suficiente hace falta `force`."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    try:
+        await shadow.async_arm(msg.get("max_jump"), msg["force"])
+    except active.ActiveError as err:
+        connection.send_error(msg["id"], "needs_force" if err.needs_force else "active_blocked", str(err))
+        return
+    connection.send_result(msg["id"], shadow.status())
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_disarm"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_disarm(hass, connection, msg):
+    """Vuelve a sombra: el cerebro deja de escribir."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    await shadow.async_disarm()
+    connection.send_result(msg["id"], shadow.status())
+

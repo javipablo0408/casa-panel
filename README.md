@@ -112,7 +112,7 @@ Los ajustes se validan en el servidor sobre el perfil ya con ellos aplicados: fu
 
 En **Instalador › Calefacción** se enlaza la máquina (eligiendo un perfil), las zonas y, si se quiere, los datos de la instalación (estación, aprendizaje, horario, curva). Al activar el **modo sombra** el cerebro lee esas entidades cada 30 s y ante cada cambio, calcula qué haría y lo compara con lo que hace el sistema actual: marcha y paro, impulsión y, si hay con qué calcularla, la curva. La pestaña enseña los contadores (ciclos, % de coincidencia), el último cálculo lado a lado y las últimas diferencias. Los contadores se guardan y sobreviven a un reinicio.
 
-- **No escribe nada, y no hay forma de que lo haga:** `heating.py` no tiene ninguna llamada a servicios ni a `async_set`, hay una prueba que lo comprueba en el código, y otra que ejecuta el modo sombra con las llamadas a servicios y a estados bloqueadas. El único modo activo que acepta el backend es `shadow`; `active` se rechaza.
+- **En sombra no escribe nada, y no hay forma de que lo haga:** `heating.py` no llama a ningún servicio (la única escritura posible está aislada en `active.py`, ver «Control real de la aerotermia»), hay una prueba que lo comprueba en el código, y otra que ejecuta el modo sombra con las llamadas a servicios y a estados bloqueadas. La configuración solo acepta `off` y `shadow`; el control real no se guarda: se arma a mano.
 - **Un ciclo con lecturas que faltan no cuenta:** se enseña qué falta, pero no entra en los porcentajes.
 - **Apagar** conserva la configuración si está completa, para volver a encender sin rehacerla.
 - **Diferencia deliberada:** si el sensor de curva de tu automatización cae, tu automatización usa 35 °C y el cerebro sigue con su propia curva. Aparecerá como diferencia.
@@ -120,6 +120,20 @@ En **Instalador › Calefacción** se enlaza la máquina (eligiendo un perfil), 
 **Qué está verificado:** el cerebro y los perfiles (22 pruebas); el cerebro contra tus plantillas originales ejecutadas con HA 2026.12.2 (500 escenarios aleatorios, 18 000 comparaciones, 0 diferencias, con lecturas no disponibles y casos límite); y el modo sombra completo contra esas mismas plantillas (300 escenarios montados como entidades de un HA de pruebas, leídos por el adaptador, 0 diferencias en marcha, impulsión, demanda, límite y curva).
 
 **Qué no cubre:** el aprendizaje y la autocalibración (aún sin portar); **no se ha probado en una instalación real con la Haier**; y la prueba del adaptador no detecta cambios de umbral muy finos (de eso se encarga la prueba dorada del cerebro).
+
+## Control real de la aerotermia
+
+Es lo único de Casa Panel que **escribe en la máquina**, y está aislado en `active.py`. Se arma a mano desde **Instalador › Calefacción › En vivo**, solo cuando el cerebro lleva el tiempo suficiente en sombra.
+
+- **Qué escribe:** únicamente la consigna de impulsión (`number` o `input_number` del rol «consigna de impulsión»). No arranca ni para la máquina, no cambia su modo y no toca los relés. Una prueba comprueba que ningún otro módulo del cerebro puede llamar a un servicio y que `active.py` solo hace `set_value` sobre un `number`.
+- **Evidencia previa:** pide al menos 100 ciclos comparados, un 85 % de coincidencia en marcha y paro y un 70 % de impulsión a menos de 1 °C en al menos 30 ciclos. Sin ella solo se puede armar «sin evidencia suficiente»: lo pide con una casilla de confirmación y queda en el registro.
+- **Impedimentos que ni forzando se saltan:** cerebro que no está en sombra, perfil de máquina que no está verificado, consigna o marcha sin enlazar, la consigna no es un `number`, sin lectura de la consigna o último ciclo sin lecturas válidas.
+- **Cómo escribe:** un salto máximo por escritura (3 °C por omisión, entre 0,5 y 10), dentro de los límites del perfil y de la propia entidad, al paso de la entidad y respetando el intervalo mínimo entre escrituras del perfil. La primera escritura espera a ese intervalo. Solo escribe con la máquina en marcha, en el modo de la estación (calefacción o refrigeración) y cuando el cerebro también la quiere encendida.
+- **Se para solo** y vuelve a sombra si faltan lecturas durante 3 ciclos, si una escritura falla o si la consigna leída no es la escrita durante 3 ciclos (otro sistema escribe en ella). Avisa al móvil si están activados los avisos.
+- **Nunca arranca armado:** reiniciar Home Assistant, recargar la integración, cambiar la configuración de calefacción o apagar el cerebro lo desarma. El registro de las últimas escrituras sí se conserva.
+- **Un solo gobernante:** si tu instalación ya escribe esa consigna con una automatización, desactívala al armar. El panel avisa cuando hay entidades de esa automatización enlazadas, y si detecta que algo pisa la consigna, se para.
+
+**Qué está verificado:** 18 pruebas de las reglas y de la integración con un Home Assistant de pruebas (escribe con un servicio simulado, no repite dentro del intervalo, respeta los límites, no escribe con la máquina parada ni con el modo equivocado, se para ante lecturas que faltan, una escritura que falla o un conflicto, y nunca sobrevive a un reinicio). **Qué no:** no se ha probado con la Haier real. Los umbrales de evidencia son una elección razonable, no un valor medido.
 
 ## El Instalador
 
@@ -181,7 +195,7 @@ integración, así que una casa nueva no necesita crear ningún `input_number` n
 - **Inercia:** cuando se sube la consigna en invierno, mide cuántos minutos por grado tarda la zona en alcanzarla
   (media móvil 7/8; se abandona a las 8 h). De momento solo se muestra: el cerebro no la usa.
 - Todo se verifica contra tus automatizaciones reales con `tests/test_learning_golden.py`.
-- El modo sombra sigue sin escribir nada: la curva calibrada solo afecta al cálculo que se compara con tu sistema.
+- En sombra no se escribe nada: la curva calibrada solo afecta al cálculo que se compara con tu sistema.
 - Aún no existe el modo activo.
 
 ## Horarios e interruptores propios (sin helpers de Home Assistant)
@@ -260,7 +274,7 @@ Cada perfil de máquina puede traer el diseño de su página: secciones con lect
 
 - **Activarla, sin escribir nada:** Instalador › Ajustes › Vistas de máquina › **Detectar equipos**. Casa Panel busca en la casa los equipos que conoce por los nombres de sus entidades (da igual el prefijo que lleven en esa casa), muestra cuántas encuentra de cada uno y se añaden con un botón. También se puede añadir a mano eligiendo el equipo y su prefijo. Una entrada nueva aparece en el menú lateral cuando se encuentran al menos 3 de sus entidades, así que en una casa sin ese equipo no se ve.
 - **Qué muestra:** tarjetas con valor y unidad (al pulsarlas se abre el histórico de Home Assistant), píldoras de salidas y modos con su indicador, botones del modo de operación, campos numéricos con los límites de cada entidad, interruptores y el estado de fallos.
-- **Controles:** escriben en el equipo al pulsarlos, igual que las luces o las persianas. El modo sombra de la calefacción sigue sin escribir nada.
+- **Controles:** escriben en el equipo al pulsarlos, igual que las luces o las persianas. El modo sombra de la calefacción no escribe nada.
 - **Otro equipo, sin escribir código:** en Instalador › Ajustes › Vista de máquina, elige un dispositivo de Home Assistant y pulsa **Generar vista**. Agrupa sus entidades por tipo (temperaturas, electricidad, circuito hidráulico, salidas y estados, control, operación), quita el nombre del dispositivo de las etiquetas y propone un color por tarjeta. Después la ajustas: renombrar, cambiar el color, reordenar, quitar elementos o secciones y cambiar las columnas. **Usar esta vista** la guarda en la casa.
 - **Prefijo:** si todas las entidades comparten el nombre del dispositivo, la vista se guarda con ese prefijo y puede reutilizarse en otra casa con otro nombre. Si no comparten nada, usa los identificadores completos y solo vale para esa casa.
 - **Qué no se genera:** botones, termostatos (`climate`) y otros dominios no soportados en la vista; el editor dice cuántos quedan fuera. Los termostatos tienen su propio apartado.
@@ -290,6 +304,7 @@ Instalador › Z-Wave. Funciona con la integración oficial `zwave_js` de Home A
   - **Fallo de la máquina:** un elemento de fallo de una vista de máquina marca un código distinto de 0 durante un minuto.
   - **Dispositivo sin conexión:** un termostato, la marcha de una máquina o una entidad del cerebro de calefacción lleva sin conexión el tiempo indicado (15 minutos por omisión). No vigila el resto de dispositivos, para no avisar por cada sensor Zigbee que parpadee.
   - **Calefacción no coincide:** el cerebro en sombra no coincide con la instalación (marcha/paro o impulsión a más de 1 °C) durante el tiempo indicado (60 minutos por omisión).
+  - **El control real se paró solo:** el control real de la calefacción vuelve a sombra por falta de lecturas, una escritura fallida o un conflicto con otro sistema. Avisa al momento; una parada manual, un reinicio o un cambio de configuración no avisan.
   Un problema no repite aviso antes de las horas indicadas (12 por omisión) y, al resolverse, manda un único «resuelto». Tras reiniciar Home Assistant se empieza de cero. **Enviar aviso de prueba** usa lo elegido en pantalla sin necesidad de guardar. Este módulo solo lee estados y llama al dominio `notify`: nunca escribe en un dispositivo, y hay una prueba que lo comprueba.
 
 ## Licencia

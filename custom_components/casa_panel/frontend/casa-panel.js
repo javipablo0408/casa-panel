@@ -99,7 +99,7 @@ const INSTALL_TABS = {
   ajustes: { label: "Ajustes", desc: "Nombre del panel y sensores de energía" },
   copia: { label: "Copia", desc: "Copia esta configuración a otra instalación" },
 };
-const ALERT_DEFAULTS = { on: false, notify: [], kinds: { fault: true, offline: true, disagree: true }, offline_min: 15, disagree_min: 60, repeat_hours: 12 };
+const ALERT_DEFAULTS = { on: false, notify: [], kinds: { fault: true, offline: true, disagree: true, active_stop: true }, offline_min: 15, disagree_min: 60, repeat_hours: 12 };
 const ALERT_LIMITS = { offline_min: [1, 1440], disagree_min: [5, 1440], repeat_hours: [1, 168] };
 const HRANGES = { "1h": ["1H", 3600e3], "6h": ["6H", 6 * 3600e3], "24h": ["24H", 24 * 3600e3], "7d": ["7D", 7 * 86400e3], "30d": ["1 MES", 30 * 86400e3] };
 const Z2M = "zigbee2mqtt";
@@ -1676,7 +1676,7 @@ class CasaPanel extends HTMLElement {
     const root = this.shadowRoot.querySelector(".ht"); if (!root) return;
     if (full) root.innerHTML = this._htHtml();
     else {
-      const live = root.querySelector(".htlive"); if (live) live.innerHTML = this._htLiveHtml();
+      const live = root.querySelector(".htlive"); if (live && !this._htEditing()) live.innerHTML = this._htLiveHtml();   // no se pisa el campo que se está escribiendo
       const stale = root.querySelector(".htstale"); if (stale) stale.innerHTML = this._htStaleHtml();
     }
   }
@@ -1738,7 +1738,7 @@ class CasaPanel extends HTMLElement {
       `<button class="itab ${S.sub === k ? "on" : ""}" data-act="htsub" data-v="${k}">${v}${k === "zones" && cfg.zones.length ? ` <small>${cfg.zones.length}</small>` : ""}</button>`).join("")}</div>`;
     const head = `<div class="htstale">${this._htStaleHtml()}</div>${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
       <div class="card"><div class="rrow"><span class="dot ${on ? "ok" : "opt"}"></span><div class="rn">Cerebro de calefacción · <b>${on ? "modo sombra" : "apagado"}</b>
-        <small>Calcula con las entidades de esta casa y se compara con lo que hace tu sistema actual. <b>No enciende ni apaga nada ni escribe ninguna consigna.</b></small></div></div>
+        <small>Calcula con las entidades de esta casa y se compara con lo que hace tu sistema actual. ${st.active && st.active.armed ? "<b>El control real está activo: escribe la consigna de impulsión de la máquina.</b>" : "<b>En modo sombra no enciende ni apaga nada ni escribe ninguna consigna.</b>"}</small></div></div>
         <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn pri" data-act="htsave" ${S.busy || !cfg.profile ? "disabled" : ""}>Guardar y activar el modo sombra</button>
           <button class="btn" data-act="htoff" ${S.busy || (!on && !S.dirty) ? "disabled" : ""}>Apagar</button><button class="btn" data-act="htreset">Reiniciar contadores</button>
           <span class="muted htdirty">${S.dirty ? "Cambios sin guardar" : ""}</span></div></div>`;
@@ -2354,9 +2354,61 @@ class CasaPanel extends HTMLElement {
         <div class="row" style="margin-bottom:10px"><button class="btn sm" data-act="htstepadd">Añadir escalón</button>${custom ? `<button class="btn sm" data-act="htstepreset">Restablecer la tabla del perfil</button>` : ""}</div>
         <div class="htgrid">${dem.map((c) => this._htNumField(c, cfg.profile)).join("")}</div></div>`;
   }
+  /** Control real: el único sitio desde el que el cerebro escribe en la máquina. Siempre a la vista, con la parada. */
+  _htActiveHtml() {
+    const S = this._htS, A = S && S.st && S.st.active; if (!A) return "";
+    const when = (ts) => new Date(ts * 1000).toLocaleString("es", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    const num = (v) => (v == null ? "—" : `${Math.round(v * 100) / 100}°`);
+    const logRows = (A.log || []).slice().reverse().slice(0, 8).map((e) => {
+      const txt = e.kind === "write" ? `Escribió la consigna de impulsión: ${num(e.old)} a ${num(e.new)}${e.target !== e.new ? ` <small class="muted">(el cerebro quería ${num(e.target)})</small>` : ""}`
+        : e.kind === "arm" ? `Armado${e.forced ? " <b>sin evidencia suficiente</b>" : ""}, salto máximo ${num(e.max_jump)}` : `Vuelve a sombra: ${esc(e.reason || "")}`;
+      return `<div class="rrow"><span class="dot ${e.kind === "write" ? "ok" : e.kind === "arm" ? "opt" : "todo"}"></span><div class="rn">${txt}<small>${when(e.ts)}</small></div></div>`;
+    }).join("");
+    const log = logRows ? `<h3 style="margin:14px 0 6px">Registro</h3>${logRows}` : "";
+    if (A.armed) {
+      return `<div class="card" style="border-color:var(--warn,#e0a030);margin-bottom:12px"><div class="rrow"><span class="dot ok"></span><div class="rn"><b>Control real activo</b>
+        <small>Desde ${when(A.since)}. Escribe solo la consigna de impulsión, con un salto máximo de ${num(A.max_jump)} por escritura${A.forced ? " y se armó sin evidencia suficiente" : ""}. ${A.last_written != null ? `Última escritura: ${num(A.last_written)} (${when(A.last_write_ts)}).` : "Todavía no ha escrito nada."}</small></div></div>
+        ${A.note ? `<p class="muted" style="margin:8px 0 0">${esc(A.note)}</p>` : ""}
+        <div class="row" style="margin-top:10px"><button class="btn pri" data-act="htdisarm" ${S.busy ? "disabled" : ""}>Parar y volver a sombra</button></div>${log}</div>`;
+    }
+    const lists = (arr, cls) => arr.length ? `<ul style="margin:6px 0 0 18px" class="${cls}">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+    const t = A.thresholds || {};
+    const stop = A.reason ? `<p class="warn" style="margin:0 0 8px">Se paró: ${esc(A.reason)}.</p>` : "";
+    const state = A.blockers.length ? `<p style="margin:0">No se puede armar todavía:</p>${lists(A.blockers, "warn")}`
+      : A.gaps.length ? `<p style="margin:0">Falta evidencia en la comparación en sombra:</p>${lists(A.gaps, "")}<p class="muted" style="margin:8px 0 0">Se puede armar igualmente, pero entonces se registra como «sin evidencia suficiente».</p>`
+      : `<p style="margin:0">La comparación en sombra tiene evidencia suficiente (más de ${t.cycles || 0} ciclos y los porcentajes mínimos).</p>`;
+    const form = A.blockers.length ? "" : `<div class="row" style="margin-top:10px;flex-wrap:wrap;align-items:flex-end;gap:12px">
+        <label class="fld" style="margin:0">Salto máximo por escritura (°)<input type="number" data-act="htjump" value="${S.jump != null ? S.jump : A.max_jump}" min="${(t.max_jump || [0.5, 10])[0]}" max="${(t.max_jump || [0.5, 10])[1]}" step="0.5" style="width:90px"></label>
+        <button class="btn ${A.gaps.length ? "" : "pri"}" data-act="htarm" ${S.busy ? "disabled" : ""}>${A.gaps.length ? "Armar sin evidencia suficiente…" : "Armar el control real…"}</button></div>`;
+    return `<div class="card" style="margin-bottom:12px"><div class="rrow"><span class="dot opt"></span><div class="rn"><b>Control real de la máquina</b>
+      <small>Hoy solo observa. Al armarlo escribe la consigna de impulsión y nada más: no arranca ni para la máquina, no cambia su modo y no toca los relés. Cada vez que se reinicia Home Assistant o se cambia esta configuración, vuelve a sombra.</small></div></div>
+      ${stop}${state}${lists(A.warnings, "warn")}${form}${log}</div>`;
+  }
+  async _htArm() {
+    const S = this._htS, A = S && S.st && S.st.active; if (!S || !A || S.busy) return;
+    const jump = Number(S.jump != null ? S.jump : A.max_jump);
+    const gaps = A.gaps.length ? `\n\nSin evidencia suficiente:\n- ${A.gaps.join("\n- ")}` : "";
+    const warn = A.warnings.length ? `\n\nAtención:\n- ${A.warnings.join("\n- ")}` : "";
+    if (!confirm(`¿Armar el control real?\n\nCasa Panel empezará a escribir la consigna de impulsión de la máquina (salto máximo ${jump} °C por escritura). Podrás pararlo en cualquier momento y vuelve solo a sombra si algo falla.${gaps}${warn}`)) return;
+    S.busy = true; this._htRefresh(false);
+    try { S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_arm", max_jump: jump, force: A.gaps.length > 0 })) }; this._flash("Control real armado"); }
+    catch (e) { this._flash(e.message || "No se pudo armar"); }
+    S.busy = false; this._htRefresh(true);
+  }
+  async _htDisarm() {
+    const S = this._htS; if (!S || S.busy) return;
+    S.busy = true;
+    try { S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_disarm" })) }; this._flash("Vuelve a modo sombra"); }
+    catch (e) { this._flash(e.message || "No se pudo parar"); }
+    S.busy = false; this._htRefresh(true);
+  }
   _htLiveHtml() {
     const S = this._htS, st = S && S.st; if (!st) return "";
     if (st.config.mode !== "shadow") return `<p class="muted">El cerebro está apagado. Enlaza la máquina y las zonas y pulsa «Guardar y activar el modo sombra».</p>`;
+    return this._htActiveHtml() + this._htShadowHtml();
+  }
+  _htShadowHtml() {
+    const S = this._htS, st = S && S.st; if (!st) return "";
     const n = (v) => (v == null ? "—" : `${Math.round(v * 10) / 10}°`), pct = (v, c) => (v == null ? "—" : `${v}%${c != null ? ` <small class="muted">(${c} ciclos)</small>` : ""}`);
     const s = st.stats, L = st.last;
     const stats = `<div class="stats"><div><div class="n">${s.cycles}</div><div class="muted">ciclos comparados</div></div>
@@ -2824,7 +2876,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     if (this._al === undefined) { this._al = null; this._alLoad(); }
     const a = { ...ALERT_DEFAULTS, ...(d.alerts || {}), kinds: { ...ALERT_DEFAULTS.kinds, ...((d.alerts || {}).kinds || {}) } }, A = this._al || { log: [], active: [], services: [] };
     const svc = [...new Set([...(A.services || []), ...a.notify])];
-    const KIND = [["fault", "Fallo de la máquina", "Cuando una vista de máquina muestra un código de fallo distinto de 0."], ["offline", "Dispositivo sin conexión", "Termostatos, la marcha de las máquinas y las entidades del cerebro de calefacción."], ["disagree", "Calefacción no coincide", "El cerebro en sombra no coincide con la instalación (marcha/paro o impulsión) durante un rato seguido."]];
+    const KIND = [["fault", "Fallo de la máquina", "Cuando una vista de máquina muestra un código de fallo distinto de 0."], ["offline", "Dispositivo sin conexión", "Termostatos, la marcha de las máquinas y las entidades del cerebro de calefacción."], ["disagree", "Calefacción no coincide", "El cerebro en sombra no coincide con la instalación (marcha/paro o impulsión) durante un rato seguido."], ["active_stop", "El control real se paró solo", "Cuando el control real de la calefacción vuelve a sombra por falta de lecturas, una escritura fallida o un conflicto con otro sistema."]];
     const num = (k, label, unit) => `<label class="fld">${label}<span class="row" style="gap:8px"><input class="alnum" type="number" min="${ALERT_LIMITS[k][0]}" max="${ALERT_LIMITS[k][1]}" data-act="alnum" data-k="${k}" value="${a[k]}"><span class="muted">${unit}</span></span></label>`;
     const nameOf = (key) => { const id = key.split(":").slice(1).join(":"), s = this._hass.states[id]; return (s && s.attributes.friendly_name) || id; };
     const when = (ts) => new Date(ts * 1000).toLocaleString("es", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -3215,6 +3267,8 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "htsave": this._htSave("shadow"); break;
       case "htoff": this._htSave("off"); break;
       case "htreset": this._htReset(); break;
+      case "htarm": this._htArm(); break;
+      case "htdisarm": this._htDisarm(); break;
       case "htimport": { this._htImport(); break; }
       case "htreload": { const S = this._htS; if (S) { S.cfg = null; S.dirty = false; S.err = null; this._htLoad(S); } break; }
       case "htsub": { const S = this._htS; if (S) { S.sub = t.dataset.v; this._htRefresh(true); } break; }
@@ -3359,6 +3413,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     }
     else if (act === "vttheat") this._vtState().f.theat = parseFloat(t.value);
     else if (act === "vttcool") this._vtState().f.tcool = parseFloat(t.value);
+    else if (act === "htjump") { const S = this._htS; if (S) S.jump = parseFloat(t.value); }
     else if (act === "vtmin") this._vtState().f.min = parseFloat(t.value);
     else if (act === "vtdewon") { this._vtState().f.dewOn = t.checked; this._vtRefresh(); }
     else if (act === "vthum") this._vtState().f.humidity = t.value.trim();

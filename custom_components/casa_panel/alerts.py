@@ -5,6 +5,8 @@ Qué avisa (cada tipo se puede apagar):
 - **offline**: un termostato, o la marcha de una máquina, lleva sin conexión más de unos minutos.
 - **disagree**: el cerebro de calefacción en sombra no coincide con la instalación (marcha/paro o impulsión)
   durante un rato seguido.
+- **active_stop**: el control real de la calefacción se paró solo (faltaron lecturas, falló una escritura o otro
+  sistema pisó la consigna). Avisa al momento y se da por resuelto al volver a armarlo.
 
 Cómo evita el ruido: un problema solo avisa cuando se mantiene el tiempo configurado, no se repite antes de
 `repeat_hours` y, cuando se arregla, manda un único aviso de «resuelto». Tras reiniciar Home Assistant empieza de cero.
@@ -25,10 +27,11 @@ from typing import Any, Callable
 
 _LOGGER = logging.getLogger(__name__)
 
-KINDS = ("fault", "offline", "disagree")
+KINDS = ("fault", "offline", "disagree", "active_stop")
 NOTIFY_RE = re.compile(r"^notify\.[a-z0-9_]{1,60}$")
 DEFAULTS: dict[str, Any] = {"on": False, "notify": [], "kinds": {k: True for k in KINDS}, "offline_min": 15, "disagree_min": 60, "repeat_hours": 12}
-TITLES = {"fault": "Fallo en la máquina", "offline": "Dispositivo sin conexión", "disagree": "Calefacción: no coincide con la instalación"}
+TITLES = {"fault": "Fallo en la máquina", "offline": "Dispositivo sin conexión", "disagree": "Calefacción: no coincide con la instalación",
+          "active_stop": "Calefacción: el control real se paró solo"}
 _FAULT_OK = {"", "0", "0.0", "none", "ninguno", "unknown", "unavailable"}
 FAULT_HOLD = 60          # segundos: un código de fallo aislado de un solo ciclo no avisa
 LOG_MAX = 30
@@ -98,6 +101,8 @@ def problems(cfg: dict[str, Any], views: list[dict[str, Any]], get: Callable[[st
         c = heat.get("cmp")
         if c and ((not c.get("machine")) or (c.get("supply_delta") is not None and c["supply_delta"] > 1.0)):
             out["disagree:brain"] = ("disagree", "El cerebro de calefacción en sombra no coincide con la instalación (marcha/paro o impulsión)", a["disagree_min"] * 60)
+    if a["kinds"]["active_stop"] and heat and heat.get("active_stop"):
+        out["active_stop:brain"] = ("active_stop", f"El control real de la calefacción se paró solo: {heat['active_stop']}. La máquina conserva la última consigna escrita; vuelve a gobernarla tu instalación.", 0)
     return out
 
 

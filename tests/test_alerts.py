@@ -26,7 +26,7 @@ def getter(states):
 
 def test_defaults_and_normalisation():
     a = alerts.normalize(None)
-    assert a["on"] is False and a["notify"] == [] and a["kinds"] == {"fault": True, "offline": True, "disagree": True} and a["offline_min"] == 15
+    assert a["on"] is False and a["notify"] == [] and a["kinds"] == {"fault": True, "offline": True, "disagree": True, "active_stop": True} and a["offline_min"] == 15
     a = alerts.normalize({"on": True, "notify": ["notify.mobile_app_x", "light.mal", 5], "kinds": {"offline": False}, "repeat_hours": 3})
     assert a["notify"] == ["notify.mobile_app_x"] and a["kinds"]["offline"] is False and a["kinds"]["fault"] is True and a["repeat_hours"] == 3
 
@@ -66,6 +66,20 @@ def test_a_brain_that_disagrees_is_a_problem_only_in_shadow_mode():
         assert (list(got) == ["disagree:brain"]) is expected, (cmp, mode)
         if expected:
             assert got["disagree:brain"][2] == 30 * 60
+
+
+def test_an_automatic_stop_of_the_active_mode_warns_at_once():
+    heat = {"mode": "shadow", "cmp": None, "roles": {}, "active_stop": "falló la escritura de la consigna de impulsión: la máquina no responde"}
+    got = alerts.problems({}, [], getter({}), heat)
+    assert list(got) == ["active_stop:brain"] and got["active_stop:brain"][0] == "active_stop" and got["active_stop:brain"][2] == 0
+    assert "falló la escritura" in got["active_stop:brain"][1] and "última consigna" in got["active_stop:brain"][1]
+    assert alerts.problems({}, [], getter({}), {**heat, "active_stop": None}) == {}, "una parada manual o un reinicio no avisan"
+    assert alerts.problems({"alerts": {"kinds": {"active_stop": False}}}, [], getter({}), heat) == {}
+    t = alerts.Tracker()
+    raised, cleared = t.update(1000.0, got, 3600.0)
+    assert len(raised) == 1 and not cleared, "avisa en el primer ciclo, sin esperar"
+    raised, cleared = t.update(1060.0, {}, 3600.0)
+    assert not raised and len(cleared) == 1, "al volver a armarlo se avisa de que está resuelto"
 
 
 def test_the_tracker_waits_does_not_repeat_and_announces_the_fix_once():

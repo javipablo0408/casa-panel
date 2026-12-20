@@ -1,8 +1,11 @@
 """Calefacción en modo sombra: el cerebro calcula con las entidades reales y se compara con lo que ya hace la instalación.
 
-**No escribe nada.** Este módulo no llama a ningún servicio de Home Assistant: solo lee estados, calcula con `brain.py`
-y guarda la comparación («el cerebro haría X / tu sistema hace Y»). Sirve para confirmar, con datos de la propia casa
-durante días, que el cerebro decide lo mismo que la automatización actual antes de dejarle mandar.
+**En sombra no escribe nada:** solo lee estados, calcula con `brain.py` y guarda la comparación («el cerebro haría X /
+tu sistema hace Y»). Sirve para confirmar, con datos de la propia casa durante días, que el cerebro decide lo mismo que
+la automatización actual antes de dejarle mandar.
+
+La única escritura posible es la del **modo activo** (`active.py`): se arma a mano en tiempo de ejecución, no se guarda
+en la configuración, y escribe solo la consigna de impulsión con límites, parada automática y registro.
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from typing import Any, Callable
 
 from homeassistant.util import dt as dt_util
 
-from . import brain, learning, plan, profile
+from . import active, brain, learning, plan, profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -179,7 +182,7 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
         raise ConfigError("La configuración debe ser un objeto")
     mode = cfg.get("mode", "off")
     if mode not in ("off", "shadow"):
-        raise ConfigError("mode: solo «off» o «shadow» (el modo activo aún no existe)")
+        raise ConfigError("mode: solo «off» o «shadow». El modo activo no se guarda en la configuración: se arma desde Calefacción cuando haya evidencia suficiente")
     out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
                            "settings": dict(SETTINGS_DEFAULTS), "machine_plan": []}
     if mode == "off":
@@ -317,7 +320,7 @@ def _ts(value: Any) -> float | None:
 
 
 def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]], now_ts: float, params: brain.Params,
-             learned: dict[str, learning.ZoneLearn] | None = None) -> dict[str, Any]:
+             learned: dict[str, learning.ZoneLearn] | None = None, applied_ts_override: float | None = None) -> dict[str, Any]:
     """Un ciclo: lee con `get(entity_id) -> (estado, atributos)`, calcula y devuelve el resultado.
 
     `valid` es falso si falta alguna lectura imprescindible: entonces el ciclo se enseña pero no cuenta para la comparación.
@@ -411,6 +414,8 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         st, _ = state(sup_ent, "Consigna de impulsión")
         actual_supply = brain.fnum(st, None) if st is not None else None
     applied_ts = num(extras.get("applied_ts"), "", 0)
+    if applied_ts_override is not None:   # en modo activo manda la última escritura propia, no la de la automatización antigua
+        applied_ts = applied_ts_override
 
     sched_st, sched_ts, has_machine_sched = schedule_of(extras.get("machine_schedule"), cfg.get("machine_plan"))
     schedule_state = sched_st if has_machine_sched else "on"
@@ -511,7 +516,7 @@ class Stats:
 # ----------------------------------------------------------------------------- integración con Home Assistant
 
 class Shadow:
-    """Ejecuta el cerebro en sombra dentro de Home Assistant. Solo lee: no hay ninguna llamada a servicios en este módulo."""
+    """Ejecuta el cerebro dentro de Home Assistant. En sombra solo lee; con el modo activo armado (`active.Governor`) escribe la consigna de impulsión."""
 
     def __init__(self, hass) -> None:
         from homeassistant.helpers.storage import Store
@@ -525,6 +530,7 @@ class Shadow:
         self._autocal_slot = None  # franja de 6 h en la que ya se calibró la curva
         self.last_autocal: dict[str, Any] | None = None  # último ajuste de la curva (para mostrarlo)
         self.stats = Stats()
+        self.gov = active.Governor()   # modo activo: nunca arranca armado
         self.last: dict[str, Any] | None = None
         self.last_cmp: dict[str, Any] | None = None
         self.params = brain.Params()
@@ -537,6 +543,7 @@ class Shadow:
         raw = saved.get("learning")
         self.learn = {k: learning.ZoneLearn.from_dict(v) for k, v in list(raw.items())[:64] if isinstance(k, str)} if isinstance(raw, dict) else {}
         self.stats = Stats(saved.get("stats"))
+        self.gov = active.Governor(saved.get("active_log"))
         self.rev = int(saved.get("rev", 0)) if str(saved.get("rev", 0)).lstrip("-").isdigit() else 0
         try:
             self.cfg = await self.hass.async_add_executor_job(validate_config, saved.get("config", DEFAULT_CONFIG))
@@ -565,6 +572,7 @@ class Shadow:
 
         self._stop_listening()
         if self.cfg["mode"] != "shadow":
+            self._disarm("la calefacción ya no está en modo sombra")
             return
 
         @callback
@@ -614,13 +622,18 @@ class Shadow:
         if self.cfg["mode"] != "shadow":
             return
         try:
-            res = evaluate(self.cfg, self._get, time.time(), self.params, self.learn)
+            res = evaluate(self.cfg, self._get, time.time(), self.params, self.learn,
+                           applied_ts_override=self.gov.last_write_ts if self.gov.armed else None)
         except Exception:  # noqa: BLE001 - un fallo del cálculo no debe tumbar Home Assistant
             _LOGGER.exception("Fallo calculando la calefacción en sombra")
+            if self.gov.armed:   # sin cálculo no se escribe: vuelve a sombra
+                self._disarm("falló el cálculo de la calefacción", auto=True)
             return
         cmp = compare(res)
         self.last, self.last_cmp = res, cmp
         self.stats.add(res, cmp)
+        if self.gov.armed:
+            self._active_step(res)
         self._store.async_delay_save(self._data, 60)
 
     # ---- aprendizaje térmico (estado propio) ----
@@ -804,7 +817,8 @@ class Shadow:
         return done
 
     def _data(self) -> dict[str, Any]:
-        return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev, "learning": {k: v.to_dict() for k, v in self.learn.items()}}
+        return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev, "learning": {k: v.to_dict() for k, v in self.learn.items()},
+                "active_log": list(self.gov.log)}
 
     async def async_set_config(self, cfg: dict[str, Any], base_rev: int | None = None) -> None:
         """Guarda la configuración. Con `base_rev` se rechaza si otra sesión la ha cambiado desde que se abrió el formulario."""
@@ -815,12 +829,81 @@ class Shadow:
         if base_rev is not None and base_rev != self.rev:  # otro guardado se coló mientras se validaba
             raise StaleConfig("La configuración ha cambiado mientras guardabas. Recarga los valores actuales e inténtalo de nuevo.")
         self.rev += 1
+        self._disarm("la configuración de calefacción cambió")
         self.cfg = new
         self.stats = Stats()
         self.last = self.last_cmp = None
         await self.hass.async_add_executor_job(self._apply_profile)
         await self._store.async_save(self._data())
         self._listen()
+
+    # ---- modo activo (único sitio que escribe en la máquina) ----
+    def _disarm(self, reason: str, auto: bool = False) -> None:
+        if self.gov.disarm(reason, time.time(), auto):
+            _LOGGER.warning("Calefacción activa: vuelve a sombra (%s)", reason)
+            self._store.async_delay_save(self._data, 5)
+
+    def _season_limits(self, winter: bool) -> tuple[float, float]:
+        p = self.params
+        return (p.supply_min_winter, p.supply_max_winter) if winter else (p.supply_min_summer, p.supply_max_summer)
+
+    def _mode_ok(self, winter: bool) -> bool | None:
+        """¿El modo de la máquina (calefacción o refrigeración) es el de la estación? None si no hay un selector de modo enlazado."""
+        ent = self.cfg["roles"].get("mode")
+        if not ent:
+            return None
+        want = (((self.profile or {}).get("roles") or {}).get("mode") or {}).get("options", {}).get("heat" if winter else "cool")
+        if not want:
+            return None
+        st = self._get(ent)[0]
+        return False if st in BAD else str(st).strip().casefold() == str(want).strip().casefold()
+
+    def _active_step(self, res: dict[str, Any]) -> None:
+        ent = self.cfg["roles"].get("supply_setpoint")
+        attrs = self._get(ent)[1] if ent else {}
+        lo, hi, step = active.write_limits(*self._season_limits(res["winter"]), attrs)
+        act = self.gov.step(now=res["ts"], valid=res["valid"], would=res["would"], actual=res["actual"]["supply"], machine_on=res["actual"]["machine_on"],
+                            mode_ok=self._mode_ok(res["winter"]), lo=lo, hi=hi, step=step)
+        if act is None:
+            return
+        self._store.async_delay_save(self._data, 5)
+        if act.kind == "disarm":
+            _LOGGER.warning("Calefacción activa: vuelve a sombra (%s)", act.reason)
+        elif ent and act.value is not None:
+            self.hass.async_create_task(self._async_write(ent, act.value))
+
+    async def _async_write(self, entity: str, value: float) -> None:
+        try:
+            await active.async_write(self.hass, entity, value)
+        except Exception as err:  # noqa: BLE001 - cualquier fallo al escribir deja el control en sombra
+            _LOGGER.error("No se pudo escribir la consigna de impulsión en %s: %s", entity, err)
+            self._disarm(f"falló la escritura de la consigna de impulsión: {err}", auto=True)
+
+    def active_status(self) -> dict[str, Any]:
+        ent = self.cfg["roles"].get("supply_setpoint")
+        blockers, warnings = active.prerequisites(self.cfg, self.profile["status"] if self.profile else None, self.last, self._get(ent)[0] if ent else None)
+        gaps = active.readiness(self.stats.as_dict())
+        return {**self.gov.public(), "blockers": blockers, "warnings": warnings, "gaps": gaps,
+                "can_arm": not blockers and not gaps, "can_force": not blockers and bool(gaps),
+                "thresholds": {"cycles": active.MIN_CYCLES, "machine_agree": active.MIN_MACHINE_AGREE, "supply_cycles": active.MIN_SUPPLY_CYCLES,
+                               "supply_agree": active.MIN_SUPPLY_AGREE, "max_jump": list(active.MAX_JUMP_RANGE)}}
+
+    async def async_arm(self, max_jump: float | None = None, force: bool = False) -> dict[str, Any]:
+        """Arma el modo activo. Sin evidencia suficiente solo con `force`; con un impedimento, nunca."""
+        st = self.active_status()
+        if st["blockers"]:
+            raise active.ActiveError(st["blockers"])
+        if st["gaps"] and not force:
+            raise active.ActiveError(st["gaps"], needs_force=True)
+        self.gov.arm(time.time(), max_jump, forced=bool(st["gaps"]))
+        _LOGGER.warning("Calefacción activa armada (salto máximo %s °C, forzada: %s)", self.gov.max_jump, bool(st["gaps"]))
+        await self._store.async_save(self._data())
+        return self.active_status()
+
+    async def async_disarm(self) -> dict[str, Any]:
+        self._disarm("parada manual")
+        await self._store.async_save(self._data())
+        return self.active_status()
 
     async def async_reset_stats(self) -> None:
         self.stats = Stats()
@@ -832,9 +915,10 @@ class Shadow:
         return {
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
             "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
-            "learning": self.learning_status(),
+            "learning": self.learning_status(), "active": self.active_status(),
         }
 
     async def async_close(self) -> None:
+        self._disarm("Home Assistant se para o la integración se recarga")
         self._stop_listening()
         await self._store.async_save(self._data())

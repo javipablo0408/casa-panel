@@ -603,6 +603,8 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "mixed_update": {"mx_id": "a139fe0f", "name": "Suelo y fancoil", "sensors": ["sensor.d"], "equipment": [{"kind": "floor", "heater": "switch.a"}]},
         "mixed_set": {"entity": "climate.suelo_y_fancoil", "equipment": "fancoil", "on": True, "mode": "fan_only", "speed": "auto"},
         "heating_reset": {},
+        "heating_arm": {"max_jump": 2.5, "force": False},
+        "heating_disarm": {},
     }
     seen = set()
     for name in dir(cp):
@@ -618,6 +620,15 @@ def test_every_websocket_command_accepts_a_realistic_message():
         schema({"id": 52, "type": f"casa_panel/{short}", **samples[short]})  # id numérico, como en el navegador
         seen.add(short)
     assert seen == set(samples), set(samples) ^ seen
+    # el salto del modo activo: un número, nunca texto ni un booleano disfrazado
+    arm = cp.ws_heating_arm._ws_schema
+    arm({"id": 1, "type": "casa_panel/heating_arm"})
+    for bad in ({"max_jump": "3"}, {"force": "si"}, {"otro": 1}):
+        try:
+            arm({"id": 1, "type": "casa_panel/heating_arm", **bad})
+        except Exception:  # noqa: BLE001
+            continue
+        raise AssertionError(f"heating_arm aceptó {bad}")
     # y el esquema rechaza lo que no debe
     schema = cp.ws_vt_create._ws_schema
     for bad in ({"modes": ["auto"]}, {"fan": "light.x"}, {"heater": "climate.x"}, {"kind": "chimenea"}, {"modes": []}):
