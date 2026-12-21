@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
-from . import active, alerts, heating, mixed, outputs, profile, services, tsched, virtual, zwave
+from . import active, alerts, heating, history_read, mixed, outputs, profile, services, tsched, virtual, zwave
 from .const import (
     BG_DIR,
     BG_MAX_BYTES,
@@ -213,6 +213,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register_command(hass, ws_heating_arm)
     websocket_api.async_register_command(hass, ws_heating_disarm)
     websocket_api.async_register_command(hass, ws_heating_import_learning)
+    websocket_api.async_register_command(hass, ws_heating_model_bootstrap)
+    websocket_api.async_register_command(hass, ws_heating_audit)
     return True
 
 
@@ -889,6 +891,38 @@ async def ws_heating_import_learning(hass, connection, msg):
         return
     done = await shadow.async_import_learning()
     connection.send_result(msg["id"], {**shadow.status(), "imported": done})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_model_bootstrap", vol.Optional("days", default=10): vol.All(int, vol.Range(min=1, max=30))})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_model_bootstrap(hass, connection, msg):
+    """Arranca el modelo de cada habitación con el historial de Home Assistant (solo lectura; las que ya tienen datos propios no se tocan)."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    try:
+        done = await shadow.async_model_bootstrap(msg["days"])
+    except history_read.HistoryError as err:
+        connection.send_error(msg["id"], "history_error", str(err))
+        return
+    connection.send_result(msg["id"], {**shadow.status(), "bootstrap": done})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_audit", vol.Optional("days", default=10): vol.All(int, vol.Range(min=1, max=30))})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_heating_audit(hass, connection, msg):
+    """Revisa el historial (solo lectura): dónde la impulsión fue más alta de lo que pedían las habitaciones."""
+    shadow = _shadow(hass, connection, msg)
+    if shadow is None:
+        return
+    try:
+        res = await shadow.async_audit(msg["days"])
+    except history_read.HistoryError as err:
+        connection.send_error(msg["id"], "history_error", str(err))
+        return
+    connection.send_result(msg["id"], res)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heating_reset"})

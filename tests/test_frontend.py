@@ -391,6 +391,20 @@ def test_every_click_action_has_one_handler():
     assert len(labels) > 100 and not dup, f"acciones con más de un manejador: {dup}"
 
 
+def test_the_model_tab_and_the_proportional_cycle_are_wired_to_handlers_and_saved():
+    """Cada control nuevo tiene quien lo atienda y la configuración del modelo y del ciclo proporcional llega al servidor al guardar."""
+    src = _source()
+    for act in ("htmodset", "htzem", "htzmodel", "htmodboot", "htaudit", "ouprop", "oupper", "oupband"):
+        assert f'data-act="{act}"' in src, f"{act}: el control no está en la pantalla"
+        assert f'case "{act}"' in src or f'act === "{act}"' in src, f"{act}: no tiene manejador"
+    assert 'type: "casa_panel/heating_model_bootstrap"' in src and 'type: "casa_panel/heating_audit"' in src
+    save = src[src.index("async _htSave(mode) {"):]
+    save = save[:save.index("S.busy = false")]
+    assert "model: S.cfg.model" in save and "forecast: S.cfg.forecast" in save, "al guardar se pierde la configuración del modelo"
+    assert "c.model = { learn: true, use: false, preheat: false" in src, "la configuración del modelo no se normaliza al cargar"
+    assert "prop: { on: !!U.prop.on" in src, "las salidas no mandan el ciclo proporcional"
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

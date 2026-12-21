@@ -1140,6 +1140,141 @@ def test_the_energy_meter_is_read_each_cycle_and_survives_a_restart():
     asyncio.run(_savings_flow())
 
 
+# ----------------------------------------------------------------------------- modelo térmico por habitación
+
+def _trained_model(a=0.05, b=0.045, t_out=7.0, days=60):
+    from custom_components.casa_panel import model as tm
+    import importlib.util as iu
+    spec = iu.spec_from_file_location("model_tests", Path(__file__).parent / "test_model.py")
+    mod = iu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    m = tm.new("floor")
+    mod.simulate(m, a, b, days=days, t_out=t_out, swing=0.4)
+    assert tm.confident(m, t_out)
+    return m
+
+
+def _model_cfg(**kw):
+    model = {"learn": True, "use": True, "preheat": False}
+    model.update(kw.pop("model", {}))
+    zone = {"name": "Salón", "temp": "sensor.t", "setpoint": "number.c", "use_model": kw.pop("use_model", True)}
+    return heating.validate_config(_site_cfg(zones=[zone], model=model, **kw))
+
+
+def test_model_settings_are_validated_and_learning_never_decides_by_default():
+    base = heating.validate_config(_site_cfg())
+    assert base["model"] == {"learn": True, "use": False, "preheat": False}
+    ok = _model_cfg()
+    assert ok["model"]["use"] and ok["zones"][0]["use_model"] is True
+    raises(lambda: heating.validate_config(_site_cfg(model={"use": "si"})), "verdadero o falso")
+    raises(lambda: heating.validate_config(_site_cfg(model={"otro": True})), "desconocido")
+    raises(lambda: heating.validate_config(_site_cfg(model=[])), "objeto")
+    raises(lambda: heating.validate_config(_site_cfg(model={"learn": False, "use": True})), "aprendiendo")
+    raises(lambda: heating.validate_config(_site_cfg(roles={"power": "switch.m", "supply_setpoint": "number.s"}, model={"use": True})), "Máquina")   # sin la exterior ya falla el perfil
+    z = {"name": "Salón", "temp": "sensor.t", "setpoint": "number.c"}
+    raises(lambda: heating.validate_config(_site_cfg(zones=[{**z, "emitter": "bomba"}])), "emitter")
+    raises(lambda: heating.validate_config(_site_cfg(zones=[{**z, "use_model": "si"}])), "use_model")
+    assert heating.validate_config(_site_cfg(zones=[{**z, "emitter": "radiator"}]))["zones"][0]["emitter"] == "radiator"
+
+
+def test_with_the_model_off_or_unproven_the_decision_is_identical():
+    states = _site_states(**{"sensor.e": ("7", {})})
+    off = heating.validate_config(_site_cfg())
+    plain = heating.evaluate(off, fake(states), NOW, _params_of(off))
+    trained = _trained_model()
+    seen = heating.evaluate(off, fake(states), NOW, _params_of(off), model_states={"Salón": trained})
+    assert seen["would"] == plain["would"] and seen["curve"] == plain["curve"]
+    z = seen["model"]["zones"][0]
+    assert z["confident"] and z["min_supply"] is not None and not z["using_supply"] and not seen["model"]["active"]
+    on = _model_cfg()
+    fresh = heating.evaluate(on, fake(states), NOW, _params_of(on), model_states={})       # sin historia no se fía: sigue la curva
+    assert not fresh["model"]["zones"][0]["confident"] and not fresh["model"]["active"] and fresh["curve"] == plain["curve"]
+    no_zone = _model_cfg(use_model=False)                                                    # la habitación no lo ha activado
+    r = heating.evaluate(no_zone, fake(states), NOW, _params_of(no_zone), model_states={"Salón": trained})
+    assert not r["model"]["zones"][0]["using_supply"] and r["curve"] == plain["curve"]
+    asleep = heating.validate_config(_site_cfg(model={"learn": False}))
+    assert heating.evaluate(asleep, fake(states), NOW, _params_of(asleep), model_states={"Salón": trained})["model"]["zones"] == []
+
+
+def test_the_model_commands_the_supply_only_with_every_switch_on_and_a_proven_room():
+    states = _site_states(**{"sensor.e": ("7", {})})
+    trained = _trained_model()
+    on = _model_cfg()
+    base = heating.validate_config(_site_cfg())
+    plain = heating.evaluate(base, fake(states), NOW, _params_of(base))
+    r = heating.evaluate(on, fake(states), NOW, _params_of(on), model_states={"Salón": trained})
+    z = r["model"]["zones"][0]
+    assert z["using_supply"] and r["model"]["active"] and z["min_supply"] is not None
+    want = max(28.0, min(45.0, round(z["min_supply"] * 2) / 2))                                # el mismo recorte de la curva
+    assert r["curve"]["own"] == want, (r["curve"], z)
+    assert r["curve"]["own"] != plain["curve"]["own"] and z["curve"] == plain["curve"]["own"], "la curva de la zona se sigue enseñando al lado"
+    # en verano el modelo no manda: solo sabe calentar
+    summer = heating.validate_config(_site_cfg(season="summer", zones=[{"name": "Salón", "temp": "sensor.t", "setpoint": "number.c", "use_model": True}],
+                                               model={"use": True}))
+    s = heating.evaluate(summer, fake(states), NOW, _params_of(summer), model_states={"Salón": trained})
+    assert not s["model"]["zones"][0]["using_supply"]
+    # una habitación que ya está en su consigna no pide: el modelo no sube la impulsión de las demás
+    warm = _site_states(**{"sensor.e": ("7", {}), "sensor.t": ("21.5", {})})
+    w = heating.evaluate(on, fake(warm), NOW, _params_of(on), model_states={"Salón": trained})
+    assert w["curve"]["own"] == 28.0, w["curve"]
+
+
+def test_the_model_can_set_the_preheat_lead_but_only_when_asked():
+    states = _site_states(**{"sensor.e": ("7", {})})
+    trained = _trained_model()
+    lags = {}
+    real = brain.decide
+
+    def spy(zones, plant, params):
+        lags["lag"] = zones[0].lag_min
+        return real(zones, plant, params)
+
+    off, on = _model_cfg(model={"use": False}), _model_cfg(model={"use": False, "preheat": True})
+    with patch.object(brain, "decide", spy):
+        a = heating.evaluate(off, fake(states), NOW, _params_of(off), model_states={"Salón": trained})
+        assert lags["lag"] == 0.0 and not a["model"]["zones"][0]["using_lag"]
+        b = heating.evaluate(on, fake(states), NOW, _params_of(on), model_states={"Salón": trained})
+    z = b["model"]["zones"][0]
+    assert z["using_lag"] and z["lag_model"] is not None and lags["lag"] == z["lag_model"] and 0 <= lags["lag"] <= 180
+
+
+async def _model_flow():
+    hass = HomeAssistant(tempfile.mkdtemp())
+    shadow = heating.Shadow(hass)
+    await shadow.async_set_config(_site_cfg())
+    for k, v in _site_states(**{"switch.m": ("on", {})}).items():
+        hass.states.async_set(k, v[0])
+    shadow.run_once()
+    assert shadow.last["valid"] and "Salón" in shadow.models and shadow.models["Salón"]["last"] is not None
+    assert shadow.status()["model"]["zones"]["Salón"]["emitter"] in ("unknown", "floor", "radiator")
+    import json as _json
+    _json.dumps(shadow._data())                                                             # lo que se guarda es JSON
+    await shadow._store.async_save(shadow._data())
+    await shadow.async_close()
+    again = heating.Shadow(hass)
+    await again.async_load()
+    assert again.models["Salón"]["last"] == shadow.models["Salón"]["last"]                    # lo aprendido sobrevive a un reinicio
+    await again.async_close()
+    summer = heating.Shadow(HomeAssistant(tempfile.mkdtemp()))
+    await summer.async_set_config(_site_cfg(season="summer"))
+    for k, v in _site_states().items():
+        summer.hass.states.async_set(k, v[0])
+    summer.run_once()
+    assert summer.models == {}, "en verano no se aprende el modelo de calefacción"
+    await summer.async_close()
+    asleep = heating.Shadow(HomeAssistant(tempfile.mkdtemp()))
+    await asleep.async_set_config(_site_cfg(model={"learn": False}))
+    for k, v in _site_states().items():
+        asleep.hass.states.async_set(k, v[0])
+    asleep.run_once()
+    assert asleep.models == {}
+    await asleep.async_close()
+
+
+def test_the_shadow_learns_each_room_saves_it_and_never_in_summer_or_when_switched_off():
+    asyncio.run(_model_flow())
+
+
 if __name__ == "__main__":
     import sys
 

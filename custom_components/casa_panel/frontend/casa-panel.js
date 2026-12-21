@@ -1735,7 +1735,7 @@ class CasaPanel extends HTMLElement {
     S.busy = true;
     const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== "" && v != null && !(typeof v === "number" && Number.isNaN(v))));
     const cfg = { mode, profile: S.cfg.profile || "", roles: clean(S.cfg.roles), extras: clean(S.cfg.extras), zones: (S.cfg.zones || []).map(clean),
-      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve), settings: S.cfg.settings || {}, machine_plan: S.cfg.machine_plan || [], forecast: S.cfg.forecast || {} };
+      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve), settings: S.cfg.settings || {}, machine_plan: S.cfg.machine_plan || [], forecast: S.cfg.forecast || {}, model: S.cfg.model || {} };
     try {
       S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_set", config: cfg, base_rev: S.baseRev })) };
       S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.baseRev = S.st.rev; S.dirty = false; S.err = null;
@@ -1770,14 +1770,14 @@ class CasaPanel extends HTMLElement {
     const bad = value && !this._hass.states[value];
     return `<input list="${this._htList(domains)}" data-act="${act}" ${attrs} value="${esc(value || "")}" placeholder="${esc(ph || domains[0] + ".…")}" autocomplete="off" spellcheck="false"${bad ? ' title="Esta entidad no existe en esta casa" style="border-color:var(--warm)"' : ""}>`;
   }
-  _htNorm(c) { c.forecast = { use: false, weight: 0.5, preheat: false, solar: false, ...(c.forecast || {}) }; c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
+  _htNorm(c) { c.forecast = { use: false, weight: 0.5, preheat: false, solar: false, ...(c.forecast || {}) }; c.model = { learn: true, use: false, preheat: false, ...(c.model || {}) }; c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
   _htDemand(S) { const d = S.cfg.demand.steps || (S.st.defaults[S.cfg.profile] || { demand: { steps: [] } }).demand.steps; return d.map((r) => [r[0], r[1]]); }
   _htHtml() {
     const S = this._htS;
     if (!S || !S.st) return S && S.err ? `<p class="warn">${esc(S.err)}</p>` : `<p class="muted">Consultando…</p>`;
     this._htSeen = new Set(); this._htLists = [];
     const st = S.st, cfg = S.cfg, on = st.config.mode === "shadow", prof = st.profiles.find((p) => p.id === cfg.profile);
-    const SUBS = { live: "En vivo", machine: "Máquina", zones: "Zonas", forecast: "Previsión", algo: "Algoritmo", data: "Datos de la casa" };
+    const SUBS = { live: "En vivo", machine: "Máquina", zones: "Zonas", model: "Modelo", forecast: "Previsión", algo: "Algoritmo", data: "Datos de la casa" };
     const nav = `<div class="itabs" role="tablist" style="margin-top:0">${Object.entries(SUBS).map(([k, v]) =>
       `<button class="itab ${S.sub === k ? "on" : ""}" data-act="htsub" data-v="${k}">${v}${k === "zones" && cfg.zones.length ? ` <small>${cfg.zones.length}</small>` : ""}</button>`).join("")}</div>`;
     const head = `<div class="htstale">${this._htStaleHtml()}</div>${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
@@ -1786,7 +1786,7 @@ class CasaPanel extends HTMLElement {
         <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn pri" data-act="htsave" ${S.busy || !cfg.profile ? "disabled" : ""}>Guardar y activar el modo sombra</button>
           <button class="btn" data-act="htoff" ${S.busy || (!on && !S.dirty) ? "disabled" : ""}>Apagar</button><button class="btn" data-act="htreset">Reiniciar contadores</button>
           <span class="muted htdirty">${S.dirty ? "Cambios sin guardar" : ""}</span></div></div>`;
-    const body = { live: () => this._htTabLive(), machine: () => this._htTabMachine(prof), zones: () => this._htTabZones(), forecast: () => this._htTabForecast(), algo: () => this._htTabAlgo(prof), data: () => this._htTabData() }[S.sub]();
+    const body = { live: () => this._htTabLive(), machine: () => this._htTabMachine(prof), zones: () => this._htTabZones(), model: () => this._htTabModel(), forecast: () => this._htTabForecast(), algo: () => this._htTabAlgo(prof), data: () => this._htTabData() }[S.sub]();
     return `${head}${nav}${body}${this._htLists.join("")}`;
   }
   /** Aviso cuando otra sesión ha guardado la configuración después de abrir esta pantalla. */
@@ -1846,6 +1846,81 @@ class CasaPanel extends HTMLElement {
       <p class="muted" style="margin:10px 0 0">Apagada, el cerebro calcula como siempre y aquí solo ves cuánto cambiaría. Encendida, la curva usa la mezcla de la temperatura de ahora y la prevista a +3 h y +6 h, y la temperatura prevista a 3 h entra en el límite de demanda, salvo que hayas enlazado tú esa entidad. Al activarla, la curva del cerebro deja de ser idéntica a la de tu automatización y la coincidencia bajará: es lo esperado.</p>
       <p class="muted" style="margin:6px 0 0">El índice de sol de arriba es una estimación con la altura del sol y la nubosidad prevista, sin orientación ni sombras. Por zonas, más abajo, se afina con la orientación de las ventanas.</p></div>
       ${this._htPreheatCard(st, cfg, fs, L, ent)}${this._htSavingsCard(st, cfg)}`;
+  }
+  /** Modelo térmico de cada habitación: lo que ha aprendido, cuánto se fía y, si se activa, qué impulsión pediría en lugar de la curva. */
+  _htTabModel() {
+    const S = this._htS, st = S.st, cfg = S.cfg, M = st.model || {}, ms = cfg.model || { learn: true, use: false, preheat: false };
+    const L = (st.last && st.last.model) || {}, info = Object.fromEntries(((L && L.zones) || []).map((z) => [z.name, z]));
+    const n = (v, d = 1) => (v == null ? "—" : (+v).toLocaleString("es", { maximumFractionDigits: d }));
+    const deg = (v) => (v == null ? "—" : `${n(v)}°`);
+    const EM = [["auto", "Automático"], ["floor", "Suelo radiante"], ["radiator", "Radiadores"]];
+    const WHAT = { ajuste: "ajuste", deshecho: "deshecho por empeorar la predicción", "cambio físico": "cambio físico detectado: el tramo vuelve a aprender poco a poco" };
+    const zones = (cfg.zones || []).map((z, i) => {
+      const v = (M.zones || {})[z.name], zi = info[z.name] || {};
+      if (!v) return `<details class="card" style="margin-bottom:10px"><summary style="cursor:pointer"><b>${esc(z.name)}</b> <span class="pill">sin lecturas todavía</span></summary>
+        <p class="muted" style="margin:8px 0 0">Aún no ha leído esta habitación. Empieza a aprender en cuanto la calefacción esté en modo sombra, en invierno y con lecturas válidas.</p></details>`;
+      const ok = !!zi.confident;
+      const td = "padding:4px 6px;text-align:left;border-top:1px solid rgba(255,255,255,.08)";
+      const bins = `<table style="width:100%;border-collapse:collapse;font-size:13px;margin-top:8px"><thead><tr class="muted">${["Tramo", "Datos", "a", "b", "Error", "Estado"].map((h) => `<th style="${td};border-top:0;font-weight:500">${h}</th>`).join("")}</tr></thead><tbody>${(v.bins || []).map((b, k) =>
+        `<tr style="${k === v.bin ? "font-weight:600" : ""}"><td style="${td}">${esc(b.label)}${k === v.bin ? " · ahora" : ""}</td><td style="${td}">${b.n}</td><td style="${td}">${n(b.a, 3)}</td><td style="${td}">${n(b.b, 3)}</td><td style="${td}">${b.err == null ? "—" : `${n(b.err, 2)}°`}</td><td style="${td}">${b.ok ? "fiable" : "aprendiendo"}</td></tr>`).join("")}</tbody></table>`;
+      const log = (v.log || []).slice().reverse().map((e) => `<li>${new Date(e.ts * 1000).toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${esc(WHAT[e.what] || e.what)} · tramo ${esc((M.bin_labels || [])[e.bin] || e.bin)}${e.what === "ajuste" || e.what === "deshecho" ? ` · a ${n(e.a[0], 3)} → ${n(e.a[1], 3)}, b ${n(e.b[0], 3)} → ${n(e.b[1], 3)}` : ""}</li>`).join("");
+      const cell = (k, val, hint) => `<div class="htf"><span>${k}</span><b style="font-size:18px">${val}</b>${hint ? `<small class="muted">${hint}</small>` : ""}</div>`;
+      const using = zi.using_supply ? "Manda su modelo" : ms.use && z.use_model ? (ok ? "Mandará su modelo cuando pida calor" : "Sigue la curva: aún no se fía de su modelo aquí") : "Sigue la curva";
+      return `<details class="card" style="margin-bottom:10px" ${(cfg.zones || []).length === 1 ? "open" : ""}><summary style="cursor:pointer;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><b>${esc(z.name)}</b>
+        <span class="pill ${ok ? "" : "warn"}">${ok ? "predice bien aquí" : "aprendiendo"}</span><span class="muted">${esc(v.emitter_label)} · ${v.samples} lecturas · ${esc(using)}</span></summary>
+        <div class="htgrid" style="margin-top:10px">
+          <label class="htf"><span>Tipo de emisor</span><select data-act="htzem" data-i="${i}">${EM.map(([k, t]) => `<option value="${k}" ${(z.emitter || "auto") === k ? "selected" : ""}>${t}${k === "auto" ? ` (ahora: ${esc(v.emitter_label)})` : ""}</option>`).join("")}</select></label>
+          ${cell("Tramo exterior ahora", esc(zi.bin_label || "—"), M.t_out != null ? `exterior ${deg(M.t_out)}` : "")}
+          ${cell("Gana calor (a)", n(zi.a, 3), `base ${n(v.base.a, 3)} · lo que gana por cada grado de diferencia con el agua`)}
+          ${cell("Pierde calor (b)", n(zi.b, 3), `base ${n(v.base.b, 3)} · lo que pierde hacia el exterior`)}
+          ${cell("Error de predicción a 1 h", zi.err == null ? "—" : `${n(zi.err, 2)}°`, "media reciente; fiable por debajo de 0,4°")}
+          ${cell("Impulsión mínima del modelo", deg(zi.min_supply), zi.curve != null ? `la curva de esta zona pide ${deg(zi.curve)}` : "")}
+          ${cell("Adelanto de precalentado", zi.lag_model == null ? "—" : `${n(zi.lag_model, 0)} min`, `el aprendido hoy: ${n(zi.lag_curve, 0)} min`)}
+        </div>
+        <label class="chk" style="margin-top:10px"><input type="checkbox" data-act="htzmodel" data-i="${i}" ${z.use_model ? "checked" : ""} ${ms.use ? "" : "disabled"}> <span>Que mande el modelo de esta habitación<small class="muted" style="display:block">${ms.use ? "Solo manda cuando predice bien en el tramo de temperatura exterior actual; si deja de fiarse, vuelve sola a la curva y sigue aprendiendo." : "Activa antes «Usar el modelo para la impulsión» arriba."}</small></span></label>
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Lo aprendido por tramo de temperatura exterior</summary>
+          ${bins}</details>
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Últimos ajustes</summary>${log ? `<ul style="margin:8px 0 0;padding-left:18px">${log}</ul>` : `<p class="muted" style="margin:8px 0 0">Aún no ha hecho ningún ajuste: necesita unas horas de datos en cada tramo.</p>`}</details></details>`;
+    }).join("");
+    const B = S.boot, A = S.audit;
+    const boot = B ? `<p class="muted" style="margin:8px 0 0">${Object.entries(B.zones).map(([k, z]) => `${esc(k)}: ${z.used ? `${z.used} lecturas del historial` : esc(z.skipped || "sin datos")}`).join(" · ")}.</p>` : "";
+    const aud = A ? `<div class="htgrid" style="margin-top:12px">
+        <div class="htf"><span>Máquina en marcha</span><b style="font-size:18px">${n(A.audit.hours_on)} h</b><small class="muted">en los últimos ${A.days} días</small></div>
+        <div class="htf"><span>Impulsión casi al máximo</span><b style="font-size:18px">${n(A.audit.hours_high)} h</b><small class="muted">a menos de ${n(A.audit.margin, 0)}° del tope (${n(A.audit.cap, 0)}°)</small></div>
+        <div class="htf"><span>… con todas las habitaciones cerca de su consigna</span><b style="font-size:18px">${n(A.audit.hours_margin)} h</b><small class="muted">${A.audit.share_margin == null ? "" : `${Math.round(A.audit.share_margin * 100)} % de ese tiempo · a menos de ${n(A.audit.small)}°`}</small></div></div>
+      <p style="margin:10px 0 0"><b>${A.model.samples ? `En ${n(A.model.hours)} h donde todas las habitaciones que pedían calor tienen un modelo fiable, la impulsión usada fue de media ${deg(A.model.avg_used)} y la que habría pedido su modelo, ${deg(A.model.avg_need)} (${A.model.avg_gap > 0 ? "unos " + n(A.model.avg_gap) + "° menos" : "sin diferencia"}; en el ${Math.round((A.model.share_over || 0) * 100)} % de las lecturas la usada superó en más de 1°).` : "Aún no hay habitaciones con un modelo fiable para comparar con lo que hizo la instalación."}</b></p>
+      <p class="muted" style="margin:6px 0 0">Es un cálculo sobre el historial, no un ahorro medido: dice dónde hay margen. El ahorro real se mide con el contador de energía (pestaña Previsión) cuando el modelo mande.</p>` : "";
+    return `<div class="card"><h3 style="margin:0 0 6px">Modelo térmico de cada habitación</h3>
+      <p class="muted" style="margin:0 0 10px">Cada habitación aprende dos números con el tiempo: cuánto calor gana con el agua de la máquina y cuánto pierde hacia el exterior. Una habitación grande o con pérdidas acaba con valores distintos a una pequeña y aislada, sin que nadie escriba metros ni aislamientos. Aprende despacio y con memoria larga: parte de valores prudentes según el tipo de emisor, hace microajustes dentro de un margen, mide cuánto falla al predecir la temperatura de la hora siguiente y deshace solo lo que empeora esa predicción. <b>Nunca borra lo aprendido.</b></p>
+      <label class="chk"><input type="checkbox" data-act="htmodset" data-k="learn" ${ms.learn ? "checked" : ""}> <span>Aprender (solo observa: no cambia ninguna decisión ni escribe nada)</span></label>
+      <label class="chk"><input type="checkbox" data-act="htmodset" data-k="use" ${ms.use ? "checked" : ""} ${ms.learn ? "" : "disabled"}> <span>Usar el modelo para la impulsión<small class="muted" style="display:block">En lugar de la curva más el refuerzo fijo, calcula la impulsión más baja que lleva a la habitación a su consigna a tiempo; la máquina usa la de la habitación más exigente. Solo en invierno, solo en las habitaciones que lo tengan marcado abajo y solo donde el modelo predice bien. Empieza apagado.</small></span></label>
+      <label class="chk"><input type="checkbox" data-act="htmodset" data-k="preheat" ${ms.preheat ? "checked" : ""} ${ms.learn ? "" : "disabled"}> <span>Usar el modelo para el adelanto de precalentado<small class="muted" style="display:block">Calcula cuánto tarda la habitación en llegar a su consigna con la impulsión actual, en lugar del adelanto aprendido. Si la previsión también ajusta el adelanto, manda el modelo. Empieza apagado.</small></span></label>
+      <p class="muted" style="margin:10px 0 0">Los pasos, los márgenes y los umbrales de fiabilidad son valores de diseño, no medidos en tu casa. Un modelo de dos números es una aproximación, sobre todo en suelo radiante, que responde con mucho retraso. Hasta que una habitación predice bien en un tramo, manda la curva de siempre.</p></div>
+      <div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px">Empezar con el historial de Home Assistant</h3>
+      <p class="muted" style="margin:0 0 10px">En una casa que ya funciona, el registro de Home Assistant guarda unos 10 días de lecturas. Se pueden usar, con poco peso, para que el modelo no empiece de cero. Es solo lectura, se hace una vez por habitación y no toca las que ya tienen datos propios.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><label class="muted">Días <input type="number" data-act="htmoddays" min="1" max="30" value="10" style="width:70px"></label>
+        <button class="btn" data-act="htmodboot" ${S.busy ? "disabled" : ""}>Arrancar con el historial</button><button class="btn" data-act="htaudit" ${S.busy ? "disabled" : ""}>Revisar el historial</button></div>${boot}${aud}</div>
+      <h3 style="margin:16px 0 8px">Habitaciones</h3>${zones || `<p class="muted">Aún no hay habitaciones: actívalas desde Termostatos con «Pide calor».</p>`}`;
+  }
+  async _htModelBoot() {
+    const S = this._htS; if (!S || S.busy) return;
+    const days = parseInt((this.shadowRoot.querySelector('[data-act="htmoddays"]') || {}).value, 10) || 10;
+    S.busy = true; this._htRefresh(true);
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/heating_model_bootstrap", days });
+      S.st = { ...S.st, ...r }; S.boot = r.bootstrap; S.err = null;
+      const k = Object.values(r.bootstrap.zones).filter((z) => z.used > 0).length;
+      this._flash(k ? `Modelo arrancado con el historial en ${k} habitación${k > 1 ? "es" : ""}` : "Ninguna habitación necesitaba el historial");
+    } catch (e) { S.err = e.message || e.code || "No se pudo leer el historial"; this._flash(S.err); }
+    S.busy = false; this._htRefresh(true);
+  }
+  async _htAudit() {
+    const S = this._htS; if (!S || S.busy) return;
+    const days = parseInt((this.shadowRoot.querySelector('[data-act="htmoddays"]') || {}).value, 10) || 10;
+    S.busy = true; this._htRefresh(true);
+    try { S.audit = await this._hass.callWS({ type: "casa_panel/heating_audit", days }); S.err = null; }
+    catch (e) { S.err = e.message || e.code || "No se pudo leer el historial"; this._flash(S.err); }
+    S.busy = false; this._htRefresh(true);
   }
   _htPreheatCard(st, cfg, fs, L, ent) {
     const ORI = [["", "Sin indicar"], ["N", "Norte"], ["NE", "Noreste"], ["E", "Este"], ["SE", "Sureste"], ["S", "Sur"], ["SO", "Suroeste"], ["O", "Oeste"], ["NO", "Noroeste"]];
@@ -2346,7 +2421,7 @@ class CasaPanel extends HTMLElement {
   _ouOpen(key) {
     const e = this._ouEntity(key); if (!e) return;
     const it = this._outputs().items[key];
-    this._ou = { key, name: e.name, on: it ? !!it.on : true, switches: it ? [...it.switches] : [], respect: it ? it.respect_off !== false : true, dew: it ? it.dew !== false : true, humidity: (it && it.humidity) || "", q: "", err: "", busy: false, status: null, existing: !!it };
+    this._ou = { key, name: e.name, on: it ? !!it.on : true, switches: it ? [...it.switches] : [], respect: it ? it.respect_off !== false : true, dew: it ? it.dew !== false : true, humidity: (it && it.humidity) || "", prop: it && it.prop ? { ...it.prop } : { on: false, period_min: 15, band: 1 }, q: "", err: "", busy: false, status: null, existing: !!it };
     this._render();
     this._hass.callWS({ type: "casa_panel/outputs_status" }).then((r) => { if (this._ou && this._ou.key === key) { this._ou.status = (r.last || {})[key] || null; this._ouRefresh(); } }).catch(() => {});
   }
@@ -2384,6 +2459,9 @@ class CasaPanel extends HTMLElement {
       <label class="chk"><input type="checkbox" data-act="oudew" ${U.dew ? "checked" : ""}> <span>Proteger contra condensación en modo frío<small class="muted" style="display:block">Si el punto de rocío se acerca a la temperatura del agua, se cierran los relés y no se abren hasta que pase. Desmárcalo para un aire acondicionado u otro equipo que no enfríe el agua.</small></span></label>
       ${U.dew ? `<label class="fld" style="margin:6px 0 0">Sonda de humedad (si el termostato no la da él mismo)<input data-act="ouhum" value="${esc(U.humidity)}" list="ou-hum" placeholder="${a.current_humidity != null ? "Usa la del propio termostato" : "Elige la sonda de humedad…"}" autocomplete="off" spellcheck="false" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit"></label>
         <datalist id="ou-hum">${Object.keys(h.states).filter((id) => id.startsWith("sensor.") && h.states[id].attributes.device_class === "humidity").map((id) => `<option value="${esc(id)}">${esc(this._name(id, h.states[id]))}</option>`).join("")}</datalist>` : ""}
+      <label class="chk"><input type="checkbox" data-act="ouprop" ${U.prop.on ? "checked" : ""}> <span>Reparto proporcional del tiempo abierto (opcional)<small class="muted" style="display:block">En lugar de abrir y cerrar del todo al cruzar la banda, en cada periodo la salida está abierta una parte que crece con lo lejos que está la habitación de su consigna: casi cerrada si está cerca, abierta todo el periodo si le falta la banda o más. Es un reparto sencillo por déficit, no un modelo térmico. Una válvula no se mueve por menos de 3 minutos.</small></span></label>
+      ${U.prop.on ? `<div class="row" style="gap:12px;flex-wrap:wrap;margin:6px 0 0"><label class="fld">Periodo (minutos)<input type="number" data-act="oupper" min="5" max="60" step="1" value="${U.prop.period_min}" style="max-width:110px"></label>
+        <label class="fld">Banda (°C)<input type="number" data-act="oupband" min="0.3" max="5" step="0.1" value="${U.prop.band}" style="max-width:110px"></label></div>` : ""}
       ${U.err ? `<p class="warn" style="margin:10px 0 0">${esc(U.err)}</p>` : ""}
       <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">${U.existing ? `<button class="btn" data-act="ouclear" ${U.busy ? "disabled" : ""}>Quitar las salidas</button>` : ""}<button class="btn" data-act="ouclose">Cancelar</button><button class="btn pri" data-act="ousave" ${U.busy ? "disabled" : ""}>Guardar</button></div></div>`;
   }
@@ -2392,7 +2470,7 @@ class CasaPanel extends HTMLElement {
     if (!clear && U.on && !U.switches.length) { U.err = "Para activarlas elige al menos un relé."; this._ouRefresh(); return; }
     U.busy = true; U.err = ""; this._ouRefresh();
     try {
-      const entry = clear ? { on: false, switches: [] } : { on: U.on, switches: U.switches, respect_off: U.respect, dew: !!U.dew, humidity: U.dew && U.humidity ? U.humidity : null };
+      const entry = clear ? { on: false, switches: [] } : { on: U.on, switches: U.switches, respect_off: U.respect, dew: !!U.dew, humidity: U.dew && U.humidity ? U.humidity : null, prop: { on: !!U.prop.on, period_min: Math.min(60, Math.max(5, +U.prop.period_min || 15)), band: Math.min(5, Math.max(0.3, +U.prop.band || 1)) } };
       const r = await this._hass.callWS({ type: "casa_panel/outputs_set", key: U.key, entry });
       this._ouStore(r.outputs); this._ou = null; this._flash(clear ? "Salidas quitadas" : U.on ? "Salidas guardadas y activas" : "Salidas guardadas en pausa"); this._render();
     } catch (e) { U.busy = false; U.err = e.message || e.code || "No se pudo guardar"; this._ouRefresh(); }
@@ -3438,6 +3516,8 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "htarm": this._htArm(); break;
       case "htdisarm": this._htDisarm(); break;
       case "htimport": { this._htImport(); break; }
+      case "htmodboot": this._htModelBoot(); break;
+      case "htaudit": this._htAudit(); break;
       case "htreload": { const S = this._htS; if (S) { S.cfg = null; S.dirty = false; S.err = null; this._htLoad(S); } break; }
       case "htsub": { const S = this._htS; if (S) { S.sub = t.dataset.v; this._htRefresh(true); } break; }
       case "htunset": { const S = this._htS; if (S) { delete S.cfg[t.dataset.s][t.dataset.k]; S.dirty = true; this._htRefresh(true); } break; }
@@ -3543,6 +3623,9 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "ouon") { if (this._ou) this._ou.on = t.checked; }
     else if (act === "oudew") { if (this._ou) { this._ou.dew = t.checked; this._ouRefresh(); } }
     else if (act === "ouhum") { if (this._ou) this._ou.humidity = t.value.trim(); }
+    else if (act === "ouprop") { if (this._ou) { this._ou.prop.on = t.checked; this._ouRefresh(); } }
+    else if (act === "oupper") { if (this._ou) this._ou.prop.period_min = parseFloat(t.value) || 15; }
+    else if (act === "oupband") { if (this._ou) this._ou.prop.band = parseFloat(t.value) || 1; }
     else if (act === "oudewon") this._ouGlobal({ dew: { ...this._outputs().dew, enabled: t.checked } });
     else if (act === "oudewm") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ dew: { ...this._outputs().dew, margin: v } }); else this._render(); }
     else if (act === "oudewmin") { const v = parseFloat(t.value); if (Number.isFinite(v)) this._ouGlobal({ dew: { ...this._outputs().dew, min_surface: v } }); else this._render(); }
@@ -3617,6 +3700,9 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)];
       if (z) { if (act === "htzor") z.orientation = t.value; else z.glazing = t.value; this._htS.dirty = true; this._htDirtyHint(); }
     }
+    else if (act === "htmodset" && this._htS) { const m = this._htS.cfg.model; m[t.dataset.k] = !!t.checked; if (!m.learn) { m.use = false; m.preheat = false; } this._htS.dirty = true; this._htRefresh(true); }
+    else if (act === "htzem" && this._htS) { const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)]; if (z) { if (t.value === "auto") delete z.emitter; else z.emitter = t.value; this._htS.dirty = true; this._htDirtyHint(); } }
+    else if (act === "htzmodel" && this._htS) { const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)]; if (z) { z.use_model = !!t.checked; this._htS.dirty = true; this._htDirtyHint(); } }
     else if (act === "htfcuse" && this._htS) { this._htS.cfg.forecast.use = !!t.checked; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htfcw" && this._htS) { const v = parseFloat(t.value); this._htS.cfg.forecast.weight = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htzone" && this._htS) {

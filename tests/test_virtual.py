@@ -586,6 +586,8 @@ def test_every_websocket_command_accepts_a_realistic_message():
         "heating_get": {},
         "heating_set": {"config": {"mode": "shadow", "profile": "haier_r290", "roles": {"power": "switch.x"}}, "base_rev": 3},
         "heating_import_learning": {},
+        "heating_model_bootstrap": {"days": 10},
+        "heating_audit": {"days": 7},
         "tsched_set": {"key": "climate.a", "entry": {"on": False, "comfort": 21, "eco": 17, "plan": []}},
         "tsched_mode": {"key": "climate.a", "mode": "eco"},
         "outputs_set": {"key": "climate.a", "entry": {"on": True, "switches": ["switch.rele_1"], "respect_off": True}},
@@ -629,6 +631,16 @@ def test_every_websocket_command_accepts_a_realistic_message():
         except Exception:  # noqa: BLE001
             continue
         raise AssertionError(f"heating_arm aceptó {bad}")
+    # los días del historial: un entero entre 1 y 30 (por omisión 10), nunca texto ni fuera de rango
+    for cmd in ("heating_model_bootstrap", "heating_audit"):
+        sch = getattr(cp, "ws_" + cmd)._ws_schema
+        assert sch({"id": 1, "type": f"casa_panel/{cmd}"})["days"] == 10
+        for bad in ({"days": 0}, {"days": 31}, {"days": "10"}, {"days": 1.5}, {"otro": 1}):
+            try:
+                sch({"id": 1, "type": f"casa_panel/{cmd}", **bad})
+            except Exception:  # noqa: BLE001
+                continue
+            raise AssertionError(f"{cmd} aceptó {bad}")
     # y el esquema rechaza lo que no debe
     schema = cp.ws_vt_create._ws_schema
     for bad in ({"modes": ["auto"]}, {"fan": "light.x"}, {"heater": "climate.x"}, {"kind": "chimenea"}, {"modes": []}):

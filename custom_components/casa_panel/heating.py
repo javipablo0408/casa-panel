@@ -20,7 +20,8 @@ from typing import Any, Callable
 
 from homeassistant.util import dt as dt_util
 
-from . import active, brain, learning, plan, profile, savings, weather_read
+from . import active, brain, history_read, learning, plan, profile, savings, weather_read
+from . import model as tmodel
 from . import forecast as fcast
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,8 +79,11 @@ CURVE_RANGES = {"gain": (0.0, 5.0), "boost": (0.0, 10.0), "min_winter": (-10.0, 
 ZONE_VALUES = {"slope_value": (0.0, 2.0, 0.6), "offset_value": (-10.0, 10.0, 0.0)}  # valores propios de la zona si no hay entidad
 # Interruptores propios de la casa: valen cuando no hay una entidad enlazada (si la hay, manda la entidad)
 SETTINGS_DEFAULTS = {"learning": True, "occupancy_learning": True, "autocal": True}
+# Modelo térmico por habitación: aprender no cambia ninguna decisión; usarlo para la impulsión o el precalentado es opcional y arranca apagado.
+MODEL_DEFAULTS = {"learn": True, "use": False, "preheat": False}
+EMITTER_CHOICES = ("auto", "floor", "radiator")
 DEFAULT_CONFIG: dict[str, Any] = {"mode": "off", "profile": "", "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
-                                  "settings": dict(SETTINGS_DEFAULTS), "machine_plan": [], "forecast": dict(fcast.DEFAULTS)}
+                                  "settings": dict(SETTINGS_DEFAULTS), "machine_plan": [], "forecast": dict(fcast.DEFAULTS), "model": dict(MODEL_DEFAULTS)}
 
 # Variables del algoritmo que el instalador puede ajustar por casa: (clave en `limits`) → (grupo, etiqueta corta, paso del campo).
 _GROUPS = {
@@ -188,7 +192,7 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
     if mode not in ("off", "shadow"):
         raise ConfigError("mode: solo «off» o «shadow». El modo activo no se guarda en la configuración: se arma desde Calefacción cuando haya evidencia suficiente")
     out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
-                           "settings": dict(SETTINGS_DEFAULTS), "machine_plan": [], "forecast": dict(fcast.DEFAULTS)}
+                           "settings": dict(SETTINGS_DEFAULTS), "machine_plan": [], "forecast": dict(fcast.DEFAULTS), "model": dict(MODEL_DEFAULTS)}
     if mode == "off":
         if not cfg.get("profile"):
             return out
@@ -256,7 +260,16 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
             if z["glazing"] not in fcast.GLAZING:
                 raise ConfigError(f"zones[{i}].glazing: debe ser {', '.join(fcast.GLAZING)}")
             zone["glazing"] = z["glazing"]
-        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan", "therm", "orientation", "glazing"}
+        # tipo de emisor (auto lo deduce del nombre y de lo que mide) y si esta habitación deja mandar a su modelo
+        if z.get("emitter") not in (None, ""):
+            if z["emitter"] not in EMITTER_CHOICES:
+                raise ConfigError(f"zones[{i}].emitter: debe ser {', '.join(EMITTER_CHOICES)}")
+            zone["emitter"] = z["emitter"]
+        if z.get("use_model") not in (None, ""):
+            if not isinstance(z["use_model"], bool):
+                raise ConfigError(f"zones[{i}].use_model: debe ser verdadero o falso")
+            zone["use_model"] = z["use_model"]
+        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan", "therm", "orientation", "glazing", "emitter", "use_model"}
         if unknown:
             raise ConfigError(f"zones[{i}]: campos desconocidos: {', '.join(sorted(unknown))}")
         out["zones"].append(zone)
@@ -300,6 +313,19 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
         raise ConfigError("forecast.preheat: elige antes la entidad de tiempo («Previsión del tiempo»)")
     if out["forecast"]["solar"] and not out["forecast"]["preheat"]:
         raise ConfigError("forecast.solar: el sol solo ajusta el precalentado; activa antes «Ajustar el precalentado»")
+    mset = cfg.get("model", {})
+    if not isinstance(mset, dict):
+        raise ConfigError("model: debe ser un objeto")
+    for key, val in mset.items():
+        if key not in MODEL_DEFAULTS:
+            raise ConfigError(f"model.{key}: ajuste desconocido")
+        if not isinstance(val, bool):
+            raise ConfigError(f"model.{key}: debe ser verdadero o falso")
+        out["model"][key] = val
+    if (out["model"]["use"] or out["model"]["preheat"]) and not out["model"]["learn"]:
+        raise ConfigError("model: para usar el modelo en una decisión tiene que estar aprendiendo")
+    if (out["model"]["use"] or out["model"]["preheat"]) and not out["roles"].get("outdoor_temp"):
+        raise ConfigError("model: usar el modelo necesita la temperatura exterior (rol «Temperatura exterior»)")
     try:
         out["machine_plan"] = plan.normalize(cfg.get("machine_plan"), "machine_plan")
     except plan.PlanError as e:
@@ -361,7 +387,7 @@ def _ts(value: Any) -> float | None:
 
 def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]], now_ts: float, params: brain.Params,
              learned: dict[str, learning.ZoneLearn] | None = None, applied_ts_override: float | None = None,
-             forecast_data: dict[str, Any] | None = None) -> dict[str, Any]:
+             forecast_data: dict[str, Any] | None = None, model_states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Un ciclo: lee con `get(entity_id) -> (estado, atributos)`, calcula y devuelve el resultado.
 
     `valid` es falso si falta alguna lectura imprescindible: entonces el ciclo se enseña pero no cuenta para la comparación.
@@ -488,6 +514,38 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
     schedule_state = sched_st if has_machine_sched else "on"
     mins_sched = brain.minutes_to_next(schedule_state or "", sched_ts, now_ts)
 
+    # Modelo térmico de cada habitación (model.py). Se calcula siempre que aprende, para compararlo con la curva, y solo cambia una
+    # decisión si el instalador lo activa (model.use: impulsión; model.preheat: adelanto) y esa habitación predice bien en este tramo.
+    mset = {**MODEL_DEFAULTS, **cfg.get("model", {})}
+    minfo: list[dict[str, Any]] = []
+    zones_curve_base = list(zones_curve)
+    t_out_ok = bool(t_out_ent and math.isfinite(t_out))
+    if mset["learn"] and t_out_ok:
+        lo_s, hi_s = params.supply_min_winter, params.supply_max_winter
+        now_supply = actual_supply if actual_supply is not None else params.fixed_supply_winter
+        new_zones, new_curve = [], []
+        for zc, zn, zk in zip(cfg["zones"], zones, zones_curve):
+            m = (model_states or {}).get(zn.name)
+            if m is None:
+                m = tmodel.new(tmodel.infer_emitter(zn.name, zc.get("emitter")))
+            a, b = tmodel.params_at(m, t_out)
+            conf = tmodel.confident(m, t_out)
+            horizon = zn.mins_to_start if 0 < zn.mins_to_start <= 240 else tmodel.HORIZON_MIN
+            sup_m = tmodel.min_supply(a, b, zn.temp, zn.setpoint, t_out, horizon, lo_s, hi_s) if winter else None
+            to_start = zn.mins_to_start if 0 < zn.mins_to_start < brain.NO_SCHEDULE else None
+            lag_m = tmodel.preheat_lag(a, b, zn.temp, zn.setpoint, t_out, now_supply, to_start, params.lag_max) if winter else None
+            use_sup = bool(winter and mset["use"] and zc.get("use_model") and conf and sup_m is not None)
+            use_lag = bool(winter and mset["preheat"] and conf and lag_m is not None)
+            v = tmodel.view(m, t_out)
+            bi = v["bin"]
+            minfo.append({"name": zn.name, "emitter": m["emitter"], "emitter_label": v["emitter_label"], "a": round(a, 4), "b": round(b, 4),
+                          "bin": bi, "bin_label": None if bi is None else tmodel.BIN_LABELS[bi], "confident": conf, "samples": m["n_total"],
+                          "err": None if bi is None else v["bins"][bi]["err"], "min_supply": sup_m, "curve": None, "using_supply": use_sup,
+                          "lag_model": lag_m, "lag_curve": round(zn.lag_min, 1), "using_lag": use_lag, "enabled": bool(zc.get("use_model"))})
+            new_zones.append(dataclasses.replace(zn, lag_min=lag_m) if use_lag else zn)
+            new_curve.append(dataclasses.replace(zk, model_supply=sup_m) if use_sup else zk)
+        zones, zones_curve = new_zones, new_curve
+
     # Curva de impulsión: la propia (si hay con qué calcularla) y la que publica la instalación, para compararlas.
     curve_flag = extras.get("curve_enabled")
     own = cfg.get("curve", {})
@@ -497,17 +555,22 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         st, _ = state(extras["curve_value"], "")
         yaml_curve = brain.fnum(st, None) if st is not None else None
     own_curve = curve_plain = curve_fc = t_curve = None
+    zone_curve: dict[str, float] = {}
     if curve_on and zones_curve:
         # Cada variable de la curva sale de una entidad si está enlazada y disponible; si no, del valor de esta casa.
         mine = {**CURVE_DEFAULTS, **{k: v for k, v in own.items() if k != "enabled"}}
         site = brain.CurveSite(**{k: num(extras.get(f"curve_{k}"), "", mine[k]) for k in CURVE_DEFAULTS})
         curve_plain = brain.flow_temperature(zones_curve, winter, t_out, site, params)
+        if winter:
+            zone_curve = {zb.name: brain.flow_temperature([zb], winter, t_out, site, params) for zb in zones_curve_base}
         if fc_ok and math.isfinite(t_out):
             t_curve = fcast.blend(t_out, fc["t3"], fc.get("t6"), fset["weight"])
             curve_fc = brain.flow_temperature(zones_curve, winter, t_curve, site, params)
         own_curve = curve_fc if (use_fc and curve_fc is not None) else curve_plain
     used_curve = (own_curve if own_curve is not None else yaml_curve) if curve_on else None
 
+    for me in minfo:
+        me["curve"] = zone_curve.get(me["name"])
     plant = brain.Plant(
         winter=winter, machine_on=machine_on, block_active=on(extras.get("restart_block")), zone_call_on=on(roles.get("zone_call")),
         learning_on=flag(extras.get("learning"), "learning"), occupancy_learning_on=flag(extras.get("occupancy_learning"), "occupancy_learning"),
@@ -528,6 +591,8 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
                      **{k: (fc or {}).get(k) for k in ("t3", "t6", "tmin", "tmax", "cloud6", "solar6")},
                      "age_s": round(now_ts - float(fc["fetched"])) if fc else None,
                      "t_curve": None if t_curve is None else round(t_curve, 1), "curve_with": curve_fc, "curve_without": curve_plain},
+        "model": {"learn": bool(mset["learn"]), "use": bool(mset["use"]), "preheat": bool(mset["preheat"]), "t_out": t_out if t_out_ok else None,
+                  "active": any(z["using_supply"] or z["using_lag"] for z in minfo), "zones": minfo},
     }
 
 
@@ -602,6 +667,7 @@ class Shadow:
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
         self.rev = 0  # sube con cada configuración guardada: sirve para detectar guardados sobre datos viejos
         self.learn: dict[str, learning.ZoneLearn] = {}  # aprendizaje térmico por zona (estado propio)
+        self.models: dict[str, dict[str, Any]] = {}      # modelo térmico de cada habitación (memoria larga, nunca se borra)
         self._last_ema = 0.0      # última vez que se midió el error de confort
         self._autocal_slot = None  # franja de 6 h en la que ya se calibró la curva
         self.last_autocal: dict[str, Any] | None = None  # último ajuste de la curva (para mostrarlo)
@@ -622,6 +688,8 @@ class Shadow:
         saved = await self._store.async_load() or {}
         raw = saved.get("learning")
         self.learn = {k: learning.ZoneLearn.from_dict(v) for k, v in list(raw.items())[:64] if isinstance(k, str)} if isinstance(raw, dict) else {}
+        rawm = saved.get("model_state")
+        self.models = {k: tmodel.load(v) for k, v in list(rawm.items())[:64] if isinstance(k, str)} if isinstance(rawm, dict) else {}
         self.stats = Stats(saved.get("stats"))
         self.gov = active.Governor(saved.get("active_log"))
         self.savings = savings.load(saved.get("savings"))
@@ -745,9 +813,109 @@ class Shadow:
                 return
             self.savings_err = None
             day = dt_util.as_local(dt_util.utc_from_timestamp(now_ts)).date().isoformat()
-            savings.sample(self.savings, now_ts, day, kwh, self._value(self.cfg["roles"].get("outdoor_temp")), bool(res.get("forecast", {}).get("active")))
+            savings.sample(self.savings, now_ts, day, kwh, self._value(self.cfg["roles"].get("outdoor_temp")), bool(res.get("forecast", {}).get("active") or res.get("model", {}).get("active")))
         except Exception:  # noqa: BLE001 - medir el ahorro nunca debe tumbar el cerebro
             _LOGGER.exception("Fallo midiendo el ahorro")
+
+    def _model_observe(self, res: dict[str, Any], now_ts: float) -> None:
+        """Alimenta el modelo de cada habitación con esta lectura. Solo observa: no cambia ninguna decisión ni escribe nada."""
+        try:
+            info = res.get("model") or {}
+            t_out = info.get("t_out")
+            if not info.get("learn") or t_out is None or not res.get("valid") or not res.get("winter"):
+                return
+            heating_machine = bool(res["actual"]["machine_on"])
+            sup = res["actual"]["supply"]
+            by_name = {z["name"]: z for z in res["zones"]}
+            for zc in self.cfg["zones"]:
+                nm, zr = zc["name"], by_name.get(zc["name"])
+                if zr is None:
+                    continue
+                lz = self.learn.get(nm)
+                measured = lz.inertia_hs if lz is not None and lz.inertia_hs != learning.INERTIA_DEFAULT and lz.cycles > 0 else None
+                want = tmodel.infer_emitter(nm, zc.get("emitter"), measured)
+                m = self.models.get(nm)
+                if m is None:
+                    if len(self.models) >= 64:
+                        continue
+                    m = self.models[nm] = tmodel.new(want)
+                elif want != "unknown" and (m["emitter"] == "unknown" or zc.get("emitter") in ("floor", "radiator")):
+                    tmodel.rebase(m, want)
+                tmodel.observe(m, now_ts, zr["temp"], t_out, sup, heating_machine and bool(zr["asks"]))
+        except Exception:  # noqa: BLE001 - aprender nunca debe tumbar el cerebro
+            _LOGGER.exception("Fallo actualizando el modelo térmico")
+
+    async def _history(self, days: int) -> tuple[dict[str, list], float, float]:
+        """Historial (solo lectura) de lo que usa el modelo: exterior, impulsión, marcha y la temperatura y consigna de cada habitación."""
+        roles = self.cfg["roles"]
+        if self.cfg["mode"] != "shadow" or not roles.get("outdoor_temp"):
+            raise history_read.HistoryError("Primero configura la calefacción en modo sombra, con la temperatura exterior")
+        days = max(1, min(int(days), history_read.MAX_DAYS))
+        end = dt_util.utcnow()
+        start = end - dt.timedelta(days=days)
+        ids = [roles.get("outdoor_temp"), roles.get("supply_setpoint"), roles.get("power")]
+        for z in self.cfg["zones"]:
+            ids += [z["temp"], z["setpoint"]]
+        rows = await history_read.async_fetch(self.hass, [i for i in ids if i], start, end)
+        return rows, start.timestamp(), end.timestamp()
+
+    @staticmethod
+    def _zone_series(rows: dict[str, list], z: dict[str, Any]) -> tuple[list, list]:
+        t_ent, s_ent = z["temp"], z["setpoint"]
+        return (history_read.numeric(rows.get(t_ent, []), "current_temperature" if t_ent.startswith("climate.") else None),
+                history_read.numeric(rows.get(s_ent, []), "temperature" if s_ent.startswith("climate.") else None))
+
+    async def async_model_bootstrap(self, days: int) -> dict[str, Any]:
+        """Arranca el modelo de las habitaciones que aún no tienen datos propios con el historial de Home Assistant, con poco peso."""
+        rows, start, end = await self._history(days)
+        roles = self.cfg["roles"]
+        t_out = history_read.numeric(rows.get(roles["outdoor_temp"], []))
+        supply = history_read.numeric(rows.get(roles.get("supply_setpoint") or "", []))
+        power = rows.get(roles.get("power") or "", [])
+        out: dict[str, Any] = {}
+        for z in self.cfg["zones"]:
+            nm = z["name"]
+            temp, sp = self._zone_series(rows, z)
+            tl = history_read.zone_timeline(temp, sp, t_out, supply, power, start, end)
+            m = self.models.get(nm) or tmodel.new(tmodel.infer_emitter(nm, z.get("emitter")))
+            used = history_read.bootstrap(m, tl, time.time())
+            self.models[nm] = m
+            out[nm] = {"points": len(tl), "used": used,
+                       "skipped": None if used else ("ya tiene datos propios o ya se arrancó" if (m["n_total"] >= 20 or m.get("boot")) else "el historial no tiene lecturas suficientes")}
+        await self._store.async_save(self._data())
+        return {"days": max(1, min(int(days), history_read.MAX_DAYS)), "zones": out}
+
+    async def async_audit(self, days: int) -> dict[str, Any]:
+        """Revisa el historial: cuánto tiempo la impulsión estuvo casi al máximo con las habitaciones ya cerca de su consigna."""
+        rows, start, end = await self._history(days)
+        roles = self.cfg["roles"]
+        t_out = history_read.numeric(rows.get(roles["outdoor_temp"], []))
+        supply = history_read.numeric(rows.get(roles.get("supply_setpoint") or "", []))
+        power = rows.get(roles.get("power") or "", [])
+        series = {z["name"]: self._zone_series(rows, z) for z in self.cfg["zones"]}
+        samples: list[dict[str, Any]] = []
+        ts = start
+        while ts <= end:
+            to, sup = history_read.value_at(t_out, ts), history_read.value_at(supply, ts)
+            zs = []
+            for nm, (temp, sp) in series.items():
+                t, s = history_read.value_at(temp, ts), history_read.value_at(sp, ts)
+                if t is not None and s is not None and to is not None:
+                    zs.append({"name": nm, "temp": t, "setpoint": s, "tout": to})
+            samples.append({"ts": ts, "on": history_read.state_at(power, ts) == "on", "supply": sup, "zones": zs})
+            ts += history_read.STEP_S
+        cap = float({**CURVE_DEFAULTS, **self.cfg.get("curve", {})}["max_winter"])
+        return {"days": max(1, min(int(days), history_read.MAX_DAYS)),
+                "audit": history_read.audit(samples, cap),
+                "model": history_read.model_gap(samples, self.models, self.params.supply_min_winter, self.params.supply_max_winter)}
+
+    def model_status(self) -> dict[str, Any]:
+        t_out = self._value(self.cfg["roles"].get("outdoor_temp"))
+        zones = {}
+        for zc in self.cfg["zones"]:
+            m = self.models.get(zc["name"])
+            zones[zc["name"]] = tmodel.view(m, t_out) if m else None
+        return {"settings": {**MODEL_DEFAULTS, **self.cfg.get("model", {})}, "t_out": t_out, "zones": zones, "bin_labels": list(tmodel.BIN_LABELS)}
 
     def savings_status(self) -> dict[str, Any]:
         return {"entity": self.cfg["extras"].get("energy_meter"), "error": self.savings_err, **savings.summarize(self.savings)}
@@ -757,7 +925,8 @@ class Shadow:
             return
         try:
             res = evaluate(self.cfg, self._get, time.time(), self.params, self.learn,
-                           applied_ts_override=self.gov.last_write_ts if self.gov.armed else None, forecast_data=self.fc)
+                           applied_ts_override=self.gov.last_write_ts if self.gov.armed else None, forecast_data=self.fc,
+                           model_states=self.models)
         except Exception:  # noqa: BLE001 - un fallo del cálculo no debe tumbar Home Assistant
             _LOGGER.exception("Fallo calculando la calefacción en sombra")
             if self.gov.armed:   # sin cálculo no se escribe: vuelve a sombra
@@ -767,6 +936,7 @@ class Shadow:
         self.last, self.last_cmp = res, cmp
         self.stats.add(res, cmp)
         self._savings_sample(res, time.time())
+        self._model_observe(res, time.time())
         if self.gov.armed:
             self._active_step(res)
         self._store.async_delay_save(self._data, 60)
@@ -953,7 +1123,7 @@ class Shadow:
 
     def _data(self) -> dict[str, Any]:
         return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev, "learning": {k: v.to_dict() for k, v in self.learn.items()},
-                "active_log": list(self.gov.log), "savings": self.savings}
+                "active_log": list(self.gov.log), "savings": self.savings, "model_state": self.models}
 
     async def async_set_config(self, cfg: dict[str, Any], base_rev: int | None = None) -> None:
         """Guarda la configuración. Con `base_rev` se rechaza si otra sesión la ha cambiado desde que se abrió el formulario."""
@@ -1050,7 +1220,7 @@ class Shadow:
         return {
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
             "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
-            "learning": self.learning_status(), "active": self.active_status(), "forecast": self.forecast_status(),
+            "learning": self.learning_status(), "active": self.active_status(), "forecast": self.forecast_status(), "model": self.model_status(),
             "savings": self.savings_status(),
         }
 

@@ -346,6 +346,82 @@ def test_ws():
     asyncio.run(_ws_flow())
 
 
+# ----------------------------------------------------------------------------- ciclo proporcional (opcional)
+
+def test_the_proportional_share_grows_with_the_distance_to_the_setpoint():
+    d = outputs.duty
+    assert d("heat", 22.0, 21.0, 1.0, 0.3) == 0.0 and d("heat", 21.3, 21.0, 1.0, 0.3) == 0.0, "por encima de consigna + margen: cerrada"
+    assert d("heat", 19.9, 21.0, 1.0, 0.3) == 1.0 and d("heat", 15.0, 21.0, 1.0, 0.3) == 1.0, "con un déficit de la banda o más: abierta"
+    assert 0.2 < d("heat", 21.0, 21.0, 1.0, 0.3) < 0.3, "en la consigna mantiene un poco de calor"
+    assert d("heat", 20.5, 21.0, 1.0, 0.3) > d("heat", 20.9, 21.0, 1.0, 0.3) > d("heat", 21.1, 21.0, 1.0, 0.3)
+    assert d("cool", 22.0, 21.0, 1.0, 0.3) == 1.0 and d("cool", 20.0, 21.0, 1.0, 0.3) == 0.0 and d("cool", 21.0, 21.0, 1.0, 0.3) == d("heat", 21.0, 21.0, 1.0, 0.3)
+
+
+def test_the_cycle_opens_for_its_share_and_never_pulses_for_less_than_the_minimum():
+    per = 900.0
+    assert outputs.phase(0.0, per, 0.5) == ("on", 450.0) and outputs.phase(450.0, per, 0.5) == ("off", 450.0)
+    assert outputs.phase(899.0, per, 0.5) == ("off", 1.0) and outputs.phase(per, per, 0.5) == ("on", 450.0), "el periodo se repite"
+    assert outputs.phase(100.0, per, 0.0) == ("off", None) and outputs.phase(100.0, per, 1.0) == ("on", None)
+    assert outputs.phase(100.0, per, 0.1) == ("off", None), "90 s abierta es menos de lo que aguanta una válvula: se queda cerrada"
+    assert outputs.phase(100.0, per, 0.9) == ("on", None), "90 s cerrada tampoco: se queda abierta"
+    on_total = sum(1 for t in range(0, 900, 5) if outputs.phase(float(t), per, 0.4)[0] == "on") * 5
+    assert on_total == 360, on_total
+
+
+def test_the_proportional_settings_are_validated_and_omitted_when_not_given():
+    base = {"mode": "heat", "margin": 0.3, "items": {"climate.a": {"on": True, "switches": ["switch.r1"]}}}
+    assert "prop" not in outputs.validate(base)["items"]["climate.a"]
+    ok = {**base, "items": {"climate.a": {"on": True, "switches": ["switch.r1"], "prop": {"on": True, "period_min": 20, "band": 1.5}}}}
+    assert outputs.validate(ok)["items"]["climate.a"]["prop"] == {"on": True, "period_min": 20.0, "band": 1.5}
+    assert outputs.validate({**base, "items": {"climate.a": {"on": True, "switches": ["switch.r1"], "prop": {}}}})["items"]["climate.a"]["prop"] == \
+        {"on": False, "period_min": 15.0, "band": 1.0}
+    for bad in ({"on": "si"}, {"period_min": 1}, {"period_min": 120}, {"band": 0}, {"band": 9}, {"otro": 1}, {"period_min": True}, [], "x"):
+        try:
+            outputs.validate({**base, "items": {"climate.a": {"on": True, "switches": ["switch.r1"], "prop": bad}}})
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+async def _prop_flow():
+    item = {"on": True, "switches": ["switch.r1"], "respect_off": True, "prop": {"on": True, "period_min": 15.0, "band": 1.0}}
+    cfg = _cfg({"climate.t": item})
+    hass, calls, r = await _env(cfg)
+    hass.states.async_set("switch.r1", "off")
+    clock = {"t": 0.0}
+    with patch.object(outputs, "_now", lambda: clock["t"]):
+        _clim(hass, 20.5, 21.0)                                          # déficit 0,5: abierta algo más de la mitad del periodo
+        await r.async_evaluate()
+        share = r.last["climate.t"]["duty"]
+        assert 0.55 < share < 0.65 and r.last["climate.t"]["target"] == "on" and calls == [("switch", "turn_on", "switch.r1")], (share, calls)
+        assert "climate.t" in r._timers, "queda programado el próximo cambio"
+        calls.clear()
+        hass.states.async_set("switch.r1", "on")
+        clock["t"] = share * 900.0 + 10.0                                 # pasada su parte del periodo: se cierra
+        await r.async_evaluate()
+        assert r.last["climate.t"]["target"] == "off" and calls == [("switch", "turn_off", "switch.r1")], calls
+        calls.clear()
+        hass.states.async_set("switch.r1", "off")
+        clock["t"] = 900.0 + 5.0                                          # periodo nuevo: vuelve a abrir
+        await r.async_evaluate()
+        assert calls == [("switch", "turn_on", "switch.r1")], calls
+        calls.clear()
+        hass.states.async_set("switch.r1", "on")
+        _clim(hass, 21.5, 21.0); await r.async_evaluate()                 # sobrepasada: cerrada y sin reloj pendiente
+        assert r.last["climate.t"]["duty"] == 0.0 and calls == [("switch", "turn_off", "switch.r1")] and "climate.t" not in r._timers, (calls, r._timers)
+        calls.clear()
+        _clim(hass, 18.0, 21.0, "off"); await r.async_evaluate()          # termostato apagado: manda el apagado, no el ciclo
+        assert "apagado" in r.last["climate.t"]["reason"] and "duty" not in r.last["climate.t"]
+        cfg["outputs"]["items"]["climate.t"]["prop"]["on"] = False        # sin ciclo, la histéresis de siempre
+        hass.states.async_set("switch.r1", "off"); _clim(hass, 20.0, 21.0); await r.async_evaluate()
+        assert r.last["climate.t"]["target"] == "on" and "duty" not in r.last["climate.t"] and "climate.t" not in r._timers
+    r.stop()
+
+
+def test_the_proportional_cycle_against_a_real_home_assistant():
+    asyncio.run(_prop_flow())
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

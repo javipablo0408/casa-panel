@@ -381,14 +381,23 @@ const mk = () => ({
         const savings = { entity: meter || null, error: window.__svErr ? "«" + meter + "» no da la energía en kWh, Wh o MWh (unidad: ninguna)" : null, state: ok ? "provisional" : "collecting",
           delta_pct: ok ? -8.4 : null, with: { n: ok ? 9 : 2, kwh: 468, hdd: 118.2, kwh_per_hdd: 3.96 }, without: { n: ok ? 11 : 5, kwh: 612, hdd: 140.1, kwh_per_hdd: 4.37 }, recorded: ok ? 26 : 8, valid: ok ? 22 : 7,
           mixed: ok ? 2 : 1, valid_compared: ok ? 20 : 7, missing: ok ? 0 : 5, today: { day: "2026-12-21", kwh: 31.4, hours: 14.5 }, hdd_base: 18, min_days: 7, ready_days: 14, last: [] };
-        return { rev: H.rev, learning, active, forecast, savings, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
+        const mset = { learn: true, use: false, preheat: false, ...(H.cfg.model || {}) };
+        const BL = ["menos de 0 °C", "0 a 5 °C", "5 a 10 °C", "10 a 15 °C", "15 °C o más"];
+        const mview = (i) => ({ emitter: i === 0 ? "floor" : "unknown", emitter_label: i === 0 ? "Suelo radiante" : "Sin determinar", base: { a: 0.03, b: 0.03 }, bin: 2, confident: i === 0, samples: i === 0 ? 1840 : 36,
+          bins: BL.map((label, k) => ({ label, n: k === 2 ? (i === 0 ? 1560 : 36) : k === 1 && i === 0 ? 280 : 0, a: k === 2 ? 0.0334 : 0.03, b: k === 2 ? 0.0312 : 0.03, err: k === 2 && i === 0 ? 0.21 : null, predictions: k === 2 && i === 0 ? 780 : 0, ok: k === 2 && i === 0, pending_review: false })),
+          log: i === 0 ? [{ ts: Date.now() / 1000 - 7200, what: "ajuste", bin: 2, a: [0.0328, 0.0334], b: [0.0309, 0.0312] }, { ts: Date.now() / 1000 - 90000, what: "deshecho", bin: 1, a: [0.031, 0.03], b: [0.03, 0.03] }] : [], boot: H.booted && i === 0 ? 1 : 0 });
+        const model = { settings: mset, t_out: 7.2, bin_labels: BL, zones: Object.fromEntries(H.cfg.zones.map((z, i) => [z.name, mview(i)])) };
+        const lastModel = { learn: true, use: mset.use, preheat: mset.preheat, t_out: 7.2, active: !!(mset.use && H.cfg.zones.some((z, i) => z.use_model && i === 0)),
+          zones: H.cfg.zones.map((z, i) => ({ name: z.name, emitter: mview(i).emitter, emitter_label: mview(i).emitter_label, a: 0.0334, b: 0.0312, bin: 2, bin_label: BL[2], confident: i === 0, samples: mview(i).samples, err: i === 0 ? 0.21 : null,
+            min_supply: i === 0 ? 36.5 : 33, curve: 40, using_supply: !!(mset.use && z.use_model && i === 0), lag_model: 54, lag_curve: i === 1 ? 0 : 60, using_lag: !!(mset.preheat && i === 0), enabled: !!z.use_model })) };
+        return { rev: H.rev, learning, active, forecast, savings, model, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
           roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
           zone_fields: { temp: { domains: ["sensor", "number", "input_number", "climate"], required: true }, setpoint: { domains: ["number", "input_number", "sensor", "climate"], required: true }, overshoot: { domains: ["input_number", "number", "sensor"], required: false }, lag: { domains: ["input_number", "number", "sensor"], required: false }, occupied: { domains: ["binary_sensor", "input_boolean", "switch"], required: false }, schedule: { domains: ["schedule"], required: false }, ramp_up: { domains: ["input_number", "number", "sensor"], required: false }, slope: { domains: ["input_number", "number"], required: false }, offset: { domains: ["input_number", "number"], required: false }, cycle: { domains: ["input_boolean", "binary_sensor"], required: false } },
           extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
           zone_values: { slope_value: { min: 0, max: 2, default: 0.6 }, offset_value: { min: -10, max: 10, default: 0 } },
           groups: { tank: "Depósito de inercia", write: "Escritura de la impulsión", supply: "Límites de impulsión", curve: "Curva de impulsión", demand: "Límite de demanda de la máquina" },
           defaults: { haier_r290: DEF, generic: { ...DEF, params: { ...DEF.params, fixed_supply_winter: 40 } } }, catalog: CAT,
-          last: on ? { ts: Date.now() / 1000, valid: n % 5 !== 4, problems: n % 5 === 4 ? ["Temperatura exterior: «sensor.haier_r290_temp_exterior_tao» no está disponible"] : [], winter: true,
+          last: on ? { ts: Date.now() / 1000, valid: n % 5 !== 4, problems: n % 5 === 4 ? ["Temperatura exterior: «sensor.haier_r290_temp_exterior_tao» no está disponible"] : [], winter: true, model: lastModel,
             zones: H.cfg.zones.map((z, i) => ({ name: z.name, asks: i === 0, urgent: false, deficit: 1.5, in_use: true, temp: 19.5, setpoint: 21 })),
             would: { machine_on: true, supply: 40, write_supply: false, demand: true, weight: 1.5, demand_limit: 40, block_restart: false, pump: true }, actual: { machine_on: n % 3 !== 0, supply: 39.5 }, curve: { own: fcUse ? 42.5 : 40, installation: 40 },
             forecast: { available: fcOn, used: fcUse, preheat: fcOn && !!fcs.preheat, solar: fcOn && !!fcs.preheat && !!fcs.solar, active: fcUse || (fcOn && !!fcs.preheat),
@@ -406,6 +415,18 @@ const mk = () => ({
         H.saves.push(JSON.parse(JSON.stringify(m.config))); H.cfg = JSON.parse(JSON.stringify(m.config)); H.cycles++; return status();
       }
       if (m.type === "casa_panel/heating_import_learning") { H.imported = true; return { ...status(), imported: { [H.cfg.zones[0] ? H.cfg.zones[0].name : "Z1"]: ["cycles", "lag_min", "overshoot", "ramp_down", "ramp_up"] } }; }
+      if (m.type === "casa_panel/heating_model_bootstrap") {
+        window.__boot = m;
+        if (window.__bootFail) { const e = new Error("El registro histórico (recorder) no está activo en esta casa"); e.code = "history_error"; throw e; }
+        const first = !H.booted; H.booted = true;
+        return { ...status(), bootstrap: { days: m.days, zones: Object.fromEntries(H.cfg.zones.map((z, i) => [z.name, i === 0 && first ? { points: 480, used: 452, skipped: null } : { points: 480, used: 0, skipped: i === 0 ? "ya tiene datos propios o ya se arrancó" : "ya tiene datos propios o ya se arrancó" }])) } };
+      }
+      if (m.type === "casa_panel/heating_audit") {
+        window.__aud = m;
+        if (window.__auditFail) { const e = new Error("No se pudo leer el historial: base de datos ocupada"); e.code = "history_error"; throw e; }
+        return { days: m.days, audit: { samples: 480, hours_on: 96.5, hours_high: 41, hours_margin: 22.5, share_margin: 0.55, avg_supply: 41.2, avg_supply_margin: 44.6, cap: 45, margin: 3, small: 0.5, days: [{ day: "2026-12-18", hours: 6 }] },
+          model: window.__auditNoModel ? { samples: 0, hours: 0, avg_used: null, avg_need: null, avg_gap: null, share_over: null } : { samples: 120, hours: 60, avg_used: 43.8, avg_need: 37.9, avg_gap: 5.9, share_over: 0.83 } };
+      }
       if (m.type === "casa_panel/heating_reset") { H.cycles = 0; return status(); }
       if (m.type === "casa_panel/heating_arm") {
         window.__arm = m; const st = status().active;

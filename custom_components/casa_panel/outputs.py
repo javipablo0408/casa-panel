@@ -10,7 +10,12 @@ Se reevalúa cuando cambia la temperatura o la consigna del termostato, al cambi
 cada 5 minutos, para corregir un relé que se haya quedado desfasado. Sin lectura válida no se toca ninguna salida.
 Solo se llama al servicio de un relé cuando su estado real es distinto del que toca.
 
-La parte que decide (`decide`) es pura y se prueba sin Home Assistant.
+Opcionalmente (`prop`, apagado por omisión) un termostato puede usar un ciclo proporcional en vez de la histéresis: en cada periodo la
+salida está abierta una parte que crece con lo lejos que está de su consigna. Así una habitación casi en su consigna recibe poco tiempo de
+válvula abierta y una lejana, casi todo, en lugar de abrir y cerrar del todo con cada cruce de la banda. Es un reparto sencillo basado en el
+déficit de esa habitación; no es un modelo térmico.
+
+La parte que decide (`decide`, `duty`, `phase`) es pura y se prueba sin Home Assistant.
 """
 from __future__ import annotations
 
@@ -29,6 +34,9 @@ MODES = ("heat", "cool")
 MARGIN_MIN, MARGIN_MAX, DEFAULT_MARGIN = 0.1, 2.0, 0.3
 DOMAINS = ("switch", "valve", "input_boolean")
 MAX_SWITCHES, MAX_ITEMS = 8, 200
+PROP_PERIOD = (5.0, 60.0, 15.0)    # minutos: mínimo, máximo y valor por omisión del periodo del ciclo proporcional
+PROP_BAND = (0.3, 5.0, 1.0)        # °C de déficit a partir de los cuales la salida está abierta todo el periodo
+PROP_MIN_ON_S = 180.0              # una electroválvula no se abre ni se cierra por menos de esto
 DEFAULT: dict[str, Any] = {"mode": "heat", "margin": DEFAULT_MARGIN, "items": {}, "dew": dict(dewpoint.DEFAULTS)}
 
 _ENTITY = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -53,6 +61,28 @@ def decide(mode: str, actual: float, setpoint: float, margin: float) -> str | No
     if mode == "cool":
         return "on" if actual > high else "off" if actual < low else None
     return "on" if actual < low else "off" if actual > high else None
+
+
+def duty(mode: str, actual: float, setpoint: float, band: float, margin: float) -> float:
+    """Parte del periodo con la salida abierta (0 a 1): 0 por encima de «consigna + margen» y 1 con un déficit de `band` o más."""
+    deficit = (actual - setpoint) if mode == "cool" else (setpoint - actual)
+    return min(max((deficit + margin) / (band + margin), 0.0), 1.0)
+
+
+def phase(now_ts: float, period_s: float, d: float, min_on_s: float = PROP_MIN_ON_S) -> tuple[str, float | None]:
+    """(«on» o «off» ahora, segundos hasta el siguiente cambio). El periodo se reparte en «abierta» y «cerrada» y ninguna parte dura menos de
+    `min_on_s`: un reparto tan corto se redondea a 0 o a todo el periodo en vez de mover la válvula a golpes."""
+    if d * period_s < min_on_s:
+        return "off", None
+    if (1.0 - d) * period_s < min_on_s:
+        return "on", None
+    on_s = d * period_s
+    pos = now_ts % period_s
+    return ("on", on_s - pos) if pos < on_s else ("off", period_s - pos)
+
+
+def _now() -> float:
+    return dt.datetime.now().timestamp()
 
 
 def validate(value: Any) -> dict[str, Any]:
@@ -103,6 +133,19 @@ def validate(value: Any) -> dict[str, Any]:
         if not isinstance(guard, bool):
             raise ValueError(f"{key}: «proteger contra condensación» debe ser verdadero o falso")
         out[key] = {"on": on, "switches": clean_sw, "respect_off": bool(e.get("respect_off", True)), "humidity": humidity, "dew": guard}
+        if e.get("prop") is not None:
+            p = e["prop"]
+            if not isinstance(p, dict) or set(p) - {"on", "period_min", "band"}:
+                raise ValueError(f"{key}: el ciclo proporcional no es válido")
+            if not isinstance(p.get("on", False), bool):
+                raise ValueError(f"{key}: el ciclo proporcional debe ser verdadero o falso")
+            clean = {"on": bool(p.get("on", False))}
+            for field, (lo, hi, default), label in (("period_min", PROP_PERIOD, "el periodo"), ("band", PROP_BAND, "la banda")):
+                v = p.get(field, default)
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not (lo <= v <= hi):
+                    raise ValueError(f"{key}: {label} del ciclo proporcional debe estar entre {lo:g} y {hi:g}")
+                clean[field] = float(v)
+            out[key]["prop"] = clean
     return {"mode": mode, "margin": float(margin), "items": out, "dew": dew}
 
 
@@ -124,6 +167,7 @@ class Runner:
         self._unsub_state = None
         self._unsub_start = None
         self._watched: frozenset[str] = frozenset()
+        self._timers: dict[str, Any] = {}      # próximo cambio de cada salida en ciclo proporcional
         self._dew: dict[str, dewpoint.Verdict] = {}
         self._lock = asyncio.Lock()
 
@@ -142,6 +186,20 @@ class Runner:
             if fn:
                 fn()
                 setattr(self, name, None)
+        for key in list(self._timers):
+            self._wake(key, None)
+
+    def _wake(self, key: str, delay: float | None) -> None:
+        """Programa (o cancela) la reevaluación justo en el próximo cambio del ciclo proporcional."""
+        old = self._timers.pop(key, None)
+        if old:
+            old()
+        if delay is not None:
+            from homeassistant.helpers.event import async_call_later  # noqa: PLC0415
+            self._timers[key] = async_call_later(self.hass, delay + 1.0, self._woke)
+
+    async def _woke(self, now):
+        await self.async_evaluate()
 
     async def _started(self, hass):
         await self.async_evaluate()
@@ -207,28 +265,43 @@ class Runner:
             s = self._settings()
             for key in [k for k in self.last if not (s["items"].get(k) or {}).get("on")]:
                 self.last.pop(key, None)
+            for key in [k for k in self._timers if not (s["items"].get(k) or {}).get("on")]:
+                self._wake(key, None)
             for key, item in s["items"].items():
                 if item.get("on"):
                     await self._evaluate_one(key, item, s)
 
     async def _evaluate_one(self, key: str, item: dict[str, Any], s: dict[str, Any]):
         r = self._read(key)
-        now = dt.datetime.now().timestamp()
+        now = _now()
         if r is None:
+            self._wake(key, None)
             self.last[key] = {"target": None, "reason": "sin lectura: no se toca ninguna salida", "ts": now}
             return
         actual, setpoint, hvac = r
         verdict = self._dew_verdict(key, item, s, actual)
+        share = None
         if item.get("respect_off", True) and hvac == "off":
             target, reason = "off", "termostato apagado"
+            self._wake(key, None)
         elif verdict is not None and verdict.blocked:
             # Riesgo de condensación: se cierra ya (cerrar siempre es seguro) y no se vuelve a abrir hasta que pase.
             target, reason = "off", verdict.reason
+            self._wake(key, None)
+        elif (item.get("prop") or {}).get("on"):
+            p = item["prop"]
+            share = duty(s["mode"], actual, setpoint, p["band"], s["margin"])
+            target, change = phase(now, p["period_min"] * 60.0, share)
+            reason = f"ciclo proporcional: abierta el {round(share * 100)} % del periodo"
+            self._wake(key, change)
         else:
+            self._wake(key, None)
             target = decide(s["mode"], actual, setpoint, s["margin"])
             reason = "dentro de la banda" if target is None else ("pide " + ("calor" if (target == "on") == (s["mode"] == "heat") else "parar"))
         self.last[key] = {"target": target, "actual": actual, "setpoint": setpoint, "reason": reason, "ts": now,
                           "dew": None if verdict is None else verdict.public()}
+        if share is not None:
+            self.last[key]["duty"] = round(share, 2)
         if target is None:
             return
         for sw in item.get("switches", []):

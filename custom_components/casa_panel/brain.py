@@ -89,6 +89,7 @@ class Zone:
     ramp_up: float = 0.0          # rampa de subida aprendida (°C/h)
     slope: float = 0.6            # pendiente de su curva
     offset: float = 0.0           # offset de su curva
+    model_supply: float | None = None  # impulsión que calcula el modelo de la habitación (solo si el instalador la deja mandar)
 
 
 @dataclass(frozen=True)
@@ -282,6 +283,9 @@ def flow_temperature(zones: Sequence[Zone], winter: bool, t_outdoor: float, site
     for z in zones:
         pide = (winter and z.temp < z.setpoint) or ((not winter) and z.temp > z.setpoint)
         if not pide:
+            continue
+        if winter and z.model_supply is not None and math.isfinite(z.model_supply):
+            fts.append(z.model_supply)   # el modelo de la habitación: la impulsión más baja que llega a su consigna a tiempo
             continue
         d = (z.setpoint - z.temp) if winter else (z.temp - z.setpoint)
         fase = d > 1.0 or z.learning_cycle

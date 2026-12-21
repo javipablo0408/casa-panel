@@ -201,6 +201,37 @@ integración, así que una casa nueva no necesita crear ningún `input_number` n
 - En sombra no se escribe nada: la curva calibrada solo afecta al cálculo que se compara con tu sistema.
 - Aún no existe el modo activo.
 
+## Modelo térmico de cada habitación
+
+Cada habitación aprende dos números con el tiempo, sin pedir metros ni aislamientos: cuánto calor gana por cada grado de
+diferencia con el agua de la máquina (`a`) y cuánto pierde hacia el exterior (`b`). Una habitación grande o con pérdidas
+acaba con valores distintos a una pequeña y aislada. La predicción es de primer orden: `dT/dt = a · (impulsión − T) − b · (T − T exterior)`.
+
+- **Aprendizaje de memoria larga y acotado.** Parte de valores prudentes según el tipo de emisor (suelo radiante, radiadores o sin
+  determinar; se deduce del nombre y, cuando hay ciclos medidos, de la inercia, o se elige a mano). Cada tramo de temperatura
+  exterior (menos de 0, 0 a 5, 5 a 10, 10 a 15 y 15 o más) acumula sus propios datos y olvida muy despacio, así que lo de enero no
+  toca lo de abril. Hace microajustes de un paso pequeño, como mucho una vez por hora, dentro de un pasillo alrededor del valor base.
+- **Se corrige solo.** Cada hora predice la temperatura de la hora siguiente y mide cuánto falla. Si un ajuste empeora esa predicción,
+  lo deshace (y no lo vuelve a probar en tres días). Si el error sube de forma sostenida —una reforma, un emisor nuevo— el tramo pesa
+  menos y vuelve a aprender poco a poco. **No hay botón de reinicio y nunca se borra lo aprendido.**
+- **Impulsión mínima por zona.** Con sus dos números y la temperatura exterior calcula la impulsión más baja que lleva la habitación
+  a su consigna a tiempo; la máquina usaría la de la habitación más exigente. Siempre se calcula y se enseña junto a la de la curva.
+- **Se usa solo si lo activas, por habitación.** «Usar el modelo para la impulsión» (en Calefacción › Modelo) y la casilla de cada
+  habitación sustituyen la curva más el refuerzo fijo, solo en invierno y solo donde el modelo predice bien en el tramo exterior de
+  ese momento (96 predicciones medidas y error medio por debajo de 0,4 °C). Si deja de fiarse, vuelve sola a la curva y sigue
+  aprendiendo. «Usar el modelo para el adelanto de precalentado» hace lo mismo con el adelanto. Todo viene apagado.
+- **Arrancar con el historial.** El registro de Home Assistant guarda unos 10 días. «Arrancar con el historial» los reproduce con poco
+  peso, solo una vez y solo en habitaciones sin datos propios. **Revisar el historial** cuenta cuántas horas la impulsión estuvo casi
+  al máximo con todas las habitaciones cerca de su consigna y, donde hay modelos fiables, qué impulsión habrían pedido frente a la
+  usada. Es solo lectura y no es un ahorro medido.
+- **Medición.** El ahorro medido con el contador (pestaña Previsión) cuenta como «con» los días en que la previsión o el modelo
+  mandaron. El COP no se calcula: el perfil de la Haier no da la potencia térmica.
+
+Los pasos, el pasillo, los umbrales y los valores base de cada emisor son valores de diseño, no medidos en una casa. Un modelo de
+dos números es una aproximación, sobre todo en suelo radiante (responde con mucho retraso). Hasta que una habitación predice bien en
+un tramo, manda la curva de siempre. Se verifica con `tests/test_model.py` y `tests/test_history.py`, y su paso por el cerebro con
+`tests/test_heating.py`.
+
 ## Horarios e interruptores propios (sin helpers de Home Assistant)
 
 Una casa nueva no necesita crear ningún `schedule`, `input_boolean` ni `input_number`. En Calefacción › Datos de la casa
@@ -224,6 +255,15 @@ y Zonas se configuran dentro del panel:
   - **Confort y Eco** escriben esa consigna ya y dejan el horario en pausa. **Auto** retoma el horario y lo aplica al momento.
   - En Auto solo se escribe al cambiar de franja: al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
   - Cualquier usuario del panel puede editar estos horarios; guardar la configuración del Instalador no los pisa.
+
+## Ciclo proporcional en las salidas (opcional)
+
+Por defecto las salidas de un termostato abren y cierran del todo al cruzar la banda de histéresis. En **Instalador › Termostatos ›
+Ajustes › Salidas** se puede activar un reparto proporcional: en cada periodo (5 a 60 minutos, 15 por omisión) la salida está
+abierta una parte que crece con lo lejos que está la habitación de su consigna, y abierta todo el periodo cuando le falta la banda
+(0,3 a 5 °C, 1 por omisión) o más. Una habitación casi en su consigna recibe poco tiempo de válvula abierta. Una válvula no se mueve
+por menos de 3 minutos. Es un reparto sencillo por déficit, no un modelo térmico. Lo manda `outputs.py` (`duty`, `phase`) y se prueba
+en `tests/test_outputs.py`.
 
 ## Termostatos mixtos (suelo radiante, radiadores y fancoil en uno)
 
