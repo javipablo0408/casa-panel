@@ -238,7 +238,12 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
                 zone["plan"] = plan.normalize(z["plan"], f"zones[{i}].plan")
             except plan.PlanError as e:
                 raise ConfigError(str(e)) from None
-        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan"}
+        # termostato de Casa Panel del que viene la zona (el id que usa la lista de termostatos): solo un vínculo, no cambia el cálculo
+        if z.get("therm") not in (None, ""):
+            if not isinstance(z["therm"], str) or len(z["therm"]) > 80:
+                raise ConfigError(f"zones[{i}].therm: id de termostato no válido")
+            zone["therm"] = z["therm"]
+        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan", "therm"}
         if unknown:
             raise ConfigError(f"zones[{i}]: campos desconocidos: {', '.join(sorted(unknown))}")
         out["zones"].append(zone)

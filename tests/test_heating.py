@@ -900,6 +900,22 @@ def test_invalid_plans_and_settings_are_rejected():
     assert ok["zones"][0]["plan"] == [{"days": [1, 3], "start": "07:30", "end": "09:00"}]
 
 
+def test_a_zone_can_carry_the_id_of_the_thermostat_it_comes_from_without_changing_anything_else():
+    """El vínculo zona-termostato es solo un dato: se guarda tal cual y no entra en el cálculo."""
+    c = copy.deepcopy(REF)
+    base = heating.validate_config(c)
+    c["zones"][0]["therm"] = "therm:tmxp7iy001"
+    out = heating.validate_config(c)
+    assert out["zones"][0]["therm"] == "therm:tmxp7iy001"
+    assert {k: v for k, v in out["zones"][0].items() if k != "therm"} == base["zones"][0]
+    assert out["zones"][1:] == base["zones"][1:]
+    c["zones"][0]["therm"] = ""
+    assert "therm" not in heating.validate_config(c)["zones"][0]          # vacío = sin vínculo
+    for bad in (5, ["a"], "x" * 81):
+        c["zones"][0]["therm"] = bad
+        raises(lambda: heating.validate_config(c), "therm")
+
+
 if __name__ == "__main__":
     import sys
 

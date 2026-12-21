@@ -102,7 +102,7 @@ El algoritmo de calefacción de la instalación de referencia (demanda por zonas
 **Instalador › Calefacción** tiene cinco subpestañas: **En vivo**, **Máquina**, **Zonas**, **Algoritmo** y **Datos de la casa**. Cada variable del algoritmo se puede indicar por casa, sin helpers de YAML:
 
 - **Máquina:** perfil y entidades de cada rol (marcha, consigna de impulsión, temperaturas, modo…).
-- **Zonas:** sonda y consigna de cada zona, y de forma opcional pendiente y offset de su curva, datos aprendidos y horario.
+- **Zonas:** no se dan de alta aparte. En **Instalador › Termostatos** cada termostato tiene la casilla **Pide calor** (columna «Calefacción central»): al marcarla se crea su zona, con su sonda y su consigna, y se guarda al momento; el botón **Ajuste** lleva a esta pestaña, donde se afinan su curva, datos aprendidos y horario. Las zonas anteriores a esto se reconocen solas por compartir la consigna con un termostato. Cambiar la lista de zonas desarma el control real, como cualquier cambio de configuración de calefacción.
 - **Algoritmo:** estación (por entidad o fija), curva de impulsión (activada, desactivada o automática) y todos los umbrales: depósito, escritura de la consigna, límites de impulsión, curva y tabla del límite de demanda. Lo que se deja vacío usa el valor del perfil, que se ve en gris. Cada valor propio tiene su botón «Restablecer».
 - **Datos de la casa:** entidades opcionales para comparar con una automatización que ya funcione. Si una entidad de la curva está enlazada y disponible, manda sobre el valor de la casa; si no, se usa el valor de la casa.
 

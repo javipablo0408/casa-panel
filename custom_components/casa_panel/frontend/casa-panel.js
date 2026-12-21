@@ -462,7 +462,8 @@ option{background:#1a1c20;color:#f7f8fa}
 @media(max-width:720px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.mpair{grid-template-columns:1fr}}
 .tsmodal{max-width:760px}.oumodal{max-width:640px}
 .tl{container-type:inline-size}
-.tlhead,.tlrow{display:grid;grid-template-columns:minmax(0,1.5fr) 132px minmax(130px,1fr) 56px 118px 128px;gap:12px;align-items:center}
+.tlhead,.tlrow{display:grid;grid-template-columns:minmax(0,1.5fr) 132px minmax(130px,1fr) 56px 118px 128px 150px;gap:12px;align-items:center}
+.tlrow .tz2{display:flex;gap:8px;align-items:center;justify-content:flex-start}.tlrow .tz{display:flex;gap:6px;align-items:center;cursor:pointer;white-space:nowrap;font-size:13px}.tlrow .tz input{width:18px;height:18px;margin:0}.tlrow .tz2 .btn{width:auto}
 .tlhead{padding:0 0 8px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--sec)}
 .tlrow{padding:10px 0;border-top:1px solid var(--b)}
 .tlrow .tn{min-width:0}.tlrow .tn b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -475,7 +476,8 @@ option{background:#1a1c20;color:#f7f8fa}
 .tlhead .c{text-align:center}.tlhead span{white-space:nowrap}
 @container (max-width:880px){
   .tlhead{display:none}
-  .tlrow{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"n t" "r v" "o h";gap:8px 12px;padding:12px 0}
+  .tlrow{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"n t" "r v" "o h" "z z";gap:8px 12px;padding:12px 0}
+  .tlrow .tz2{grid-area:z}
   .tlrow .tn{grid-area:n}.tlrow .tt{grid-area:t;text-align:right}.tlrow .tro{grid-area:r}.tlrow .tv{grid-area:v;justify-content:flex-start}.tlrow .to{grid-area:o}.tlrow .tth{grid-area:h}
 }
 .ouglobal{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;justify-content:space-between}
@@ -1651,12 +1653,54 @@ class CasaPanel extends HTMLElement {
 
   /* ---------- Calefacción: cerebro en modo sombra ---------- */
   _htSync() {
+    // la lista de termostatos necesita saber qué zonas tiene el cerebro; se lee al abrirla y se suelta al salir
+    const inTherm = this._admin && this._view === "instalador" && this._itab === "termostatos";
+    if (inTherm && !this._th) this._thLoad(); else if (!inTherm && this._th) this._th = null;
     const want = this._admin && this._view === "instalador" && this._itab === "calefaccion";
     if (want && !this._htS) this._htStart();
     else if (!want && this._htS) this._htStop();
   }
+  async _thLoad() {
+    if (this._thBusy) return;
+    this._thBusy = true;
+    try { const r = await this._hass.callWS({ type: "casa_panel/heating_get" }); this._th = { cfg: JSON.parse(JSON.stringify(r.config)), rev: r.rev }; }
+    catch (_) { this._th = { error: true }; }
+    this._thBusy = false; this._render();
+  }
+  /** La zona del cerebro que corresponde a un termostato: por vínculo, o por compartir la consigna (zonas anteriores al vínculo). */
+  _zoneOf(e, zones) {
+    zones = zones || [];
+    const linked = zones.find((z) => z.therm === e.id); if (linked) return linked;
+    if (e.dom === "thermo" && e.therm) return zones.find((z) => !z.therm && z.setpoint === e.therm.setpoint) || null;
+    if (e.dom === "climate") return zones.find((z) => !z.therm && z.setpoint === e.id) || null;
+    return null;
+  }
+  /** Activa o quita «Pide calor a la máquina» en un termostato: crea o borra su zona del cerebro y lo guarda al momento. */
+  async _thToggle(id) {
+    const T = this._th; if (!T || !T.cfg || this._thBusy) return;
+    const e = this._thermListOf(this._draft || this._cfg).find((x) => x.id === id); if (!e) return;
+    const cfg = JSON.parse(JSON.stringify(T.cfg)), zones = cfg.zones || [], cur = this._zoneOf(e, zones);
+    if (cur) {
+      if (!confirm(`¿Quitar «${cur.name}» de la calefacción central? Se pierden sus ajustes finos, y si el control real estaba armado se desarma.`)) { this._render(); return; }
+      cfg.zones = zones.filter((z) => z !== cur && z.name !== cur.name);
+    } else {
+      let name = (e.name || "Zona").slice(0, 40), n = 2; while (zones.some((z) => z.name === name)) name = `${(e.name || "Zona").slice(0, 36)} ${n++}`;
+      const f = e.dom === "thermo" ? { temp: e.therm.temp, setpoint: e.therm.setpoint } : { temp: e.id, setpoint: e.id };
+      cfg.zones = [...zones, { name, ...f, therm: e.id }];
+    }
+    const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== "" && v != null && !(typeof v === "number" && Number.isNaN(v))));
+    const body = { mode: cfg.mode, profile: cfg.profile || "", roles: clean(cfg.roles), extras: clean(cfg.extras), zones: (cfg.zones || []).map(clean), season: cfg.season || "entity",
+      params: clean(cfg.params), demand: cfg.demand || {}, curve: clean(cfg.curve), settings: cfg.settings || {}, machine_plan: cfg.machine_plan || [] };
+    this._thBusy = true;
+    try {
+      const r = await this._hass.callWS({ type: "casa_panel/heating_set", config: body, base_rev: T.rev });
+      this._th = { cfg: JSON.parse(JSON.stringify(r.config)), rev: r.rev };
+      this._flash(cur ? "Quitado de la calefacción central" : "Ahora pide calor a la máquina: ajústalo con el botón «Ajuste»");
+    } catch (err) { this._flash(err.code === "stale_config" ? "Otra sesión cambió la calefacción: recarga la pantalla" : (err.message || "No se pudo guardar")); }
+    this._thBusy = false; this._render();
+  }
   _htStart() { const S = (this._htS = { st: null, cfg: null, dirty: false, err: null, timer: null, busy: false, sub: "live" }); this._htLoad(S); }
-  _htStop() { const S = this._htS; if (!S) return; this._htS = null; clearTimeout(S.timer); }
+  _htStop() { const S = this._htS; if (!S) return; this._htS = null; this._htFocus = null; clearTimeout(S.timer); }
   async _htLoad(S) {
     let first = false;
     try {
@@ -1780,16 +1824,20 @@ class CasaPanel extends HTMLElement {
     const Z = { temp: "Temperatura", setpoint: "Consigna", overshoot: "Overshoot aprendido", lag: "Adelanto de precalentado (min)", occupied: "Zona en uso", schedule: "Horario",
       ramp_up: "Rampa de subida", ramp_down: "Rampa de bajada aprendida", cycles: "Ciclos aprendidos", slope: "Curva · pendiente", offset: "Curva · offset", cycle: "Ciclo de aprendizaje", err_ema: "Error de confort medio", inertia: "Inercia (min por grado)" };
     const V = { slope_value: "Pendiente de la curva", offset_value: "Offset de la curva" };
-    const zones = (S.cfg.zones || []).map((z, i) => {
+    const tlist = this._thermListOf(this._draft || this._cfg), focus = this._htFocus || null;
+    const order = (S.cfg.zones || []).map((z, i) => ({ z, i })).sort((a, b) => (b.z.name === focus) - (a.z.name === focus));   // el que se viene a ajustar, primero
+    const zones = order.map(({ z, i }) => {
+      const te = tlist.find((x) => this._zoneOf(x, [z]) === z), open = z.name === focus || order.length === 1;
       const req = Object.entries(st.zone_fields).filter(([, f]) => f.required), opt = Object.entries(st.zone_fields).filter(([, f]) => !f.required);
       const f = ([k, m]) => `<label class="htf"><span>${esc(Z[k] || k)}</span>${this._htInput(m.domains, "htzone", `data-i="${i}" data-k="${esc(k)}"`, z[k])}</label>`;
       const vals = Object.entries(st.zone_values).map(([k, m]) => `<label class="htf"><span>${esc(V[k] || k)} <small class="muted">(si no hay entidad · por defecto ${m.default})</small></span>
         <input type="number" step="0.05" min="${m.min}" max="${m.max}" data-act="htzone" data-i="${i}" data-k="${esc(k)}" value="${z[k] ?? ""}" placeholder="${m.default}"></label>`).join("");
-      return `<div class="card" style="margin-bottom:10px"><div class="row" style="margin-bottom:8px"><input data-act="htzone" data-i="${i}" data-k="name" value="${esc(z.name)}" maxlength="40" aria-label="Nombre de la zona" style="max-width:240px">
-          <button class="btn sm" data-act="htdelzone" data-i="${i}">Quitar zona</button></div>
+      const who = te ? `<span class="muted">Termostato: <b>${esc(te.name)}</b></span>` : `<span class="pill warn" title="Esta zona no corresponde a ningún termostato de la lista">sin termostato</span>`;
+      return `<details class="card" style="margin-bottom:10px" ${open ? "open" : ""}><summary style="cursor:pointer;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><b>${esc(z.name)}</b>${who}</summary><div class="row" style="margin:10px 0 8px"><input data-act="htzone" data-i="${i}" data-k="name" value="${esc(z.name)}" maxlength="40" aria-label="Nombre de la zona" style="max-width:240px">
+          <button class="btn sm" data-act="htdelzone" data-i="${i}">${te ? "Quitar de la calefacción central" : "Quitar zona"}</button></div>
         <div class="htgrid">${req.map(f).join("")}</div>
         <div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">Horario de confort de la zona <small>(propio; si enlazas una entidad de horario abajo, manda la entidad)</small></div>${this._htPlanHtml("z" + i, z.plan)}</div>
-        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y entidades de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></div>`;
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Valores propios, datos aprendidos y entidades de la zona (opcionales)</summary><div class="htgrid" style="margin-top:8px">${vals}${opt.map(f).join("")}</div></details></details>`;
     }).join("");
     const D = S.detect, det = D ? (D.length ? `<div class="card" style="margin-bottom:12px"><h3 style="margin:0 0 6px">Zonas detectadas</h3>
         <p class="muted" style="margin:0 0 10px">Propuesta a partir de tus entidades: cada consigna se empareja con la sonda de temperatura de su mismo grupo, y cada termostato (climate) con temperatura es una zona por sí solo. Revísala antes de añadir; no se guarda nada hasta pulsar «Guardar cambios».</p>
@@ -1797,7 +1845,8 @@ class CasaPanel extends HTMLElement {
           <span><b>${esc(d.name)}</b><br><small class="muted">${Object.entries(d.fields).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</small></span></label>`).join("")}
         <div class="row"><button class="btn pri" data-act="htdetadd">Añadir las marcadas</button><button class="btn" data-act="htdetcancel">Cancelar</button></div></div>`
       : `<div class="card" style="margin-bottom:12px"><p class="muted" style="margin:0 0 8px">No he encontrado ninguna zona nueva: ni termostatos con temperatura ni parejas de sonda y consigna (la consigna debe llevar «setpoint», «consigna» u «objetivo» en su id) que no estén ya en una zona. Puedes añadir la zona a mano.</p><button class="btn sm" data-act="htdetcancel">Cerrar</button></div>`) : "";
-    return `${det}${zones || `<p class="muted">Aún no hay zonas. Pulsa «Detectar zonas» para proponerlas a partir de tus entidades, o añade una a mano por cada espacio que pide calor por separado.</p>`}<div class="row"><button class="btn pri" data-act="htdetect">Detectar zonas</button><button class="btn" data-act="htaddzone">Añadir zona a mano</button></div>`;
+    return `<p class="muted" style="margin:0 0 10px">Las zonas salen de tus termostatos: en <b>Instalador › Termostatos</b> activa «Pide calor» en cada uno que deba tener en cuenta la máquina. Aquí solo se ajusta cada una (curva, precalentado, rampas y horario).</p>${det}${zones || `<p class="muted">Aún no hay zonas. Actívalas desde Termostatos.</p>`}
+      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Avanzado: zona sin termostato</summary><div class="row" style="margin-top:8px"><button class="btn" data-act="htdetect">Detectar zonas</button><button class="btn" data-act="htaddzone">Añadir zona a mano</button></div></details>`;
   }
   /** Propone zonas: empareja cada consigna con la sonda de temperatura que comparte su prefijo de id (o su dispositivo) y busca las entidades opcionales de la misma zona. No guarda nada. */
   _htDetectZones() {
@@ -1900,11 +1949,14 @@ class CasaPanel extends HTMLElement {
       const vis = e.dom === "climate" && !g ? `<label title="Mostrar en el panel del usuario" style="display:flex"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""} aria-label="Visible para el usuario"></label>` : `<span class="tlnone" title="${g ? "Sale en el grupo" : "No aplica"}">${g ? "grupo" : "—"}</span>`;
       const on = ts[e.id] && ts[e.id].on, oi = O.items[e.id];
       const hasOut = this._admin && (e.dom === "climate" || e.dom === "thermo") && !a.casa_mixed;   // el mixto lleva sus propias salidas
+      const zn = this._th && this._th.cfg ? this._zoneOf(e, this._th.cfg.zones) : null;
+      const canZone = this._admin && this._th && this._th.cfg && (e.dom === "thermo" || (e.dom === "climate" && !g));
+      const zoneCell = canZone ? `<label class="tz" title="La calefacción central (la máquina) tiene en cuenta este termostato"><input type="checkbox" data-act="thzone" data-id="${esc(e.id)}" ${zn ? "checked" : ""} aria-label="Pide calor a la máquina"><span>Pide calor</span></label>${zn ? `<button class="btn sm" data-act="thadj" data-id="${esc(e.id)}" title="Curva, precalentado, rampas y horario de esta zona">Ajuste</button>` : ""}` : `<span class="tlnone">—</span>`;
       const outLabel = oi && oi.switches.length ? (oi.on ? `Salidas · ${oi.switches.length}` : `En pausa · ${oi.switches.length}`) : "Salidas";
       const outBtn = hasOut ? `<button class="btn sm ${oi && oi.on ? "pri" : ""}" data-act="ouopen" data-id="${esc(e.id)}" title="Relés (electroválvulas) que sigue este termostato">${outLabel}</button>` : `<span class="tlnone">—</span>`;
       return `<div class="tlrow"><div class="tn"><b title="${esc(e.name)}">${esc(e.name)}</b><small>${detail}</small></div>
         <div class="tt" title="Temperatura actual → consigna">${temp}</div><div class="tro">${room}</div><div class="tv">${vis}</div><div class="to">${outBtn}</div>
-        <div class="tth"><button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div></div>`;
+        <div class="tth"><button class="btn sm ${on ? "pri" : ""}" data-act="tsmodal" data-id="${esc(e.id)}" title="Programación horaria de este termostato">${on ? "Horario activo" : "Horario"}</button></div>${this._admin ? `<div class="tz2">${zoneCell}</div>` : ""}</div>`;
     }).join("");
     const by = { climate: 0, thermo: 0, climate_group: 0 }; list.forEach((e) => { by[e.dom]++; });
     const bits = [by.climate ? `${by.climate} climate` : "", by.thermo ? `${by.thermo} de sonda y consigna` : "", by.climate_group ? `${by.climate_group} agrupado${by.climate_group > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
@@ -1927,7 +1979,7 @@ class CasaPanel extends HTMLElement {
         <details class="ouhow"><summary>Cómo funciona</summary><p style="margin:6px 0 0">En ${heat ? "calor" : "frío"}, los relés se ${heat ? "encienden si la temperatura baja" : "encienden si la temperatura sube"} de la consigna ${heat ? "menos" : "más"} el margen y se ${heat ? "apagan si sube" : "apagan si baja"} de la consigna ${heat ? "más" : "menos"} el margen. Dentro de esa banda no se toca nada. Se reevalúa al cambiar la temperatura o la consigna, al arrancar y cada 5 minutos.</p></details></div>` : "";
     return `<h2>Todos los termostatos (${list.length})</h2>
       <p class="muted" style="margin:0 0 12px">${bits ? esc(bits) + ". " : ""}Los que forman parte de un grupo salen en el grupo y no sueltos.</p>${bar}
-      <div class="card tl">${rows ? `<div class="tlhead"><span>Termostato</span><span>Temp. → consigna</span><span>Estancia</span><span class="c">Visible</span><span class="c">Salidas</span><span class="c">Horario</span></div>${rows}` : `<p class="muted" style="margin:0">Aún no hay termostatos. Los «climate» de Home Assistant salen solos; los de sonda y consigna se detectan abajo.</p>`}</div>`;
+      <div class="card tl">${rows ? `<div class="tlhead"><span>Termostato</span><span>Temp. → consigna</span><span>Estancia</span><span class="c">Visible</span><span class="c">Salidas</span><span class="c">Horario</span>${this._admin ? `<span class="c">Calefacción central</span>` : ""}</div>${rows}` : `<p class="muted" style="margin:0">Aún no hay termostatos. Los «climate» de Home Assistant salen solos; los de sonda y consigna se detectan abajo.</p>`}</div>`;
   }
   _thermSectionHtml(d, areas) {
     const sel = "width:auto;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--b);border-radius:8px;background:var(--card);color:inherit";
@@ -3227,6 +3279,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "tsbg": if (e.target === t) this._tsClose(); break;
       case "tsclose": this._tsClose(); break;
       case "ouopen": this._ouOpen(id); break;
+      case "thadj": { const z = this._th && this._th.cfg ? this._zoneOf(this._thermListOf(this._draft || this._cfg).find((x) => x.id === id) || {}, this._th.cfg.zones) : null; this._itab = "calefaccion"; this._htFocus = z ? z.name : null; this._render(); const S = this._htS; if (S) { S.sub = "zones"; this._htRefresh(true); } break; }
       case "oumode": if (t.dataset.v && t.dataset.v !== this._outputs().mode) this._ouGlobal({ mode: t.dataset.v }); break;
       case "oumstep": { const m = Math.min(2, Math.max(0.1, Math.round((this._outputs().margin + 0.1 * +t.dataset.d) * 10) / 10)); if (m !== this._outputs().margin) this._ouGlobal({ margin: m }); break; }
       case "ouclose": this._ouClose(); break;
@@ -3501,6 +3554,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       this._dirty = true; this._render();
     }
     else if (act === "vis") { this._setVisible(id, t.checked); this._markDirty(); }
+    else if (act === "thzone") this._thToggle(id);
     else if (act === "rm") { if (t.value) this._draft.rooms[id] = t.value; else delete this._draft.rooms[id]; this._markDirty(); }
     else if (act === "en") { this._draft.energy[t.dataset.k] = t.value || null; this._markDirty(); }
   }

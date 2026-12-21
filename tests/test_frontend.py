@@ -324,6 +324,38 @@ console.log(JSON.stringify([
     assert json.loads(lines[1]) == [True, False, True, False, False]
 
 
+def test_each_thermostat_finds_its_brain_zone_by_link_or_by_the_setpoint_it_shares():
+    """Las zonas anteriores al vínculo se reconocen por compartir la consigna con el termostato; con vínculo manda el vínculo."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    src = _source()
+    a = src.index("  _zoneOf(e, zones) {")
+    b = src.index("  /** Activa o quita «Pide calor a la máquina»")
+    zones = [
+        {"name": "Z1", "temp": "sensor.a", "setpoint": "number.z1"},                       # anterior al vínculo
+        {"name": "Linked", "temp": "sensor.b", "setpoint": "number.z2", "therm": "therm:t2"},
+        {"name": "Clima", "temp": "climate.sala", "setpoint": "climate.sala"},
+    ]
+    code = f"""
+class P {{
+{src[a:b]}
+}}
+const p = new P(), zones = {json.dumps(zones)};
+const name = (e) => {{ const z = p._zoneOf(e, zones); return z ? z.name : null; }};
+console.log(JSON.stringify([
+  name({{ id: "therm:t1", dom: "thermo", therm: {{ setpoint: "number.z1" }} }}),
+  name({{ id: "therm:t2", dom: "thermo", therm: {{ setpoint: "number.otra" }} }}),
+  name({{ id: "therm:t3", dom: "thermo", therm: {{ setpoint: "number.nada" }} }}),
+  name({{ id: "climate.sala", dom: "climate" }}), name({{ id: "climate.otra", dom: "climate" }}),
+  p._zoneOf({{ id: "x", dom: "thermo", therm: {{ setpoint: "number.z1" }} }}, undefined),
+]));"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:600]
+    assert json.loads(out.stdout.decode("utf-8").strip().splitlines()[0]) == ["Z1", "Linked", None, "Clima", None, None]
+
+
 if __name__ == "__main__":
     import sys
     fails = 0
