@@ -1808,8 +1808,9 @@ class CasaPanel extends HTMLElement {
     const dev = (id) => ((h.entities || {})[id] || {}).device_id || "";
     const ids = Object.keys(st).sort();
     const num = (id) => Number.isFinite(parseFloat(st[id].state));
-    const temps = ids.filter((id) => id.startsWith("sensor.") && !used.has(id) && num(id) && (st[id].attributes.device_class === "temperature" || /°[CF]/.test(st[id].attributes.unit_of_measurement || "")));
     const KW = /^(setpoint|consigna|target|objetivo)$/, NOT = /haier|impulsion|supply|acs|dhw|tank|deposito|curva|slope|offset|overshoot|lag|rampa/;
+    // un sensor que lee la consigna («..._setpoint_leido») mide la consigna, no la temperatura de la estancia
+    const temps = ids.filter((id) => id.startsWith("sensor.") && !used.has(id) && num(id) && !toks(id).some((x) => KW.test(x)) && (st[id].attributes.device_class === "temperature" || /°[CF]/.test(st[id].attributes.unit_of_measurement || "")));
     const sets = ids.filter((id) => /^(number|input_number)\./.test(id) && !used.has(id) && toks(id).some((t) => KW.test(t)) && !NOT.test(id));
     const taken = new Set(), out = [];
     for (const sp of sets) {
@@ -1846,8 +1847,10 @@ class CasaPanel extends HTMLElement {
     const dev = (id) => (reg[id] || {}).device_id || "";
     const config = (id) => !!(reg[id] || {}).entity_category || !!(reg[id] || {}).hidden;
     const ids = Object.keys(st).sort(), isNum = (id) => Number.isFinite(parseFloat(st[id].state));
-    const temps = ids.filter((id) => id.startsWith("sensor.") && !used.has(id) && !config(id) && isNum(id) && (st[id].attributes.device_class === "temperature" || /°[CF]/.test(st[id].attributes.unit_of_measurement || "")));
-    const KW = /^(setpoint|consigna|target|objetivo)$/, NOT = /^(impulsion|supply|flow|acs|dhw|tank|deposito|curva|slope|offset|overshoot|lag|rampa|antihielo|frost|calibracion|calibration|histeresis|hysteresis|limite|limit|min|max|minimo|maximo)$/;
+    const KW = /^(setpoint|consigna|target|objetivo)$/;
+    // un sensor que lee la consigna («..._setpoint_leido») mide la consigna, no la temperatura de la estancia
+    const temps = ids.filter((id) => id.startsWith("sensor.") && !used.has(id) && !config(id) && isNum(id) && !toks(id).some((x) => KW.test(x)) && (st[id].attributes.device_class === "temperature" || /°[CF]/.test(st[id].attributes.unit_of_measurement || "")));
+    const NOT = /^(impulsion|supply|flow|acs|dhw|tank|deposito|curva|slope|offset|overshoot|lag|rampa|antihielo|frost|calibracion|calibration|histeresis|hysteresis|limite|limit|min|max|minimo|maximo)$/;
     const sets = ids.filter((id) => /^(number|input_number)\./.test(id) && !used.has(id) && !config(id) && toks(id).some((x) => KW.test(x)) && !toks(id).some((x) => NOT.test(x)));
     const taken = new Set(), out = [];
     for (const sp of sets) {
@@ -1860,6 +1863,12 @@ class CasaPanel extends HTMLElement {
     const areaCount = {}; out.forEach((x) => { if (x.area) areaCount[x.area] = (areaCount[x.area] || 0) + 1; });
     out.forEach((x) => { x.name = (x.area && areaCount[x.area] === 1) ? x.area : (x.zt ? x.zt.toUpperCase() : "Termostato"); delete x.zt; delete x.area; });
     return out;
+  }
+  /** Un termostato de sonda y consigna cuya «sonda» es en realidad la lectura de la consigna: la tarjeta enseñaría la consigna como temperatura. */
+  _echoSensor(t) {
+    if (!t || !t.temp) return false;
+    const st = this._hass.states, re = /setpoint|consigna|objetivo/i, s = st[t.temp];
+    return re.test(t.temp.slice(t.temp.indexOf(".") + 1)) || re.test((s && s.attributes && s.attributes.friendly_name) || "");
   }
   /** De dónde viene cada termostato, a partir de la integración que lo crea (no de marcas concretas). */
   _thermOrigin(e) {
@@ -1885,7 +1894,8 @@ class CasaPanel extends HTMLElement {
       if (e.dom === "thermo") room = `<select data-act="troom" data-tid="${esc(e.therm.id)}" style="${selF}" aria-label="Estancia">${roomOpts(e.therm.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
       else if (e.dom === "climate_group") room = `<select data-act="groom" data-gid="${esc(e.group.id)}" style="${selF}" aria-label="Estancia">${roomOpts(e.group.room || "", e.area ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
       else room = `<select data-act="rm" data-id="${esc(e.id)}" style="${selF}" aria-label="Estancia">${roomOpts(d.rooms[e.id] || "", e.area && !d.rooms[e.id] ? `Auto (${esc(e.area)})` : "Auto")}</select>`;
-      const detail = [this._thermOrigin(e), g ? `en «${esc(g.name)}»` : ""].filter(Boolean).join(" · ");
+      const echo = e.dom === "thermo" && this._echoSensor(e.therm);
+      const detail = [this._thermOrigin(e), g ? `en «${esc(g.name)}»` : "", echo ? `<span class="pill warn" title="La sonda de este termostato lee la consigna, no la temperatura de la estancia. Cámbiala por una sonda de temperatura.">la sonda es la consigna</span>` : ""].filter(Boolean).join(" · ");
       const temp = off ? `<span class="pill warn">sin datos</span>` : `${deg(a.current_temperature)}<i>→</i>${deg(a.temperature)}`;
       const vis = e.dom === "climate" && !g ? `<label title="Mostrar en el panel del usuario" style="display:flex"><input type="checkbox" data-act="vis" data-id="${esc(e.id)}" ${e.visible ? "checked" : ""} aria-label="Visible para el usuario"></label>` : `<span class="tlnone" title="${g ? "Sale en el grupo" : "No aplica"}">${g ? "grupo" : "—"}</span>`;
       const on = ts[e.id] && ts[e.id].on, oi = O.items[e.id];
@@ -2804,6 +2814,7 @@ class CasaPanel extends HTMLElement {
       if (dom === "sensor" && Number.isFinite(n) && n <= 20) low.push(`${a.friendly_name || id} (${Math.round(n)} %)`);
       else if (dom === "binary_sensor" && st.state === "on") low.push(`${a.friendly_name || id} (batería baja)`);
     }
+    const echoT = (d.therms || []).filter((t) => this._echoSensor(t));
     const views = this._views || [], badViews = views.filter((v) => this._mpFound(v).n < 3);
     const al = { ...ALERT_DEFAULTS, ...(d.alerts || {}) }, H = this._comHt;
     const out = [
@@ -2811,6 +2822,7 @@ class CasaPanel extends HTMLElement {
       { ok: !sinRoom.length, t: "Dispositivos con estancia", d: sinRoom.length ? `${sinRoom.length} visibles sin estancia: ${list(sinRoom.map(nm))}${prop ? `. ${prop} con propuesta por el nombre` : ""}` : "Todos los visibles tienen estancia", go: "dispositivos", items: sinRoom.map(nm) },
       { ok: !na.length, t: "Conexión de dispositivos", d: na.length ? `${na.length} sin conexión: ${list(na.map(nm))}` : "Todos responden", go: "dispositivos", items: na.map(nm) },
       { ok: !low.length, t: "Baterías", d: low.length ? `${low.length} con batería baja: ${list(low)}` : "Ninguna batería baja", go: "dispositivos", items: low },
+      ...((d.therms || []).length ? [{ ok: !echoT.length, t: "Sondas de los termostatos", d: echoT.length ? `${echoT.length} leen la consigna en vez de la temperatura: ${list(echoT.map((t) => t.name || t.id))}` : "Cada termostato de sonda y consigna lee una sonda de temperatura", go: "termostatos", items: echoT.map((t) => t.name || t.id) }] : []),
       { ok: !noSched.length, opt: true, t: "Termostatos con horario", d: therm.length ? (noSched.length ? `${noSched.length} de ${therm.length} sin horario: ${list(noSched.map(nm))}` : `${therm.length} con horario`) : "No hay termostatos", go: "termostatos", items: noSched.map(nm) },
       { ok: views.length > 0 && !badViews.length, opt: !views.length, t: "Vistas de máquina", d: !views.length ? "Ninguna configurada" : badViews.length ? `${badViews.length} sin entidades: ${list(badViews.map((v) => v.name || v.panel.nav))}` : `${views.length} encuentran sus entidades`, go: "ajustes", items: badViews.map((v) => v.name || v.panel.nav) },
     ];

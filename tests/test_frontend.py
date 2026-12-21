@@ -283,6 +283,47 @@ const orig = {{event: "inclusion started"}}; const before = JSON.stringify(orig)
     assert L[5] == ["failed", "stopped"] and L[6] is True                           # y los reductores no modifican el evento
 
 
+def test_a_sensor_that_reads_the_setpoint_is_never_taken_as_the_room_temperature():
+    """Caso real: «..._setpoint_leido» es más corto que la sonda de ambiente y ganaba el emparejamiento. Ya no se propone, y si ya está guardado se avisa."""
+    import json, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    src = _source()
+    a = src.index("  _thermDetect(d) {")
+    b = src.index("  /** De dónde viene cada termostato")
+    states = {
+        "sensor.modbus_roth_z1_setpoint_leido": {"state": "23.0", "attributes": {"device_class": "temperature", "unit_of_measurement": "°C"}},
+        "sensor.modbus_roth_z1_temperatura_ambiente": {"state": "22.8", "attributes": {"device_class": "temperature", "unit_of_measurement": "°C"}},
+        "number.modbus_roth_z1_setpoint": {"state": "23.0", "attributes": {}},
+        "sensor.modbus_roth_z2_consigna_actual": {"state": "21.0", "attributes": {"unit_of_measurement": "°C"}},
+        "number.modbus_roth_z2_setpoint": {"state": "21.0", "attributes": {}},
+        "sensor.eco_sin_nombre": {"state": "19.0", "attributes": {"friendly_name": "Consigna eco", "device_class": "temperature"}},
+    }
+    code = f"""
+class P {{
+  constructor(h) {{ this._hass = h; }}
+  _area() {{ return ""; }}
+{src[a:b]}
+}}
+const p = new P({{ states: {json.dumps(states)}, entities: {{}} }});
+const found = p._thermDetect({{ therms: [] }});
+console.log(JSON.stringify(found.map((x) => [x.temp, x.setpoint])));
+console.log(JSON.stringify([
+  p._echoSensor({{ temp: "sensor.modbus_roth_z1_setpoint_leido" }}),
+  p._echoSensor({{ temp: "sensor.modbus_roth_z1_temperatura_ambiente" }}),
+  p._echoSensor({{ temp: "sensor.eco_sin_nombre" }}),
+  p._echoSensor({{ temp: "" }}), p._echoSensor(null),
+]));"""
+    out = subprocess.run([node, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")[:600]
+    lines = out.stdout.decode("utf-8").strip().splitlines()
+    found = json.loads(lines[0])
+    assert ["sensor.modbus_roth_z1_temperatura_ambiente", "number.modbus_roth_z1_setpoint"] in found, found
+    assert not any("setpoint_leido" in t or "consigna" in t for t, _ in found), found       # nunca una lectura de consigna como sonda
+    assert json.loads(lines[1]) == [True, False, True, False, False]
+
+
 if __name__ == "__main__":
     import sys
     fails = 0
