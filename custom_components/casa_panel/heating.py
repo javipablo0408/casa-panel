@@ -21,6 +21,7 @@ from typing import Any, Callable
 from homeassistant.util import dt as dt_util
 
 from . import active, brain, history_read, learning, plan, profile, savings, weather_read
+from . import cop as tcop
 from . import model as tmodel
 from . import forecast as fcast
 
@@ -680,6 +681,9 @@ class Shadow:
         self.fc_err: str | None = None
         self.savings = savings.new()              # ahorro medido con el contador de energía
         self.savings_err: str | None = None
+        self.cop = tcop.new()                     # COP medido: energía térmica entre eléctrica, por día y por tramo exterior
+        self.cop_err: str | None = None
+        self.cop_now: float | None = None
         self.profile: dict[str, Any] | None = None
         self._unsub: list = []
         self._debounce = None
@@ -693,6 +697,7 @@ class Shadow:
         self.stats = Stats(saved.get("stats"))
         self.gov = active.Governor(saved.get("active_log"))
         self.savings = savings.load(saved.get("savings"))
+        self.cop = tcop.load(saved.get("cop"))
         self.rev = int(saved.get("rev", 0)) if str(saved.get("rev", 0)).lstrip("-").isdigit() else 0
         try:
             self.cfg = await self.hass.async_add_executor_job(validate_config, saved.get("config", DEFAULT_CONFIG))
@@ -710,7 +715,8 @@ class Shadow:
 
     def _entities(self) -> set[str]:
         c = self.cfg
-        ents = set(c["roles"].values()) | {v for k, v in c["extras"].items() if k != "energy_meter"}   # el contador cambia cada pocos segundos: se lee, no se escucha
+        # el contador de energía y las potencias cambian cada pocos segundos: se leen en cada ciclo, no se escuchan
+        ents = {v for k, v in c["roles"].items() if k not in ("thermal_power", "electrical_power")} | {v for k, v in c["extras"].items() if k != "energy_meter"}
         for z in c["zones"]:
             ents |= {v for k, v in z.items() if k in ZONE_FIELDS}
         return ents
@@ -917,6 +923,35 @@ class Shadow:
             zones[zc["name"]] = tmodel.view(m, t_out) if m else None
         return {"settings": {**MODEL_DEFAULTS, **self.cfg.get("model", {})}, "t_out": t_out, "zones": zones, "bin_labels": list(tmodel.BIN_LABELS)}
 
+    def _cop_sample(self, res: dict[str, Any], now_ts: float) -> None:
+        """Integra la potencia térmica y la eléctrica de la máquina para medir su COP. Sin los dos sensores enlazados no hace nada."""
+        roles = self.cfg["roles"]
+        th_e, el_e = roles.get("thermal_power"), roles.get("electrical_power")
+        if not (th_e and el_e):
+            self.cop_err, self.cop_now = None, None
+            return
+        try:
+            vals, err = [], None
+            for eid in (th_e, el_e):
+                st, attrs = self._get(eid)
+                w = None if st in BAD else tcop.to_watts(st, attrs.get("unit_of_measurement"))
+                if w is None and err is None:
+                    err = (f"«{eid}» no está disponible" if st in BAD else
+                           f"«{eid}» no da la potencia en W, kW o MW (unidad: {attrs.get('unit_of_measurement') or 'ninguna'})")
+                vals.append(w)
+            self.cop_err, self.cop_now = err, tcop.instant(vals[0], vals[1])
+            day = dt_util.as_local(dt_util.utc_from_timestamp(now_ts)).date().isoformat()
+            tcop.sample(self.cop, now_ts, day, vals[0], vals[1], self._value(roles.get("outdoor_temp")), bool(res.get("winter")),
+                        bool(res.get("forecast", {}).get("active") or res.get("model", {}).get("active")))
+        except Exception:  # noqa: BLE001 - medir el COP nunca debe tumbar el cerebro
+            _LOGGER.exception("Fallo midiendo el COP")
+
+    def cop_status(self) -> dict[str, Any]:
+        roles = self.cfg["roles"]
+        linked = bool(roles.get("thermal_power") and roles.get("electrical_power"))
+        return {"linked": linked, "thermal": roles.get("thermal_power"), "electrical": roles.get("electrical_power"), "error": self.cop_err,
+                "now": self.cop_now, "min_run_w": tcop.MIN_RUN_W, **tcop.summarize(self.cop)}
+
     def savings_status(self) -> dict[str, Any]:
         return {"entity": self.cfg["extras"].get("energy_meter"), "error": self.savings_err, **savings.summarize(self.savings)}
 
@@ -936,6 +971,7 @@ class Shadow:
         self.last, self.last_cmp = res, cmp
         self.stats.add(res, cmp)
         self._savings_sample(res, time.time())
+        self._cop_sample(res, time.time())
         self._model_observe(res, time.time())
         if self.gov.armed:
             self._active_step(res)
@@ -1123,7 +1159,7 @@ class Shadow:
 
     def _data(self) -> dict[str, Any]:
         return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev, "learning": {k: v.to_dict() for k, v in self.learn.items()},
-                "active_log": list(self.gov.log), "savings": self.savings, "model_state": self.models}
+                "active_log": list(self.gov.log), "savings": self.savings, "cop": self.cop, "model_state": self.models}
 
     async def async_set_config(self, cfg: dict[str, Any], base_rev: int | None = None) -> None:
         """Guarda la configuración. Con `base_rev` se rechaza si otra sesión la ha cambiado desde que se abrió el formulario."""
@@ -1221,7 +1257,7 @@ class Shadow:
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
             "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
             "learning": self.learning_status(), "active": self.active_status(), "forecast": self.forecast_status(), "model": self.model_status(),
-            "savings": self.savings_status(),
+            "savings": self.savings_status(), "cop": self.cop_status(),
         }
 
     async def async_close(self) -> None:

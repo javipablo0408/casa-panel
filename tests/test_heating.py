@@ -1275,6 +1275,68 @@ def test_the_shadow_learns_each_room_saves_it_and_never_in_summer_or_when_switch
     asyncio.run(_model_flow())
 
 
+def _cop_cfg(**roles):
+    c = _site_cfg()
+    c["roles"] = {**c["roles"], "thermal_power": "sensor.th", "electrical_power": "sensor.el", **roles}
+    return c
+
+
+async def _cop_flow():
+    import json as _json
+    hass = HomeAssistant(tempfile.mkdtemp())
+    shadow = heating.Shadow(hass)
+    await shadow.async_set_config(_cop_cfg())
+    for k, v in _site_states(**{"switch.m": ("on", {})}).items():
+        hass.states.async_set(k, v[0])
+    hass.states.async_set("sensor.th", "3.0", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.el", "1000", {"unit_of_measurement": "W"})
+    shadow.run_once()
+    res, t0 = shadow.last, 1_800_000_000.0
+    for i in range(241):                                       # dos horas de lecturas cada 30 s
+        shadow._cop_sample(res, t0 + i * 30)
+    c = shadow.status()["cop"]
+    assert c["linked"] and c["error"] is None and c["now"] == 3.0, c
+    assert c["today"]["cop"] == 3.0 and c["today"]["th"] == 6.0 and c["today"]["el"] == 2.0, c["today"]
+    assert "sensor.th" not in shadow._entities() and "sensor.el" not in shadow._entities(), "las potencias se leen, no se escuchan"
+    assert "switch.m" in shadow._entities()
+    hass.states.async_set("sensor.el", "1000", {"unit_of_measurement": "kWh"})
+    shadow._cop_sample(res, t0 + 9000)
+    assert "no da la potencia" in shadow.status()["cop"]["error"] and shadow.status()["cop"]["now"] is None
+    hass.states.async_set("sensor.el", "1000", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.th", "unavailable")
+    shadow._cop_sample(res, t0 + 9030)
+    assert "no está disponible" in shadow.status()["cop"]["error"]
+    hass.states.async_set("sensor.th", "3.0", {"unit_of_measurement": "kW"})
+    shadow._cop_sample(res, t0 + 9060)
+    assert shadow.status()["cop"]["error"] is None and shadow.status()["cop"]["now"] == 3.0
+    _json.dumps(shadow._data())
+    await shadow._store.async_save(shadow._data())
+    await shadow.async_close()
+    again = heating.Shadow(hass)
+    await again.async_load()
+    ac = again.status()["cop"]       # al recargar, el primer ciclo con la hora real cierra el día de prueba (que es del futuro): sigue estando
+    assert sum(d["el"] for d in ac["days"]) + (ac["today"]["el"] if ac["today"] else 0) == 2.0, "el COP acumulado sobrevive a un reinicio"
+    await again.async_close()
+    plain = heating.Shadow(HomeAssistant(tempfile.mkdtemp()))
+    await plain.async_set_config(_site_cfg())
+    for k, v in _site_states().items():
+        plain.hass.states.async_set(k, v[0])
+    plain.run_once()
+    pc = plain.status()["cop"]
+    assert pc["linked"] is False and pc["today"] is None and pc["error"] is None
+    await plain.async_close()
+
+
+def test_the_cop_is_measured_from_the_two_power_sensors_and_never_listened_to():
+    asyncio.run(_cop_flow())
+    from custom_components.casa_panel import profile as _p
+    assert _p.capabilities({"modes": ["heat"]}, {"roles": {"thermal_power": "sensor.a"}})["cop"] is False
+    assert _p.capabilities({"modes": ["heat"]}, {"roles": {"thermal_power": "sensor.a", "electrical_power": "sensor.b"}})["cop"] is True
+    ok = heating.validate_config(_cop_cfg())
+    assert ok["roles"]["thermal_power"] == "sensor.th"
+    raises(lambda: heating.validate_config(_cop_cfg(thermal_power="switch.x")), "debe ser de tipo")
+
+
 if __name__ == "__main__":
     import sys
 

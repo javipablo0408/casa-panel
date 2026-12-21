@@ -1942,6 +1942,34 @@ class CasaPanel extends HTMLElement {
       <div class="htzrow hd"><span>Zona</span><span>Fachada con más cristal</span><span>Cristal</span><span>Adelanto aprendido → con previsión</span></div>${rows || `<p class="muted">Aún no hay zonas.</p>`}
       <p class="muted" style="margin:10px 0 0">Apagado, no cambia nada y la última columna solo enseña qué cambiaría. Una zona que aún no ha aprendido su adelanto no se toca. El tope del 25 % y el rango del ajuste (entre el 60 % y el 150 % de lo aprendido) son una elección razonable, no un valor medido en tu casa. El sol es una estimación: no sabe de persianas, cortinas ni sombras.</p></div>`;
   }
+  /** COP medido de la máquina: calor entregado entre electricidad consumida, con los dos sensores de potencia. */
+  _htCopCard(st) {
+    const C = st.cop || {};
+    const n = (v, d = 1) => (v == null ? "—" : (+v).toLocaleString("es", { maximumFractionDigits: d }));
+    const cell = (k, val, hint) => `<div class="htf"><span>${k}</span><b style="font-size:18px">${val}</b>${hint ? `<small class="muted">${hint}</small>` : ""}</div>`;
+    if (!C.linked) {
+      return `<div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px">COP de la máquina</h3>
+        <p class="muted" style="margin:0">Enlaza la potencia térmica entregada y la potencia eléctrica consumida (en la pestaña Máquina) para medir cuánto calor da la máquina por cada kWh eléctrico. Valen sensores en W o en kW.</p></div>`;
+    }
+    const t = C.today, w = C.winter_30, cmp = C.compare;
+    const days = (C.days || []).slice().reverse().slice(0, 7).map((d) => `<tr><td>${esc(d.day)}</td><td>${n(d.th)}</td><td>${n(d.el)}</td><td><b>${n(d.cop, 2)}</b></td><td>${d.winter ? (d.with ? "con modelo o previsión" : "sin") : "verano"}</td></tr>`).join("");
+    const bins = (C.bins || []).map((b) => `<tr><td>${esc(b.label)}</td><td>${n(b.hours)}</td><td>${n(b.th)}</td><td>${n(b.el)}</td><td><b>${n(b.cop, 2)}</b></td></tr>`).join("");
+    const th = (xs) => `<thead><tr class="muted">${xs.map((x) => `<th style="text-align:left;padding:4px 6px;font-weight:500">${x}</th>`).join("")}</tr></thead>`;
+    const td = "padding:4px 6px;border-top:1px solid rgba(255,255,255,.08)";
+    const tbl = (head, rows) => `<table style="width:100%;border-collapse:collapse;font-size:13px;margin-top:8px">${th(head)}<tbody>${rows.replace(/<td>/g, `<td style="${td}">`)}</tbody></table>`;
+    return `<div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px">COP de la máquina</h3>
+      <p class="muted" style="margin:0 0 10px">Calor entregado dividido entre electricidad consumida, integrando las dos potencias en el tiempo. Solo cuenta mientras la máquina consume más de ${n(C.min_run_w, 0)} W (con la bomba sola no hay COP que medir). El desescarche, que es calor que la máquina pierde, baja el COP como en la realidad.</p>
+      ${C.error ? `<p class="warn" style="margin:0 0 8px">${esc(C.error)}</p>` : ""}
+      <div class="htgrid">
+        ${cell("Ahora", C.now == null ? "—" : n(C.now, 2), C.now == null ? "máquina parada o lectura no creíble" : "calor entregado entre electricidad, este instante")}
+        ${cell("Hoy", t && t.cop != null ? n(t.cop, 2) : "—", t ? `${n(t.th)} kWh de calor · ${n(t.el)} kWh eléctricos · ${n(t.hours)} h` : "sin consumo todavía")}
+        ${cell("Últimos 30 días de invierno", w && w.cop != null ? n(w.cop, 2) : "—", w && w.days ? `${w.days} días · ${n(w.th, 0)} kWh de calor · ${n(w.el, 0)} kWh eléctricos` : "aún sin días completos")}
+      </div>
+      ${cmp ? `<p style="margin:12px 0 0"><b>Con el modelo o la previsión mandando, el COP medio fue ${n(cmp.with, 2)} (${cmp.days_with} días) y sin ellos, ${n(cmp.without, 2)} (${cmp.days_without} días): ${cmp.delta >= 0 ? "+" : ""}${n(cmp.delta, 2)}.</b></p>
+        <p class="muted" style="margin:6px 0 0">Es una comparación entre días distintos, no una prueba: el tiempo de cada día cambia el COP por sí solo.</p>` : `<p class="muted" style="margin:12px 0 0">La comparación con y sin modelo o previsión aparece cuando hay al menos 3 días de invierno de cada tipo.</p>`}
+      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">COP por temperatura exterior (invierno)</summary>${tbl(["Tramo", "Horas", "kWh calor", "kWh eléctricos", "COP"], bins)}</details>
+      <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Últimos días</summary>${days ? tbl(["Día", "kWh calor", "kWh eléctricos", "COP", "Modo"], days) : `<p class="muted" style="margin:8px 0 0">Aún no hay días completos con consumo.</p>`}</details></div>`;
+  }
   _htSavingsCard(st, cfg) {
     const Sv = st.savings || {}, meter = (cfg.extras || {}).energy_meter || "";
     const n2 = (v) => (v == null ? "—" : (+v).toLocaleString("es", { maximumFractionDigits: 2 }));
@@ -2652,7 +2680,7 @@ class CasaPanel extends HTMLElement {
   _htLiveHtml() {
     const S = this._htS, st = S && S.st; if (!st) return "";
     if (st.config.mode !== "shadow") return `<p class="muted">El cerebro está apagado. Enlaza la máquina y las zonas y pulsa «Guardar y activar el modo sombra».</p>`;
-    return this._htActiveHtml() + this._htShadowHtml();
+    return this._htActiveHtml() + this._htShadowHtml() + this._htCopCard(st);
   }
   _htShadowHtml() {
     const S = this._htS, st = S && S.st; if (!st) return "";

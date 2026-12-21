@@ -49,6 +49,14 @@
     },
     "demand_limit": {
       "optional": true
+    },
+    "thermal_power": {
+      "optional": true,
+      "example": "sensor.haier_r290_potencia_termica"
+    },
+    "electrical_power": {
+      "optional": true,
+      "example": "sensor.haier_r290_potencia_electrica"
     }
   },
   "limits": {

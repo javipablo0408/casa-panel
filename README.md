@@ -256,6 +256,26 @@ y Zonas se configuran dentro del panel:
   - En Auto solo se escribe al cambiar de franja: al arrancar Home Assistant no se escribe nada y un cambio manual dura hasta la siguiente franja.
   - Cualquier usuario del panel puede editar estos horarios; guardar la configuración del Instalador no los pisa.
 
+## COP medido de la máquina
+
+Con dos sensores de la máquina enlazados en **Calefacción › Máquina** —«Potencia térmica entregada» y «Potencia eléctrica consumida», en W o en kW— el cerebro
+integra las dos potencias en el tiempo y mide el COP (calor entregado entre electricidad consumida). Para la Haier R290 son
+`sensor.haier_r290_potencia_termica` y `sensor.haier_r290_potencia_electrica`; el perfil los pide como opcionales, así que otra máquina sin ellos sigue funcionando.
+
+- **Qué cuenta.** Solo los intervalos en que la máquina consume más de 150 W: con la bomba sola o en reposo no hay COP que medir. El
+  desescarche, con potencia térmica negativa, se suma tal cual y baja el COP, como en la realidad. Un hueco de más de 5 minutos entre
+  lecturas o un valor imposible cortan la integración en vez de inventarse lo que pasó.
+- **Qué se ve** (Calefacción › En vivo): el COP de este instante, el de hoy, el de los últimos 30 días de invierno, el COP por tramo de
+  temperatura exterior y los últimos días, con los kWh de calor y eléctricos de cada uno. Un COP fuera de 0 a 10 no se enseña como valor.
+- **Con y sin modelo.** Cuando hay al menos 3 días de invierno con el modelo o la previsión mandando y 3 sin ellos, compara el COP medio de cada
+  grupo. Es una comparación entre días distintos, no una prueba: el tiempo de cada día cambia el COP por sí solo.
+- **Se guarda** en el almacén de la integración (120 días como máximo) y sobrevive a los reinicios. Las dos potencias se leen en cada ciclo; no se
+  escuchan, para no recalcular el cerebro con cada cambio de potencia.
+- **Qué no hace.** No cambia ninguna decisión ni escribe nada. No se ha probado contra los sensores reales de la Haier: si la unidad de un sensor
+  no es W, kW o MW, la pantalla lo dice y no mide.
+
+Se verifica con `tests/test_cop.py` y, dentro del cerebro, con `tests/test_heating.py`.
+
 ## Ciclo proporcional en las salidas (opcional)
 
 Por defecto las salidas de un termostato abren y cierran del todo al cruzar la banda de histéresis. En **Instalador › Termostatos ›

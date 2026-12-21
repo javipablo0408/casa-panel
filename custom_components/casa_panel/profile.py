@@ -49,6 +49,8 @@ ROLES: dict[str, Role] = {
     "buffer_temp": Role("Temperatura del depósito de inercia", ("sensor",)),
     "water_in": Role("Temperatura de entrada de agua", ("sensor",)),
     "water_out": Role("Temperatura de salida de agua", ("sensor",)),
+    "thermal_power": Role("Potencia térmica entregada (W o kW)", ("sensor",)),
+    "electrical_power": Role("Potencia eléctrica consumida (W o kW)", ("sensor",)),
 }
 
 # Límites escalares: clave → (mínimo, máximo, unidad, descripción). El valor por defecto es el de `Params`.
@@ -447,4 +449,5 @@ def capabilities(profile: dict[str, Any], mapping: dict[str, Any]) -> dict[str, 
         "pump": "circulation_pump" in mapped,
         "zone_call": "zone_call" in mapped,
         "demand_limit": "demand_limit" in mapped,
+        "cop": "thermal_power" in mapped and "electrical_power" in mapped,
     }

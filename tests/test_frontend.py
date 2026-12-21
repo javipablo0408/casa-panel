@@ -405,6 +405,24 @@ def test_the_model_tab_and_the_proportional_cycle_are_wired_to_handlers_and_save
     assert "prop: { on: !!U.prop.on" in src, "las salidas no mandan el ciclo proporcional"
 
 
+def test_the_cop_card_is_shown_in_the_live_tab_and_reads_the_server_status():
+    """La tarjeta del COP está en En vivo (se refresca con ella) y lee `status.cop`, que el servidor entrega con esas claves."""
+    src = _source()
+    live = src[src.index("  _htLiveHtml() {"):]
+    live = live[:live.index("  _htShadowHtml() {")]
+    assert "this._htCopCard(st)" in live, "el COP no está en la pestaña En vivo"
+    card = src[src.index("  _htCopCard(st) {"):]
+    card = card[:card.index("  _htSavingsCard(st, cfg) {")]
+    for key in ("C.linked", "C.error", "C.now", "C.today", "C.winter_30", "C.compare", "C.bins", "C.days", "C.min_run_w"):
+        assert key in card, key
+    from pathlib import Path
+    heating = (Path(__file__).resolve().parent.parent / "custom_components" / "casa_panel" / "heating.py").read_text(encoding="utf-8")
+    status = heating[heating.index("    def cop_status(self)"):]
+    status = status[:status.index("    def savings_status(self)")]
+    for key in ('"linked"', '"error"', '"now"', '"min_run_w"'):
+        assert key in status, key
+
+
 if __name__ == "__main__":
     import sys
     fails = 0
