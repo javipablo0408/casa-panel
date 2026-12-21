@@ -932,9 +932,9 @@ def _fcast_cfg(use=False, weight=0.5, **over):
 
 def test_forecast_settings_are_validated_and_off_by_default():
     base = heating.validate_config(_site_cfg())
-    assert base["forecast"] == {"use": False, "weight": 0.5}
+    assert base["forecast"] == {"use": False, "weight": 0.5, "preheat": False, "solar": False}
     ok = _fcast_cfg(use=True, weight=0.8)
-    assert ok["forecast"] == {"use": True, "weight": 0.8} and ok["extras"]["weather"] == "weather.casa"
+    assert ok["forecast"] == {"use": True, "weight": 0.8, "preheat": False, "solar": False} and ok["extras"]["weather"] == "weather.casa"
     raises(lambda: heating.validate_config(_site_cfg(forecast={"use": True})), "entidad de tiempo")        # activarla exige elegir la fuente
     raises(lambda: heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"use": "si"})), "verdadero o falso")
     raises(lambda: heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"weight": 2})), "weight")
@@ -1028,6 +1028,116 @@ async def _forecast_flow():
 
 def test_the_forecast_is_read_with_the_weather_service_and_failures_do_not_stop_the_brain():
     asyncio.run(_forecast_flow())
+
+
+# ----------------------------------------------------------------------------- precalentado con previsión, sol por orientación y ahorro
+
+SUN_S = [[20.0, 180.0, 1.0]] * 6            # sol de cara al sur y cielo despejado, seis horas seguidas
+
+
+def _pre_cfg(preheat=True, solar=False, orientation="S", glazing=None, **fc):
+    zone = {"name": "Salón", "temp": "sensor.t", "setpoint": "number.c", "orientation": orientation}
+    if glazing:
+        zone["glazing"] = glazing
+    return heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, zones=[zone], forecast={"use": False, "preheat": preheat, "solar": solar, **fc}))
+
+
+def _lag_seen(cfg, fc, lag=60.0):
+    """Adelanto de precalentado con el que decide el cerebro."""
+    from custom_components.casa_panel import learning
+
+    seen = {}
+    real = brain.decide
+
+    def spy(zones, plant, params):
+        seen["lag"] = zones[0].lag_min
+        return real(zones, plant, params)
+
+    learned = {"Salón": learning.ZoneLearn(lag_min=lag)}
+    with patch.object(brain, "decide", spy):
+        res = heating.evaluate(cfg, fake(_site_states()), NOW, _params_of(cfg), learned, forecast_data=fc)
+    return seen["lag"], res
+
+
+def test_zone_orientation_and_glazing_are_validated():
+    ok = _pre_cfg(orientation="SO", glazing="large")
+    assert ok["zones"][0]["orientation"] == "SO" and ok["zones"][0]["glazing"] == "large"
+    raises(lambda: _pre_cfg(orientation="arriba"), "orientation")
+    raises(lambda: _pre_cfg(glazing="enorme"), "glazing")
+    raises(lambda: heating.validate_config(_site_cfg(forecast={"preheat": True})), "entidad de tiempo")           # sin fuente no se puede activar
+    raises(lambda: _pre_cfg(preheat=False, solar=True), "activa antes")                                          # el sol solo ajusta el precalentado
+    raises(lambda: _pre_cfg(preheat="si"), "verdadero o falso")
+    assert heating.validate_config(_site_cfg(extras={"energy_meter": "sensor.contador"}))["extras"]["energy_meter"] == "sensor.contador"
+    raises(lambda: heating.validate_config(_site_cfg(extras={"energy_meter": "light.x"})), "energy_meter")
+
+
+def test_the_preheat_lag_is_only_changed_when_the_switch_is_on():
+    colder = _fc(t3=-3.0, t6=-5.0, sun_hours=SUN_S)
+    lag_off, res = _lag_seen(_pre_cfg(preheat=False), colder)
+    assert lag_off == 60.0
+    z = res["forecast"]["zones"][0]                                   # aun apagado se enseña lo que cambiaría
+    assert z["lag"] == 60.0 and z["factor_temp"] > 1 and z["lag_with"] > 60.0 and z["factor"] == 1.0
+    lag_on, res = _lag_seen(_pre_cfg(preheat=True), colder)
+    assert lag_on > 60.0 and res["forecast"]["preheat"] and res["forecast"]["active"] and res["forecast"]["zones"][0]["factor"] == z["factor_temp"]
+    warmer = _fc(t3=12.0, t6=14.0, sun_hours=SUN_S)
+    assert _lag_seen(_pre_cfg(preheat=True), warmer)[0] < 60.0        # más calor por delante: se puede empezar más tarde
+    assert _lag_seen(_pre_cfg(preheat=True), _fc(fetched=NOW - 4 * 3600))[0] == 60.0   # previsión vieja: no se toca
+    assert _lag_seen(_pre_cfg(preheat=True), None)[0] == 60.0
+
+
+def test_sun_through_the_windows_shortens_the_preheat_only_where_it_shines():
+    fc = _fc(t3=5.0, t6=5.0, sun_hours=SUN_S)
+    no_sun, _ = _lag_seen(_pre_cfg(preheat=True, solar=False), fc)
+    south, res_s = _lag_seen(_pre_cfg(preheat=True, solar=True, orientation="S"), fc)
+    north, res_n = _lag_seen(_pre_cfg(preheat=True, solar=True, orientation="N"), fc)
+    assert south < no_sun and north == no_sun, (south, north, no_sun)
+    assert res_s["forecast"]["zones"][0]["sun"] > 0.5 and res_n["forecast"]["zones"][0]["sun"] == 0
+    assert res_s["forecast"]["solar"] and not _lag_seen(_pre_cfg(preheat=True, solar=False), fc)[1]["forecast"]["solar"]
+    assert _lag_seen(_pre_cfg(preheat=True, solar=True, orientation=""), fc)[0] == no_sun   # sin orientación: sin efecto del sol
+
+
+def test_a_zone_that_has_not_learned_a_lag_is_not_invented_one():
+    assert _lag_seen(_pre_cfg(preheat=True, solar=True), _fc(t3=-3.0, t6=-5.0, sun_hours=SUN_S), lag=0.0)[0] == 0.0
+
+
+def _meter_cfg(**fc):
+    return {**_site_cfg(extras={"weather": "weather.casa", "energy_meter": "sensor.contador"}), "forecast": {"use": False, **fc}}
+
+
+async def _savings_flow():
+    hass = HomeAssistant(tempfile.mkdtemp())
+    shadow = heating.Shadow(hass)
+    await shadow.async_set_config(_meter_cfg())
+    for k, v in _site_states().items():
+        hass.states.async_set(k, v[0])
+    res = {"forecast": {"active": False}}
+    day = 1_800_000_000.0 - (1_800_000_000 % 86400) + 6 * 3600       # 06:00 UTC: dentro del mismo día local en la mayoría de zonas
+    hass.states.async_set("sensor.contador", "100", {"unit_of_measurement": "kWh"})
+    shadow._savings_sample(res, day)
+    assert shadow.savings_status()["error"] is None and shadow.savings["day"] is not None
+    hass.states.async_set("sensor.contador", "112500", {"unit_of_measurement": "Wh"})     # los Wh se convierten a kWh
+    shadow._savings_sample(res, day + 600)
+    assert shadow.savings["last_kwh"] == 112.5
+    hass.states.async_set("sensor.contador", "5", {"unit_of_measurement": "°C"})
+    shadow._savings_sample(res, day + 1200)
+    assert "no da la energía" in shadow.savings_status()["error"] and shadow.savings["last_kwh"] == 112.5   # unidad rara: no se anota
+    hass.states.async_set("sensor.contador", "unavailable")
+    shadow._savings_sample(res, day + 1800)
+    assert "no está disponible" in shadow.savings_status()["error"]
+    data = shadow._data()
+    assert data["savings"] is shadow.savings and "savings" in shadow.status()
+    other = heating.Shadow(hass)                                     # lo medido sobrevive a un reinicio
+    other.savings = __import__("custom_components.casa_panel.savings", fromlist=["load"]).load(__import__("json").loads(__import__("json").dumps(data["savings"])))
+    assert other.savings["last_kwh"] == 112.5
+    assert "sensor.contador" not in shadow._entities() and "weather.casa" in shadow._entities()   # el contador se lee en cada ciclo, no se escucha
+    await shadow.async_set_config(_site_cfg())                      # sin contador enlazado no se mide nada
+    shadow._savings_sample(res, day + 2400)
+    assert shadow.savings_status()["error"] is None and shadow.savings["last_ts"] == day + 600
+    await shadow.async_close()
+
+
+def test_the_energy_meter_is_read_each_cycle_and_survives_a_restart():
+    asyncio.run(_savings_flow())
 
 
 if __name__ == "__main__":

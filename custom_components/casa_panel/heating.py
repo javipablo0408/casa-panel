@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import math
+import dataclasses
 import re
 import time
 from collections import deque
@@ -19,7 +20,7 @@ from typing import Any, Callable
 
 from homeassistant.util import dt as dt_util
 
-from . import active, brain, learning, plan, profile, weather_read
+from . import active, brain, learning, plan, profile, savings, weather_read
 from . import forecast as fcast
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ EXTRAS: dict[str, tuple[str, ...]] = {
     "restart_block": ("input_boolean", "binary_sensor", "switch"),
     "machine_schedule": ("schedule",),
     "outdoor_forecast": ("sensor", "input_number", "number"),
+    "energy_meter": ("sensor",),   # contador de energía en kWh (acumulado): sirve para medir el ahorro; no se escucha, se lee en cada ciclo
     "weather": ("weather",),   # la previsión sale de una entidad de tiempo de Home Assistant (get_forecasts): sin clave ni coste
     "curve_enabled": ("input_boolean", "binary_sensor", "switch"),
     "curve_autocal": ("input_boolean", "binary_sensor", "switch"),
@@ -245,7 +247,16 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
             if not isinstance(z["therm"], str) or len(z["therm"]) > 80:
                 raise ConfigError(f"zones[{i}].therm: id de termostato no válido")
             zone["therm"] = z["therm"]
-        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan", "therm"}
+        # orientación de la fachada con más cristal y cuánto cristal tiene: sirven para estimar el sol directo (fcast.exposure)
+        if z.get("orientation") not in (None, ""):
+            if z["orientation"] not in fcast.ORIENTATIONS:
+                raise ConfigError(f"zones[{i}].orientation: debe ser {', '.join(fcast.ORIENTATIONS)}")
+            zone["orientation"] = z["orientation"]
+        if z.get("glazing") not in (None, ""):
+            if z["glazing"] not in fcast.GLAZING:
+                raise ConfigError(f"zones[{i}].glazing: debe ser {', '.join(fcast.GLAZING)}")
+            zone["glazing"] = z["glazing"]
+        unknown = set(z) - set(ZONE_FIELDS) - set(ZONE_VALUES) - {"name", "plan", "therm", "orientation", "glazing"}
         if unknown:
             raise ConfigError(f"zones[{i}]: campos desconocidos: {', '.join(sorted(unknown))}")
         out["zones"].append(zone)
@@ -277,10 +288,18 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
             out["forecast"]["use"] = val
         elif key == "weight":
             out["forecast"]["weight"] = _number(val, "forecast.weight", *fcast.WEIGHT_RANGE)
+        elif key in ("preheat", "solar"):
+            if not isinstance(val, bool):
+                raise ConfigError(f"forecast.{key}: debe ser verdadero o falso")
+            out["forecast"][key] = val
         else:
             raise ConfigError(f"forecast.{key}: ajuste desconocido")
     if out["forecast"]["use"] and not out["extras"].get("weather"):
         raise ConfigError("forecast.use: elige antes la entidad de tiempo («Previsión del tiempo»)")
+    if out["forecast"]["preheat"] and not out["extras"].get("weather"):
+        raise ConfigError("forecast.preheat: elige antes la entidad de tiempo («Previsión del tiempo»)")
+    if out["forecast"]["solar"] and not out["forecast"]["preheat"]:
+        raise ConfigError("forecast.solar: el sol solo ajusta el precalentado; activa antes «Ajustar el precalentado»")
     try:
         out["machine_plan"] = plan.normalize(cfg.get("machine_plan"), "machine_plan")
     except plan.PlanError as e:
@@ -437,6 +456,23 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
     if forecast is None and use_fc:
         forecast = fc["t3"]      # una entidad «temperatura prevista» enlazada a mano sigue mandando sobre la de la entidad de tiempo
 
+    # Precalentado: el adelanto que aprendió cada zona se estira si va a hacer más frío y se recorta si va a hacer más calor o si el
+    # sol le entra por las ventanas. Siempre se calcula para compararlo; solo cambia la decisión si el instalador lo activa.
+    zinfo: list[dict[str, Any]] = []
+    if fc_ok:
+        adjusted = []
+        for zc, zn in zip(cfg["zones"], zones):
+            sun = fcast.exposure(fc.get("sun_hours"), zc.get("orientation"), zc.get("glazing"))
+            f_temp = fcast.preheat_factor(t_out, fc["t3"], fc.get("t6"), None, fset["weight"])
+            f_full = fcast.preheat_factor(t_out, fc["t3"], fc.get("t6"), sun, fset["weight"])
+            applied = (f_full if fset["solar"] else f_temp) if fset["preheat"] else 1.0
+            zinfo.append({"name": zn.name, "orientation": zc.get("orientation"), "glazing": zc.get("glazing") or fcast.DEFAULT_GLAZING, "sun": sun,
+                          "lag": round(zn.lag_min, 1), "factor_temp": f_temp, "factor_sun": f_full, "lag_with": round(zn.lag_min * (f_full if fset["solar"] else f_temp), 1),
+                          "factor": applied})
+            adjusted.append(dataclasses.replace(zn, lag_min=zn.lag_min * applied) if applied != 1.0 else zn)
+        zones = adjusted
+    preheat_on = bool(fc_ok and fset["preheat"])
+
     machine_st, _ = state(roles.get("power"), "Marcha de la máquina", need=True)
     machine_on = machine_st == "on"
     sup_ent = roles.get("supply_setpoint")
@@ -487,7 +523,8 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
                   "weight": d.demanda_peso, "demand_limit": d.demand_limit, "block_restart": d.block_restart, "pump": d.pump_and_zone_call_on},
         "actual": {"machine_on": machine_on, "supply": actual_supply},
         "curve": {"own": own_curve, "installation": yaml_curve},
-        "forecast": {"available": fc_ok, "used": use_fc, "weight": fset["weight"],
+        "forecast": {"available": fc_ok, "used": use_fc, "weight": fset["weight"], "preheat": preheat_on, "solar": bool(preheat_on and fset["solar"]),
+                     "active": bool(use_fc or preheat_on), "zones": zinfo,
                      **{k: (fc or {}).get(k) for k in ("t3", "t6", "tmin", "tmax", "cloud6", "solar6")},
                      "age_s": round(now_ts - float(fc["fetched"])) if fc else None,
                      "t_curve": None if t_curve is None else round(t_curve, 1), "curve_with": curve_fc, "curve_without": curve_plain},
@@ -575,6 +612,8 @@ class Shadow:
         self.params = brain.Params()
         self.fc: dict[str, Any] | None = None    # última previsión leída (resumen + cuándo + de qué entidad)
         self.fc_err: str | None = None
+        self.savings = savings.new()              # ahorro medido con el contador de energía
+        self.savings_err: str | None = None
         self.profile: dict[str, Any] | None = None
         self._unsub: list = []
         self._debounce = None
@@ -585,6 +624,7 @@ class Shadow:
         self.learn = {k: learning.ZoneLearn.from_dict(v) for k, v in list(raw.items())[:64] if isinstance(k, str)} if isinstance(raw, dict) else {}
         self.stats = Stats(saved.get("stats"))
         self.gov = active.Governor(saved.get("active_log"))
+        self.savings = savings.load(saved.get("savings"))
         self.rev = int(saved.get("rev", 0)) if str(saved.get("rev", 0)).lstrip("-").isdigit() else 0
         try:
             self.cfg = await self.hass.async_add_executor_job(validate_config, saved.get("config", DEFAULT_CONFIG))
@@ -602,7 +642,7 @@ class Shadow:
 
     def _entities(self) -> set[str]:
         c = self.cfg
-        ents = set(c["roles"].values()) | set(c["extras"].values())
+        ents = set(c["roles"].values()) | {v for k, v in c["extras"].items() if k != "energy_meter"}   # el contador cambia cada pocos segundos: se lee, no se escucha
         for z in c["zones"]:
             ents |= {v for k, v in z.items() if k in ZONE_FIELDS}
         return ents
@@ -687,8 +727,30 @@ class Shadow:
     def forecast_status(self) -> dict[str, Any]:
         fs = {**fcast.DEFAULTS, **self.cfg.get("forecast", {})}
         age = None if not self.fc else round(time.time() - self.fc["fetched"])
-        return {"entity": self.cfg["extras"].get("weather"), "use": fs["use"], "weight": fs["weight"], "data": self.fc, "age_s": age,
-                "stale": age is not None and age > fcast.MAX_AGE_S, "error": self.fc_err}
+        return {"entity": self.cfg["extras"].get("weather"), "use": fs["use"], "weight": fs["weight"], "preheat": fs["preheat"], "solar": fs["solar"],
+                "data": self.fc, "age_s": age, "stale": age is not None and age > fcast.MAX_AGE_S, "error": self.fc_err}
+
+    def _savings_sample(self, res: dict[str, Any], now_ts: float) -> None:
+        """Anota la lectura del contador de energía y la temperatura exterior para medir el ahorro. Sin contador no hace nada."""
+        meter = self.cfg["extras"].get("energy_meter")
+        if not meter:
+            self.savings_err = None
+            return
+        try:
+            st, attrs = self._get(meter)
+            kwh = None if st in BAD else savings.to_kwh(st, attrs.get("unit_of_measurement"))
+            if kwh is None:
+                self.savings_err = (f"«{meter}» no está disponible" if st in BAD else
+                                    f"«{meter}» no da la energía en kWh, Wh o MWh (unidad: {attrs.get('unit_of_measurement') or 'ninguna'})")
+                return
+            self.savings_err = None
+            day = dt_util.as_local(dt_util.utc_from_timestamp(now_ts)).date().isoformat()
+            savings.sample(self.savings, now_ts, day, kwh, self._value(self.cfg["roles"].get("outdoor_temp")), bool(res.get("forecast", {}).get("active")))
+        except Exception:  # noqa: BLE001 - medir el ahorro nunca debe tumbar el cerebro
+            _LOGGER.exception("Fallo midiendo el ahorro")
+
+    def savings_status(self) -> dict[str, Any]:
+        return {"entity": self.cfg["extras"].get("energy_meter"), "error": self.savings_err, **savings.summarize(self.savings)}
 
     def run_once(self) -> None:
         if self.cfg["mode"] != "shadow":
@@ -704,6 +766,7 @@ class Shadow:
         cmp = compare(res)
         self.last, self.last_cmp = res, cmp
         self.stats.add(res, cmp)
+        self._savings_sample(res, time.time())
         if self.gov.armed:
             self._active_step(res)
         self._store.async_delay_save(self._data, 60)
@@ -890,7 +953,7 @@ class Shadow:
 
     def _data(self) -> dict[str, Any]:
         return {"config": self.cfg, "stats": self.stats.dump(), "rev": self.rev, "learning": {k: v.to_dict() for k, v in self.learn.items()},
-                "active_log": list(self.gov.log)}
+                "active_log": list(self.gov.log), "savings": self.savings}
 
     async def async_set_config(self, cfg: dict[str, Any], base_rev: int | None = None) -> None:
         """Guarda la configuración. Con `base_rev` se rechaza si otra sesión la ha cambiado desde que se abrió el formulario."""
@@ -988,6 +1051,7 @@ class Shadow:
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
             "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
             "learning": self.learning_status(), "active": self.active_status(), "forecast": self.forecast_status(),
+            "savings": self.savings_status(),
         }
 
     async def async_close(self) -> None:

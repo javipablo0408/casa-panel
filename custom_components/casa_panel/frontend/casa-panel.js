@@ -541,7 +541,7 @@ option{background:#1a1c20;color:#f7f8fa}
 .zn{min-width:0}.zn b{font-weight:500;font-size:14px;word-break:break-word}.zn small{display:block;color:var(--sec);font-size:12px;margin-top:2px}
 .zn input,.zrow select{width:100%;font-size:13px;padding:7px 9px;border:1px solid var(--b);border-radius:10px;background:rgba(255,255,255,.05);color:var(--text)}
 .zi{display:flex;gap:6px;flex-wrap:wrap}.zs{display:flex;align-items:center;gap:8px;color:var(--dim)}.za{display:flex;gap:6px;justify-content:flex-end}
-.htgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}.htf{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--sec)}.htf input,.htf select{width:100%}
+.htgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}.htzrow{display:grid;grid-template-columns:minmax(90px,1fr) 1.2fr 1.2fr 1.6fr;gap:8px;align-items:center;padding:7px 0;border-top:1px solid rgba(255,255,255,.08);font-size:13px}.htzrow.hd{border-top:0;color:var(--mute, #9aa4b2);font-size:12px}@media(max-width:640px){.htzrow{grid-template-columns:1fr 1fr}.htzrow.hd{display:none}.htzrow>:first-child,.htzrow>:last-child{grid-column:1/-1}}.htf{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--sec)}.htf input,.htf select{width:100%}
 .zframe{width:100%;height:78vh;border:1px solid var(--b);border-radius:var(--rs);background:#fff}
 .pill{display:inline-block;font-size:11px;padding:2px 9px;border-radius:9px;background:rgba(255,255,255,.08);color:var(--dim)}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--glass-strong);border:1px solid var(--b);color:var(--text);padding:10px 18px;border-radius:12px;font-size:14px;z-index:9;backdrop-filter:blur(12px)}
@@ -1770,7 +1770,7 @@ class CasaPanel extends HTMLElement {
     const bad = value && !this._hass.states[value];
     return `<input list="${this._htList(domains)}" data-act="${act}" ${attrs} value="${esc(value || "")}" placeholder="${esc(ph || domains[0] + ".…")}" autocomplete="off" spellcheck="false"${bad ? ' title="Esta entidad no existe en esta casa" style="border-color:var(--warm)"' : ""}>`;
   }
-  _htNorm(c) { c.forecast = { use: false, weight: 0.5, ...(c.forecast || {}) }; c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
+  _htNorm(c) { c.forecast = { use: false, weight: 0.5, preheat: false, solar: false, ...(c.forecast || {}) }; c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
   _htDemand(S) { const d = S.cfg.demand.steps || (S.st.defaults[S.cfg.profile] || { demand: { steps: [] } }).demand.steps; return d.map((r) => [r[0], r[1]]); }
   _htHtml() {
     const S = this._htS;
@@ -1844,7 +1844,49 @@ class CasaPanel extends HTMLElement {
       <label class="htf" style="margin-top:10px"><span>Peso de la previsión <small class="muted">(0 = solo la temperatura de ahora · 1 = solo la prevista)</small></span><input type="number" min="0" max="1" step="0.1" data-act="htfcw" value="${fs.weight}" style="max-width:110px"></label>
       ${cmp}
       <p class="muted" style="margin:10px 0 0">Apagada, el cerebro calcula como siempre y aquí solo ves cuánto cambiaría. Encendida, la curva usa la mezcla de la temperatura de ahora y la prevista a +3 h y +6 h, y la temperatura prevista a 3 h entra en el límite de demanda, salvo que hayas enlazado tú esa entidad. Al activarla, la curva del cerebro deja de ser idéntica a la de tu automatización y la coincidencia bajará: es lo esperado.</p>
-      <p class="muted" style="margin:6px 0 0">El índice de sol es una estimación con la altura del sol y la nubosidad prevista. No conoce la orientación de las ventanas ni las sombras, y hoy no interviene en ningún cálculo.</p></div>`;
+      <p class="muted" style="margin:6px 0 0">El índice de sol de arriba es una estimación con la altura del sol y la nubosidad prevista, sin orientación ni sombras. Por zonas, más abajo, se afina con la orientación de las ventanas.</p></div>
+      ${this._htPreheatCard(st, cfg, fs, L, ent)}${this._htSavingsCard(st, cfg)}`;
+  }
+  _htPreheatCard(st, cfg, fs, L, ent) {
+    const ORI = [["", "Sin indicar"], ["N", "Norte"], ["NE", "Noreste"], ["E", "Este"], ["SE", "Sureste"], ["S", "Sur"], ["SO", "Suroeste"], ["O", "Oeste"], ["NO", "Noroeste"]];
+    const GL = [["small", "Poco cristal"], ["medium", "Cristal normal"], ["large", "Mucho cristal"]];
+    const info = Object.fromEntries(((L && L.zones) || []).map((z) => [z.name, z]));
+    const n1 = (v) => (v == null ? "—" : (+v).toLocaleString("es", { maximumFractionDigits: 2 }));
+    const rows = (cfg.zones || []).map((z, i) => {
+      const zi = info[z.name] || {}, learned = zi.lag != null && zi.lag > 0;
+      const eff = !ent ? "Elige antes la entidad de tiempo" : zi.lag == null ? "Aún sin previsión" : !learned ? "Aún no ha aprendido su adelanto" : `${n1(zi.lag)} → ${n1(zi.lag_with)} min${zi.sun != null ? ` · sol ${n1(zi.sun)}` : ""}`;
+      return `<div class="htzrow"><b>${esc(z.name)}</b>
+        <select data-act="htzor" data-i="${i}" aria-label="Orientación de ${esc(z.name)}">${ORI.map(([v, t]) => `<option value="${v}" ${(z.orientation || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <select data-act="htzgl" data-i="${i}" aria-label="Cristal de ${esc(z.name)}">${GL.map(([v, t]) => `<option value="${v}" ${(z.glazing || "medium") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <span class="muted">${eff}</span></div>`;
+    }).join("");
+    return `<div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px">Precalentado con previsión y sol</h3>
+      <p class="muted" style="margin:0 0 6px">Cada zona aprende cuánto tarda en llegar a su consigna (su adelanto de precalentado). Con la previsión se estira ese adelanto si va a hacer más frío y se recorta si va a hacer más calor. El sol que entra por las ventanas lo recorta hasta un 25 %.</p>
+      <label class="chk"><input type="checkbox" data-act="htfcpre" ${fs.preheat ? "checked" : ""} ${ent ? "" : "disabled"}> <span>Ajustar el adelanto de precalentado con la previsión</span></label>
+      <label class="chk"><input type="checkbox" data-act="htfcsol" ${fs.solar ? "checked" : ""} ${fs.preheat ? "" : "disabled"}> <span>Tener en cuenta el sol que entra por las ventanas</span></label>
+      <div class="htzrow hd"><span>Zona</span><span>Fachada con más cristal</span><span>Cristal</span><span>Adelanto aprendido → con previsión</span></div>${rows || `<p class="muted">Aún no hay zonas.</p>`}
+      <p class="muted" style="margin:10px 0 0">Apagado, no cambia nada y la última columna solo enseña qué cambiaría. Una zona que aún no ha aprendido su adelanto no se toca. El tope del 25 % y el rango del ajuste (entre el 60 % y el 150 % de lo aprendido) son una elección razonable, no un valor medido en tu casa. El sol es una estimación: no sabe de persianas, cortinas ni sombras.</p></div>`;
+  }
+  _htSavingsCard(st, cfg) {
+    const Sv = st.savings || {}, meter = (cfg.extras || {}).energy_meter || "";
+    const n2 = (v) => (v == null ? "—" : (+v).toLocaleString("es", { maximumFractionDigits: 2 }));
+    const grp = (k, g) => `<div class="htf"><span>${k}</span><b style="font-size:18px">${g && g.kwh_per_hdd != null ? `${n2(g.kwh_per_hdd)} kWh/grado-día` : "—"}</b><small class="muted">${g ? g.n : 0} días válidos</small></div>`;
+    let body = `<p class="muted" style="margin:10px 0 0">Enlaza un contador de energía acumulada en kWh (el de la casa o el de la máquina) para empezar a medir.</p>`;
+    if (meter) {
+      const t = Sv.today, st2 = Sv.state;
+      const msg = st2 === "collecting" ? `Todavía no hay datos suficientes: faltan ${Sv.missing} días de cada tipo (con la previsión en uso y sin ella).`
+        : Sv.delta_pct == null ? "Sin diferencia calculable todavía."
+        : `Con la previsión, ${Math.abs(Sv.delta_pct).toLocaleString("es", { maximumFractionDigits: 1 })} % ${Sv.delta_pct <= 0 ? "menos" : "más"} de energía por grado-día${st2 === "provisional" ? " (provisional: faltan días para darlo por fiable)" : ""}.`;
+      body = `${Sv.error ? `<p class="warn" style="margin:8px 0 0">${esc(Sv.error)}</p>` : ""}
+        ${t ? `<p class="muted" style="margin:8px 0 0">Hoy (${esc(t.day)}): ${n2(t.kwh)} kWh en ${n2(t.hours)} h de lectura.</p>` : ""}
+        <div class="htgrid" style="margin-top:12px">${grp("Sin previsión", Sv.without)}${grp("Con previsión", Sv.with)}</div>
+        <p style="margin:10px 0 0"><b>${msg}</b></p>
+        <p class="muted" style="margin:6px 0 0">${Sv.valid_compared || 0} días comparables, ${Sv.mixed || 0} descartados por estar a medias y ${Math.max((Sv.recorded || 0) - (Sv.valid || 0), 0)} por ser demasiado templados o incompletos.</p>`;
+    }
+    return `<div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px">Ahorro medido con el contador</h3>
+      <p class="muted" style="margin:0 0 10px">Cada día se anota la energía consumida y el frío que ha hecho (grados-día bajo ${n2(Sv.hdd_base || 18)} °C). Dividir una cosa por la otra quita el efecto de que un día haga más frío que otro, y así se comparan los días con la previsión en uso y los días sin ella.</p>
+      <label class="htf"><span>Contador de energía (kWh, acumulado)</span>${this._htInput(["sensor"], "htextra", 'data-k="energy_meter"', meter, "sensor.…")}</label>${body}
+      <p class="muted" style="margin:10px 0 0">Cómo medirlo bien: deja una o dos semanas con la previsión apagada y otras tantas con ella encendida, con tiempo parecido. Es una estimación: solo corrige el frío exterior, no la ocupación, el agua caliente, la fotovoltaica ni los cambios de tarifa, y no hay cifra hasta tener ${Sv.min_days || 7} días de cada tipo.</p></div>`;
   }
   _htTabZones() {
     const S = this._htS, st = S.st;
@@ -3524,7 +3566,13 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "htdetpick" && this._htS && this._htS.detect) { const d = this._htS.detect[parseInt(t.dataset.i, 10)]; if (d) d.on = !!t.checked; }
     else if (act === "htprofile" && this._htS) { const S = this._htS; S.cfg.profile = t.value; S.cfg.roles = {}; S.dirty = true; this._htRefresh(true); }
     else if (act === "htrole" && this._htS) this._htSet("roles", t.dataset.k, t.value);
-    else if (act === "htextra" && this._htS) { this._htSet("extras", t.dataset.k, t.value); if (t.dataset.k === "weather" && !t.value.trim()) { this._htS.cfg.forecast.use = false; this._htRefresh(true); } }
+    else if (act === "htextra" && this._htS) { this._htSet("extras", t.dataset.k, t.value); if (t.dataset.k === "weather" && !t.value.trim()) { Object.assign(this._htS.cfg.forecast, { use: false, preheat: false, solar: false }); this._htRefresh(true); } }
+    else if (act === "htfcpre" && this._htS) { const f = this._htS.cfg.forecast; f.preheat = !!t.checked; if (!f.preheat) f.solar = false; this._htS.dirty = true; this._htRefresh(true); }
+    else if (act === "htfcsol" && this._htS) { this._htS.cfg.forecast.solar = !!t.checked; this._htS.dirty = true; this._htDirtyHint(); }
+    else if ((act === "htzor" || act === "htzgl") && this._htS) {
+      const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)];
+      if (z) { if (act === "htzor") z.orientation = t.value; else z.glazing = t.value; this._htS.dirty = true; this._htDirtyHint(); }
+    }
     else if (act === "htfcuse" && this._htS) { this._htS.cfg.forecast.use = !!t.checked; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htfcw" && this._htS) { const v = parseFloat(t.value); this._htS.cfg.forecast.weight = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htzone" && this._htS) {

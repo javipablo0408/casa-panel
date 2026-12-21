@@ -99,6 +99,40 @@ def test_the_curve_temperature_mixes_the_current_and_the_forecast_by_weight():
     assert forecast.blend(10.0, 6.0, 4.0, 7.0) == 5.0        # el peso se limita a 1
 
 
+def test_sun_azimuth_follows_the_day_and_the_summary_keeps_the_sun_hours():
+    noon_ts = ts(2026, 12, 21, 12, 15)
+    morning = forecast.solar_position(*MADRID, noon_ts - 3 * 3600)
+    noon = forecast.solar_position(*MADRID, noon_ts)
+    evening = forecast.solar_position(*MADRID, noon_ts + 3 * 3600)
+    assert 170 < noon[1] < 190 and morning[1] < 150 and evening[1] > 210, (morning, noon, evening)
+    assert noon[0] > morning[0] > 0
+    items = hourly(NOW, [8] * 14, cond="sunny")
+    sh = forecast.summarize(items, NOW, *MADRID)["sun_hours"]
+    assert len(sh) == 6 and all(len(h) == 3 for h in sh) and forecast.summarize(items, NOW)["sun_hours"] is None
+
+
+def test_window_exposure_depends_on_the_facade_the_glass_and_the_sky():
+    sun = [[25.0, 180.0, 1.0]] * 6
+    south, north, west = (forecast.exposure(sun, o) for o in ("S", "N", "O"))
+    assert south > 0.7 and north == 0.0 and west == 0.0                    # el sol de las 12 da al sur, no a la fachada norte ni a la oeste
+    assert forecast.exposure(sun, "S", "small") < south and forecast.exposure(sun, "S", "large") >= south
+    assert forecast.exposure([[25.0, 180.0, 0.2]] * 6, "S") < south         # cielo cubierto: menos sol
+    assert forecast.exposure([[-5.0, 180.0, 1.0]] * 6, "S") == 0.0          # de noche no entra sol
+    assert forecast.exposure(sun, None) is None and forecast.exposure(sun, "") is None
+    assert forecast.exposure(None, "S") is None and forecast.exposure(sun, "X") is None
+
+
+def test_preheat_factor_grows_with_the_cold_ahead_and_shrinks_with_sun():
+    pf = forecast.preheat_factor
+    assert pf(5, 5, 5, None, 1.0) == 1.0
+    assert pf(5, -3, -5, None, 1.0) > 1.0 > pf(5, 12, 14, None, 1.0)
+    assert pf(5, -3, -5, None, 0.0) == 1.0                                  # peso 0: la previsión no cuenta
+    assert pf(5, -3, -5, None, 0.5) < pf(5, -3, -5, None, 1.0)
+    assert pf(5, 5, 5, 1.0, 1.0) == 0.75 and pf(5, 5, 5, 0.0, 1.0) == 1.0
+    assert pf(5, -40, -40, None, 1.0) == 1.5 and pf(5, 40, 40, 1.0, 1.0) == 0.6   # siempre entre 0,6 y 1,5
+    assert pf(float("nan"), 3, 3, None, 1.0) == 1.0 and pf(5, None, None, None, 1.0) == 1.0
+
+
 if __name__ == "__main__":
     import sys
     fails = 0
