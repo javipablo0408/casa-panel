@@ -19,7 +19,8 @@ from typing import Any, Callable
 
 from homeassistant.util import dt as dt_util
 
-from . import active, brain, learning, plan, profile
+from . import active, brain, learning, plan, profile, weather_read
+from . import forecast as fcast
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ EXTRAS: dict[str, tuple[str, ...]] = {
     "restart_block": ("input_boolean", "binary_sensor", "switch"),
     "machine_schedule": ("schedule",),
     "outdoor_forecast": ("sensor", "input_number", "number"),
+    "weather": ("weather",),   # la previsión sale de una entidad de tiempo de Home Assistant (get_forecasts): sin clave ni coste
     "curve_enabled": ("input_boolean", "binary_sensor", "switch"),
     "curve_autocal": ("input_boolean", "binary_sensor", "switch"),
     "curve_value": ("sensor", "input_number", "number"),
@@ -75,7 +77,7 @@ ZONE_VALUES = {"slope_value": (0.0, 2.0, 0.6), "offset_value": (-10.0, 10.0, 0.0
 # Interruptores propios de la casa: valen cuando no hay una entidad enlazada (si la hay, manda la entidad)
 SETTINGS_DEFAULTS = {"learning": True, "occupancy_learning": True, "autocal": True}
 DEFAULT_CONFIG: dict[str, Any] = {"mode": "off", "profile": "", "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
-                                  "settings": dict(SETTINGS_DEFAULTS), "machine_plan": []}
+                                  "settings": dict(SETTINGS_DEFAULTS), "machine_plan": [], "forecast": dict(fcast.DEFAULTS)}
 
 # Variables del algoritmo que el instalador puede ajustar por casa: (clave en `limits`) → (grupo, etiqueta corta, paso del campo).
 _GROUPS = {
@@ -184,7 +186,7 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
     if mode not in ("off", "shadow"):
         raise ConfigError("mode: solo «off» o «shadow». El modo activo no se guarda en la configuración: se arma desde Calefacción cuando haya evidencia suficiente")
     out: dict[str, Any] = {"mode": mode, "profile": cfg.get("profile", ""), "roles": {}, "extras": {}, "zones": [], "season": "entity", "params": {}, "demand": {}, "curve": {},
-                           "settings": dict(SETTINGS_DEFAULTS), "machine_plan": []}
+                           "settings": dict(SETTINGS_DEFAULTS), "machine_plan": [], "forecast": dict(fcast.DEFAULTS)}
     if mode == "off":
         if not cfg.get("profile"):
             return out
@@ -265,6 +267,20 @@ def validate_config(cfg: Any, directory=profile.PROFILES_DIR) -> dict[str, Any]:
         if not isinstance(val, bool):
             raise ConfigError(f"settings.{key}: debe ser verdadero o falso")
         out["settings"][key] = val
+    fset = cfg.get("forecast", {})
+    if not isinstance(fset, dict):
+        raise ConfigError("forecast: debe ser un objeto")
+    for key, val in fset.items():
+        if key == "use":
+            if not isinstance(val, bool):
+                raise ConfigError("forecast.use: debe ser verdadero o falso")
+            out["forecast"]["use"] = val
+        elif key == "weight":
+            out["forecast"]["weight"] = _number(val, "forecast.weight", *fcast.WEIGHT_RANGE)
+        else:
+            raise ConfigError(f"forecast.{key}: ajuste desconocido")
+    if out["forecast"]["use"] and not out["extras"].get("weather"):
+        raise ConfigError("forecast.use: elige antes la entidad de tiempo («Previsión del tiempo»)")
     try:
         out["machine_plan"] = plan.normalize(cfg.get("machine_plan"), "machine_plan")
     except plan.PlanError as e:
@@ -325,7 +341,8 @@ def _ts(value: Any) -> float | None:
 
 
 def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]], now_ts: float, params: brain.Params,
-             learned: dict[str, learning.ZoneLearn] | None = None, applied_ts_override: float | None = None) -> dict[str, Any]:
+             learned: dict[str, learning.ZoneLearn] | None = None, applied_ts_override: float | None = None,
+             forecast_data: dict[str, Any] | None = None) -> dict[str, Any]:
     """Un ciclo: lee con `get(entity_id) -> (estado, atributos)`, calcula y devuelve el resultado.
 
     `valid` es falso si falta alguna lectura imprescindible: entonces el ciclo se enseña pero no cuenta para la comparación.
@@ -411,6 +428,15 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
         st, _ = state(forecast_ent, "")
         forecast = brain.fnum(st, None) if st is not None else None
 
+    # Previsión del tiempo (entidad weather): solo cuenta si no es vieja. Siempre se calcula la curva con ella para compararla;
+    # solo manda en el cálculo si el instalador la activa (forecast.use).
+    fset = {**fcast.DEFAULTS, **cfg.get("forecast", {})}
+    fc = forecast_data if forecast_data and now_ts - float(forecast_data.get("fetched", 0)) <= fcast.MAX_AGE_S else None
+    fc_ok = bool(fc and fc.get("t3") is not None)
+    use_fc = bool(fset["use"] and fc_ok)
+    if forecast is None and use_fc:
+        forecast = fc["t3"]      # una entidad «temperatura prevista» enlazada a mano sigue mandando sobre la de la entidad de tiempo
+
     machine_st, _ = state(roles.get("power"), "Marcha de la máquina", need=True)
     machine_on = machine_st == "on"
     sup_ent = roles.get("supply_setpoint")
@@ -434,12 +460,16 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
     if extras.get("curve_value"):
         st, _ = state(extras["curve_value"], "")
         yaml_curve = brain.fnum(st, None) if st is not None else None
-    own_curve = None
+    own_curve = curve_plain = curve_fc = t_curve = None
     if curve_on and zones_curve:
         # Cada variable de la curva sale de una entidad si está enlazada y disponible; si no, del valor de esta casa.
         mine = {**CURVE_DEFAULTS, **{k: v for k, v in own.items() if k != "enabled"}}
         site = brain.CurveSite(**{k: num(extras.get(f"curve_{k}"), "", mine[k]) for k in CURVE_DEFAULTS})
-        own_curve = brain.flow_temperature(zones_curve, winter, t_out, site, params)
+        curve_plain = brain.flow_temperature(zones_curve, winter, t_out, site, params)
+        if fc_ok and math.isfinite(t_out):
+            t_curve = fcast.blend(t_out, fc["t3"], fc.get("t6"), fset["weight"])
+            curve_fc = brain.flow_temperature(zones_curve, winter, t_curve, site, params)
+        own_curve = curve_fc if (use_fc and curve_fc is not None) else curve_plain
     used_curve = (own_curve if own_curve is not None else yaml_curve) if curve_on else None
 
     plant = brain.Plant(
@@ -457,6 +487,10 @@ def evaluate(cfg: dict[str, Any], get: Callable[[str], tuple[str | None, dict]],
                   "weight": d.demanda_peso, "demand_limit": d.demand_limit, "block_restart": d.block_restart, "pump": d.pump_and_zone_call_on},
         "actual": {"machine_on": machine_on, "supply": actual_supply},
         "curve": {"own": own_curve, "installation": yaml_curve},
+        "forecast": {"available": fc_ok, "used": use_fc, "weight": fset["weight"],
+                     **{k: (fc or {}).get(k) for k in ("t3", "t6", "tmin", "tmax", "cloud6", "solar6")},
+                     "age_s": round(now_ts - float(fc["fetched"])) if fc else None,
+                     "t_curve": None if t_curve is None else round(t_curve, 1), "curve_with": curve_fc, "curve_without": curve_plain},
     }
 
 
@@ -539,6 +573,8 @@ class Shadow:
         self.last: dict[str, Any] | None = None
         self.last_cmp: dict[str, Any] | None = None
         self.params = brain.Params()
+        self.fc: dict[str, Any] | None = None    # última previsión leída (resumen + cuándo + de qué entidad)
+        self.fc_err: str | None = None
         self.profile: dict[str, Any] | None = None
         self._unsub: list = []
         self._debounce = None
@@ -609,6 +645,11 @@ class Shadow:
         if sp_ents:  # una subida de consigna en invierno empieza una medición de inercia
             self._unsub.append(async_track_state_change_event(self.hass, sp_ents, lambda ev: self._setpoint_changed(ev.data["entity_id"], ev.data.get("old_state"), ev.data.get("new_state"))))
         self._unsub.append(async_track_time_interval(self.hass, _minute, dt.timedelta(seconds=60)))
+        self._unsub.append(async_track_time_interval(self.hass, self._forecast_refresh, dt.timedelta(minutes=30)))
+        if self.cfg["extras"].get("weather"):
+            self.hass.async_create_task(self._forecast_refresh())
+        else:
+            self.fc = self.fc_err = None
         self.run_once()
 
     def _stop_listening(self) -> None:
@@ -623,12 +664,38 @@ class Shadow:
         st = self.hass.states.get(eid)
         return (None, {}) if st is None else (st.state, dict(st.attributes))
 
+    async def _forecast_refresh(self, *_) -> None:
+        """Lee la previsión por horas de la entidad de tiempo elegida (cada 30 min). Un fallo no tumba nada: se avisa en el panel."""
+        ent = self.cfg["extras"].get("weather")
+        if self.cfg["mode"] != "shadow" or not ent:
+            self.fc = self.fc_err = None
+            return
+        if self.fc and self.fc.get("entity") != ent:
+            self.fc = None
+        try:
+            items = await weather_read.async_hourly(self.hass, ent)
+            now = time.time()
+            summary = fcast.summarize(items, now, self.hass.config.latitude, self.hass.config.longitude)
+            if summary is None:
+                self.fc_err = "La entidad no devolvió una previsión por horas utilizable"
+            else:
+                self.fc, self.fc_err = {**summary, "fetched": now, "entity": ent}, None
+        except Exception as err:  # noqa: BLE001 - una entidad de tiempo caída no debe afectar al cerebro
+            self.fc_err = f"No se pudo leer la previsión: {err}"
+        self.run_once()
+
+    def forecast_status(self) -> dict[str, Any]:
+        fs = {**fcast.DEFAULTS, **self.cfg.get("forecast", {})}
+        age = None if not self.fc else round(time.time() - self.fc["fetched"])
+        return {"entity": self.cfg["extras"].get("weather"), "use": fs["use"], "weight": fs["weight"], "data": self.fc, "age_s": age,
+                "stale": age is not None and age > fcast.MAX_AGE_S, "error": self.fc_err}
+
     def run_once(self) -> None:
         if self.cfg["mode"] != "shadow":
             return
         try:
             res = evaluate(self.cfg, self._get, time.time(), self.params, self.learn,
-                           applied_ts_override=self.gov.last_write_ts if self.gov.armed else None)
+                           applied_ts_override=self.gov.last_write_ts if self.gov.armed else None, forecast_data=self.fc)
         except Exception:  # noqa: BLE001 - un fallo del cálculo no debe tumbar Home Assistant
             _LOGGER.exception("Fallo calculando la calefacción en sombra")
             if self.gov.armed:   # sin cálculo no se escribe: vuelve a sombra
@@ -920,7 +987,7 @@ class Shadow:
         return {
             "config": self.cfg, "profile_status": prof["status"] if prof else None, "profile_name": prof["name"] if prof else None,
             "capabilities": caps, "last": self.last, "compare": self.last_cmp, "stats": self.stats.as_dict(), "rev": self.rev,
-            "learning": self.learning_status(), "active": self.active_status(),
+            "learning": self.learning_status(), "active": self.active_status(), "forecast": self.forecast_status(),
         }
 
     async def async_close(self) -> None:

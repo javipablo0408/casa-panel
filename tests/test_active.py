@@ -459,12 +459,16 @@ def test_only_active_py_can_call_a_service():
     """Ningún otro módulo del cerebro llama a servicios: lo que escribe en la máquina está todo en active.py."""
     root = Path(active.__file__).parent
     pat = re.compile(r"\.services\b|\basync_call\(|\bturn_on\b|\bturn_off\b|\bselect_option\b|\bset_temperature\b|\bpress\b")
-    for name in ("heating.py", "brain.py", "profile.py", "learning.py", "plan.py"):
+    for name in ("heating.py", "brain.py", "profile.py", "learning.py", "plan.py", "forecast.py"):
         code = "\n".join(l for l in (root / name).read_text(encoding="utf-8").splitlines() if not l.strip().startswith("#"))
         assert not pat.search(code), f"{name} puede llamar a un servicio"
     src = (root / "active.py").read_text(encoding="utf-8")
     assert src.count("async_call(") == 1 and src.count('"set_value"') == 1
     assert not re.search(r"turn_on|turn_off|select_option|set_temperature|\bpress\b", src.replace("\n", " ").split('"""', 2)[2])
+    # la única otra llamada a un servicio es la lectura de la previsión: devuelve datos y no cambia nada en ningún equipo
+    wr = (root / "weather_read.py").read_text(encoding="utf-8")
+    assert wr.count("async_call(") == 1 and '"weather", "get_forecasts"' in wr and "return_response=True" in wr
+    assert not re.search(r"turn_on|turn_off|select_option|set_temperature|set_value|\bpress\b", wr.split('"""', 2)[2])
 
 
 if __name__ == "__main__":

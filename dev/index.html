@@ -14,6 +14,8 @@ let states = q.get("vacio") ? {} : Object.fromEntries([
   S("light.cocina", "on", { friendly_name: "Cocina", brightness: 255, supported_color_modes: ["brightness"] }),
   S("light.dormitorio", "off", { friendly_name: "Dormitorio", supported_color_modes: ["brightness"] }),
   S("climate.salon", "heat", { friendly_name: "Termostato salón", current_temperature: 20.5, temperature: 21, hvac_modes: ["off", "heat", "cool", "auto"], hvac_action: "heating", target_temp_step: 0.5 }),
+  S("weather.aemet", "cloudy", { friendly_name: "AEMET", temperature: 7.6 }),
+  S("weather.forecast_casa", "partlycloudy", { friendly_name: "Met.no casa", temperature: 11.1 }),
   S("climate.dormitorio", "off", { friendly_name: "Termostato dormitorio", current_temperature: 18.2, temperature: 19, hvac_modes: ["off", "heat", "auto"], hvac_action: "off" }),
   S("sensor.temp_cocina", "22.4", { friendly_name: "Temperatura cocina", device_class: "temperature", unit_of_measurement: "°C" }),
   S("sensor.humedad_salon", "48", { friendly_name: "Humedad salón", device_class: "humidity", unit_of_measurement: "%" }),
@@ -371,7 +373,11 @@ const mk = () => ({
         const blockers = !on ? ["La calefacción tiene que estar en modo sombra."] : new URLSearchParams(location.search).get("blocked") ? ["El perfil de la máquina no está verificado: no se le deja escribir."] : [];
         const active = { ...A, log: A.log.slice(), blockers, warnings: (H.cfg.extras || {}).applied_ts ? ["Tu instalación ya escribe esta consigna (hay entidades de su automatización enlazadas). Desactiva esa automatización antes de armar, o las dos se pelearán por la misma consigna; si se detecta, Casa Panel se para sola."] : [], gaps,
           can_arm: !blockers.length && !gaps.length, can_force: !blockers.length && !!gaps.length, thresholds: { cycles: 100, machine_agree: 85, supply_cycles: 30, supply_agree: 70, max_jump: [0.5, 10] } };
-        return { rev: H.rev, learning, active, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
+        const wxEnt = (H.cfg.extras || {}).weather, fcOn = !!wxEnt && !window.__fcFail, fcUse = !!(H.cfg.forecast || {}).use && fcOn;
+        const forecast = { entity: wxEnt || null, use: !!(H.cfg.forecast || {}).use, weight: (H.cfg.forecast || {}).weight ?? 0.5, age_s: fcOn ? 240 : null, stale: false,
+          error: window.__fcFail ? "No se pudo leer la previsión: el servicio del tiempo no responde" : null,
+          data: fcOn ? { t3: 4.2, t6: 2.1, tmin: 1.4, tmax: 9.8, cloud6: 85, solar6: 0.07, points: 12, fetched: Date.now() / 1000 - 240, entity: wxEnt } : null };
+        return { rev: H.rev, learning, active, forecast, config: JSON.parse(JSON.stringify(H.cfg)), profile_status: on ? "verified" : null, capabilities: {}, profiles, compare: on ? { machine: n % 3 !== 0, supply_delta: 0.5, curve_delta: 0 } : null,
           roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v[0], domains: v[1] }])),
           zone_fields: { temp: { domains: ["sensor", "number", "input_number", "climate"], required: true }, setpoint: { domains: ["number", "input_number", "sensor", "climate"], required: true }, overshoot: { domains: ["input_number", "number", "sensor"], required: false }, lag: { domains: ["input_number", "number", "sensor"], required: false }, occupied: { domains: ["binary_sensor", "input_boolean", "switch"], required: false }, schedule: { domains: ["schedule"], required: false }, ramp_up: { domains: ["input_number", "number", "sensor"], required: false }, slope: { domains: ["input_number", "number"], required: false }, offset: { domains: ["input_number", "number"], required: false }, cycle: { domains: ["input_boolean", "binary_sensor"], required: false } },
           extras: { winter: ["input_boolean"], learning: ["input_boolean"], curve_value: ["sensor"], machine_schedule: ["schedule"] },
@@ -380,7 +386,8 @@ const mk = () => ({
           defaults: { haier_r290: DEF, generic: { ...DEF, params: { ...DEF.params, fixed_supply_winter: 40 } } }, catalog: CAT,
           last: on ? { ts: Date.now() / 1000, valid: n % 5 !== 4, problems: n % 5 === 4 ? ["Temperatura exterior: «sensor.haier_r290_temp_exterior_tao» no está disponible"] : [], winter: true,
             zones: H.cfg.zones.map((z, i) => ({ name: z.name, asks: i === 0, urgent: false, deficit: 1.5, in_use: true, temp: 19.5, setpoint: 21 })),
-            would: { machine_on: true, supply: 40, write_supply: false, demand: true, weight: 1.5, demand_limit: 40, block_restart: false, pump: true }, actual: { machine_on: n % 3 !== 0, supply: 39.5 }, curve: { own: 40, installation: 40 } } : null,
+            would: { machine_on: true, supply: 40, write_supply: false, demand: true, weight: 1.5, demand_limit: 40, block_restart: false, pump: true }, actual: { machine_on: n % 3 !== 0, supply: 39.5 }, curve: { own: fcUse ? 42.5 : 40, installation: 40 },
+            forecast: { available: fcOn, used: fcUse, weight: (H.cfg.forecast || {}).weight ?? 0.5, t3: fcOn ? 4.2 : null, t6: fcOn ? 2.1 : null, t_curve: fcOn ? 5.6 : null, curve_with: fcOn ? 42.5 : null, curve_without: fcOn ? 40 : null } } : null,
           stats: { cycles: on ? 120 + n : 0, skipped: 3, since: Date.now() / 1000 - 86400, machine_agree_pct: on ? 94.2 : null, supply_cycles: on ? 80 : 0, supply_within_1_pct: on ? 97.5 : null, curve_cycles: on ? 118 : 0, curve_exact_pct: on ? 100 : null,
             recent: on ? [{ ts: Date.now() / 1000 - 3600, sig: [], would: { machine_on: true, supply: 40 }, actual: { machine_on: false, supply: null }, zones: [] }] : [] } };
       };

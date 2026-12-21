@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import datetime as dt
 import importlib.util
 import random
 import re
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -914,6 +916,118 @@ def test_a_zone_can_carry_the_id_of_the_thermostat_it_comes_from_without_changin
     for bad in (5, ["a"], "x" * 81):
         c["zones"][0]["therm"] = bad
         raises(lambda: heating.validate_config(c), "therm")
+
+
+# ----------------------------------------------------------------------------- previsión del tiempo
+
+def _fc(**kw):
+    d = {"t3": -3.0, "t6": -5.0, "tmin": -6.0, "tmax": 4.0, "cloud6": 80.0, "solar6": 0.1, "fetched": NOW - 600.0, "entity": "weather.casa"}
+    d.update(kw)
+    return d
+
+
+def _fcast_cfg(use=False, weight=0.5, **over):
+    return heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"use": use, "weight": weight}, **over))
+
+
+def test_forecast_settings_are_validated_and_off_by_default():
+    base = heating.validate_config(_site_cfg())
+    assert base["forecast"] == {"use": False, "weight": 0.5}
+    ok = _fcast_cfg(use=True, weight=0.8)
+    assert ok["forecast"] == {"use": True, "weight": 0.8} and ok["extras"]["weather"] == "weather.casa"
+    raises(lambda: heating.validate_config(_site_cfg(forecast={"use": True})), "entidad de tiempo")        # activarla exige elegir la fuente
+    raises(lambda: heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"use": "si"})), "verdadero o falso")
+    raises(lambda: heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"weight": 2})), "weight")
+    raises(lambda: heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"otro": 1})), "desconocido")
+    raises(lambda: heating.validate_config(_site_cfg(forecast=[])), "objeto")
+    raises(lambda: heating.validate_config(_site_cfg(extras={"weather": "sensor.no_es_tiempo"})), "weather")  # solo entidades de tiempo
+
+
+def test_with_the_switch_off_the_forecast_changes_nothing_but_is_shown_for_comparison():
+    cfg = _fcast_cfg(use=False)
+    plain = heating.evaluate(cfg, fake(_site_states()), NOW, _params_of(cfg))
+    seen = heating.evaluate(cfg, fake(_site_states()), NOW, _params_of(cfg), forecast_data=_fc())
+    assert seen["would"] == plain["would"] and seen["curve"] == plain["curve"]          # apagada, el cálculo es idéntico
+    f = seen["forecast"]
+    assert f["available"] and not f["used"] and f["t3"] == -3.0 and f["t6"] == -5.0 and f["age_s"] == 600
+    assert f["curve_with"] > f["curve_without"], f                                      # más frío por delante: una curva más alta
+    assert f["curve_without"] == plain["curve"]["own"]
+    assert plain["forecast"]["available"] is False and plain["forecast"]["curve_with"] is None
+
+
+def test_with_the_switch_on_the_curve_and_the_three_hour_forecast_use_it():
+    seen = {}
+    real = brain.decide
+
+    def spy(zones, plant, params):
+        seen["t3"] = plant.t_outdoor_3h
+        return real(zones, plant, params)
+
+    off, on = _fcast_cfg(use=False), _fcast_cfg(use=True)
+    with patch.object(brain, "decide", spy):
+        a = heating.evaluate(off, fake(_site_states()), NOW, _params_of(off), forecast_data=_fc())
+        assert seen["t3"] is None
+        b = heating.evaluate(on, fake(_site_states()), NOW, _params_of(on), forecast_data=_fc())
+        assert seen["t3"] == -3.0
+        manual = _site_states(**{"sensor.t_man": ("7", {})})
+        c = heating.evaluate(heating.validate_config(_site_cfg(extras={"weather": "weather.casa", "outdoor_forecast": "sensor.t_man"}, forecast={"use": True})),
+                             fake(manual), NOW, _params_of(on), forecast_data=_fc())
+        assert seen["t3"] == 7.0                                                         # la entidad enlazada a mano manda sobre la del tiempo
+    assert b["forecast"]["used"] and b["curve"]["own"] == b["forecast"]["curve_with"] and b["curve"]["own"] > a["curve"]["own"]
+    assert b["forecast"]["t_curve"] == 0.5 and c["forecast"]["used"]                     # 0,5 · 5 + 0,5 · media(-3, -5) = 0,5
+    w0 = heating.validate_config(_site_cfg(extras={"weather": "weather.casa"}, forecast={"use": True, "weight": 0.0}))
+    z = heating.evaluate(w0, fake(_site_states()), NOW, _params_of(w0), forecast_data=_fc())
+    assert z["curve"]["own"] == z["forecast"]["curve_without"]                           # peso 0: como sin previsión
+
+
+def test_an_old_or_unusable_forecast_is_ignored():
+    on = _fcast_cfg(use=True)
+    plain = heating.evaluate(on, fake(_site_states()), NOW, _params_of(on))
+    for bad in (_fc(fetched=NOW - 4 * 3600), _fc(t3=None), {}, None):
+        r = heating.evaluate(on, fake(_site_states()), NOW, _params_of(on), forecast_data=bad)
+        assert not r["forecast"]["used"] and r["curve"] == plain["curve"] and r["would"] == plain["would"], bad
+
+
+async def _forecast_flow():
+    from homeassistant.core import SupportsResponse
+
+    hass = HomeAssistant(tempfile.mkdtemp())
+    state = {"items": None, "fail": False, "calls": []}
+    start = (int(time.time()) // 3600 + 1) * 3600
+
+    def handler(call):
+        state["calls"].append(dict(call.data))
+        if state["fail"]:
+            raise RuntimeError("el servicio del tiempo no responde")
+        items = state["items"] if state["items"] is not None else [
+            {"datetime": dt.datetime.fromtimestamp(start + h * 3600, dt.timezone.utc).isoformat(), "temperature": 8.0 - h, "condition": "cloudy"} for h in range(13)]
+        return {call.data["entity_id"]: {"forecast": items}}
+
+    hass.services.async_register("weather", "get_forecasts", handler, supports_response=SupportsResponse.ONLY)
+    shadow = heating.Shadow(hass)
+    cfg = {**REF, "extras": {**REF["extras"], "weather": "weather.casa"}, "forecast": {"use": True, "weight": 0.5}}
+    await shadow.async_set_config(cfg)
+    for k, v in simple_states().items():
+        hass.states.async_set(k, v[0])
+    await shadow._forecast_refresh()
+    st = shadow.status()["forecast"]
+    assert state["calls"][0] == {"entity_id": "weather.casa", "type": "hourly"}
+    assert st["entity"] == "weather.casa" and st["use"] and st["error"] is None and st["data"]["t3"] is not None and not st["stale"]
+    assert shadow.last["forecast"]["available"] and shadow.last["forecast"]["used"]
+    state["fail"] = True                                      # el servicio falla: se avisa, el cerebro sigue y conserva lo último leído
+    await shadow._forecast_refresh()
+    st = shadow.status()["forecast"]
+    assert "no responde" in st["error"] and st["data"] is not None and shadow.last["valid"]
+    state["fail"], state["items"] = False, [{"datetime": "x", "temperature": 1}]
+    await shadow._forecast_refresh()
+    assert "utilizable" in shadow.status()["forecast"]["error"]
+    await shadow.async_set_config({**cfg, "extras": {k: v for k, v in cfg["extras"].items() if k != "weather"}, "forecast": {"use": False, "weight": 0.5}})
+    assert shadow.status()["forecast"]["data"] is None and shadow.status()["forecast"]["entity"] is None      # quitar la entidad la olvida
+    await shadow.async_close()
+
+
+def test_the_forecast_is_read_with_the_weather_service_and_failures_do_not_stop_the_brain():
+    asyncio.run(_forecast_flow())
 
 
 if __name__ == "__main__":

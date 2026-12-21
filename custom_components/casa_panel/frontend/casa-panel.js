@@ -1690,7 +1690,7 @@ class CasaPanel extends HTMLElement {
     }
     const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== "" && v != null && !(typeof v === "number" && Number.isNaN(v))));
     const body = { mode: cfg.mode, profile: cfg.profile || "", roles: clean(cfg.roles), extras: clean(cfg.extras), zones: (cfg.zones || []).map(clean), season: cfg.season || "entity",
-      params: clean(cfg.params), demand: cfg.demand || {}, curve: clean(cfg.curve), settings: cfg.settings || {}, machine_plan: cfg.machine_plan || [] };
+      params: clean(cfg.params), demand: cfg.demand || {}, curve: clean(cfg.curve), settings: cfg.settings || {}, machine_plan: cfg.machine_plan || [], forecast: cfg.forecast || {} };
     this._thBusy = true;
     try {
       const r = await this._hass.callWS({ type: "casa_panel/heating_set", config: body, base_rev: T.rev });
@@ -1735,7 +1735,7 @@ class CasaPanel extends HTMLElement {
     S.busy = true;
     const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== "" && v != null && !(typeof v === "number" && Number.isNaN(v))));
     const cfg = { mode, profile: S.cfg.profile || "", roles: clean(S.cfg.roles), extras: clean(S.cfg.extras), zones: (S.cfg.zones || []).map(clean),
-      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve), settings: S.cfg.settings || {}, machine_plan: S.cfg.machine_plan || [] };
+      season: S.cfg.season || "entity", params: clean(S.cfg.params), demand: S.cfg.demand || {}, curve: clean(S.cfg.curve), settings: S.cfg.settings || {}, machine_plan: S.cfg.machine_plan || [], forecast: S.cfg.forecast || {} };
     try {
       S.st = { ...S.st, ...(await this._hass.callWS({ type: "casa_panel/heating_set", config: cfg, base_rev: S.baseRev })) };
       S.cfg = this._htNorm(JSON.parse(JSON.stringify(S.st.config))); S.baseRev = S.st.rev; S.dirty = false; S.err = null;
@@ -1770,14 +1770,14 @@ class CasaPanel extends HTMLElement {
     const bad = value && !this._hass.states[value];
     return `<input list="${this._htList(domains)}" data-act="${act}" ${attrs} value="${esc(value || "")}" placeholder="${esc(ph || domains[0] + ".…")}" autocomplete="off" spellcheck="false"${bad ? ' title="Esta entidad no existe en esta casa" style="border-color:var(--warm)"' : ""}>`;
   }
-  _htNorm(c) { c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
+  _htNorm(c) { c.forecast = { use: false, weight: 0.5, ...(c.forecast || {}) }; c.settings = c.settings || {}; c.machine_plan = c.machine_plan || []; c.season = c.season || "entity"; c.params = c.params || {}; c.demand = c.demand || {}; c.curve = c.curve || {}; return c; }
   _htDemand(S) { const d = S.cfg.demand.steps || (S.st.defaults[S.cfg.profile] || { demand: { steps: [] } }).demand.steps; return d.map((r) => [r[0], r[1]]); }
   _htHtml() {
     const S = this._htS;
     if (!S || !S.st) return S && S.err ? `<p class="warn">${esc(S.err)}</p>` : `<p class="muted">Consultando…</p>`;
     this._htSeen = new Set(); this._htLists = [];
     const st = S.st, cfg = S.cfg, on = st.config.mode === "shadow", prof = st.profiles.find((p) => p.id === cfg.profile);
-    const SUBS = { live: "En vivo", machine: "Máquina", zones: "Zonas", algo: "Algoritmo", data: "Datos de la casa" };
+    const SUBS = { live: "En vivo", machine: "Máquina", zones: "Zonas", forecast: "Previsión", algo: "Algoritmo", data: "Datos de la casa" };
     const nav = `<div class="itabs" role="tablist" style="margin-top:0">${Object.entries(SUBS).map(([k, v]) =>
       `<button class="itab ${S.sub === k ? "on" : ""}" data-act="htsub" data-v="${k}">${v}${k === "zones" && cfg.zones.length ? ` <small>${cfg.zones.length}</small>` : ""}</button>`).join("")}</div>`;
     const head = `<div class="htstale">${this._htStaleHtml()}</div>${S.err ? `<p class="warn">${esc(S.err)}</p>` : ""}
@@ -1786,7 +1786,7 @@ class CasaPanel extends HTMLElement {
         <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="btn pri" data-act="htsave" ${S.busy || !cfg.profile ? "disabled" : ""}>Guardar y activar el modo sombra</button>
           <button class="btn" data-act="htoff" ${S.busy || (!on && !S.dirty) ? "disabled" : ""}>Apagar</button><button class="btn" data-act="htreset">Reiniciar contadores</button>
           <span class="muted htdirty">${S.dirty ? "Cambios sin guardar" : ""}</span></div></div>`;
-    const body = { live: () => this._htTabLive(), machine: () => this._htTabMachine(prof), zones: () => this._htTabZones(), algo: () => this._htTabAlgo(prof), data: () => this._htTabData() }[S.sub]();
+    const body = { live: () => this._htTabLive(), machine: () => this._htTabMachine(prof), zones: () => this._htTabZones(), forecast: () => this._htTabForecast(), algo: () => this._htTabAlgo(prof), data: () => this._htTabData() }[S.sub]();
     return `${head}${nav}${body}${this._htLists.join("")}`;
   }
   /** Aviso cuando otra sesión ha guardado la configuración después de abrir esta pantalla. */
@@ -1818,6 +1818,33 @@ class CasaPanel extends HTMLElement {
         ${prof && prof.status !== "verified" ? `<p class="warn" style="margin:8px 0 0">Este perfil es teórico: no está comprobado en ninguna instalación real. Confirma sus límites con la ficha técnica de la máquina. ${esc(prof.notes || "")}</p>` : ""}
         ${prof ? `<div class="row" style="gap:8px;margin:10px 0 0"><button class="btn sm" data-act="htdetect">Detectar entidades</button><span class="muted">Busca la máquina por los nombres de sus entidades y rellena las que estén vacías.</span></div>` : ""}
         ${prof ? `<p class="muted" style="margin:10px 0 6px">Entidades de la máquina. Escribe para buscar; los campos opcionales pueden quedar vacíos y el cerebro se adapta a lo que haya.</p><div class="htgrid">${roleRows}</div>` : `<p class="muted" style="margin:8px 0 0">Elige un perfil para enlazar las entidades de la máquina.</p>`}</div>`;
+  }
+  _htTabForecast() {
+    const S = this._htS, st = S.st, cfg = S.cfg, F = st.forecast || {}, fs = cfg.forecast || { use: false, weight: 0.5 }, d = F.data, ent = (cfg.extras || {}).weather || "";
+    const deg = (v) => (v == null ? "—" : `${(+v).toLocaleString("es", { maximumFractionDigits: 1 })}°`);
+    const L = (st.last && st.last.forecast) || {}, inst = st.last && st.last.curve ? st.last.curve.installation : null;
+    const wx = Object.keys(this._hass.states).filter((id) => id.startsWith("weather.")).sort().map((id) => {
+      const a = this._hass.states[id], t = a.attributes.temperature;
+      return `<button class="btn sm ${id === ent ? "pri" : ""}" data-act="htfcpick" data-id="${esc(id)}" title="${esc(id)}">${esc(a.attributes.friendly_name || id)}${t != null ? ` · ${deg(t)}` : ""}</button>`;
+    }).join("");
+    const age = F.age_s == null ? "" : F.age_s < 90 ? "hace un momento" : `hace ${Math.round(F.age_s / 60)} min`;
+    const cell = (k, v, hint) => `<div class="htf"><span>${k}</span><b style="font-size:18px">${v}</b>${hint ? `<small class="muted">${hint}</small>` : ""}</div>`;
+    const data = !ent ? `<p class="muted" style="margin:10px 0 0">Elige una entidad de tiempo para leer su previsión.</p>`
+      : d ? `<div class="htgrid" style="margin-top:12px">${cell("Dentro de 3 h", deg(d.t3))}${cell("Dentro de 6 h", deg(d.t6))}${cell("Mínima y máxima, 12 h", `${deg(d.tmin)} · ${deg(d.tmax)}`)}${cell("Nubosidad, 6 h", d.cloud6 == null ? "—" : `${d.cloud6} %`)}${cell("Sol esperado, 6 h", d.solar6 == null ? "—" : d.solar6.toLocaleString("es"), "índice de 0 a 1")}</div>
+          <p class="muted" style="margin:8px 0 0">Leída ${age}${F.stale ? " · <span class=\"warn\">demasiado vieja: no se usa</span>" : ""}. Se actualiza cada 30 minutos.</p>`
+      : `<p class="muted" style="margin:10px 0 0">${F.error ? "" : "Aún no se ha leído: se lee al guardar y después cada 30 minutos."}</p>`;
+    const cmp = L.curve_with != null && L.curve_without != null ? `<div class="htgrid" style="margin-top:12px">${cell("Curva sin previsión", deg(L.curve_without))}${cell("Curva con previsión", deg(L.curve_with), `temperatura de cálculo ${deg(L.t_curve)}`)}${inst != null ? cell("La de tu instalación", deg(inst)) : ""}</div>` : "";
+    return `<div class="card"><h3 style="margin:0 0 6px">Previsión del tiempo</h3>
+      <p class="muted" style="margin:0 0 10px">El suelo radiante responde en horas, así que lo que importa es el tiempo que viene. La previsión sale de una entidad de tiempo de Home Assistant (Met.no, AEMET…): <b>sin clave ni coste</b>.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">${wx || `<span class="muted">No hay ninguna entidad de tiempo en esta casa: añade la integración Met.no o AEMET en Home Assistant.</span>`}</div>
+      <label class="htf"><span>Entidad de tiempo</span>${this._htInput(["weather"], "htextra", 'data-k="weather"', ent, "weather.…")}</label>
+      ${F.error ? `<p class="warn" style="margin:8px 0 0">${esc(F.error)}</p>` : ""}${data}</div>
+      <div class="card" style="margin-top:12px"><h3 style="margin:0 0 6px">Usarla en el cálculo</h3>
+      <label class="chk"><input type="checkbox" data-act="htfcuse" ${fs.use ? "checked" : ""} ${ent ? "" : "disabled"}> <span>Usar la previsión en el cálculo de la impulsión</span></label>
+      <label class="htf" style="margin-top:10px"><span>Peso de la previsión <small class="muted">(0 = solo la temperatura de ahora · 1 = solo la prevista)</small></span><input type="number" min="0" max="1" step="0.1" data-act="htfcw" value="${fs.weight}" style="max-width:110px"></label>
+      ${cmp}
+      <p class="muted" style="margin:10px 0 0">Apagada, el cerebro calcula como siempre y aquí solo ves cuánto cambiaría. Encendida, la curva usa la mezcla de la temperatura de ahora y la prevista a +3 h y +6 h, y la temperatura prevista a 3 h entra en el límite de demanda, salvo que hayas enlazado tú esa entidad. Al activarla, la curva del cerebro deja de ser idéntica a la de tu automatización y la coincidencia bajará: es lo esperado.</p>
+      <p class="muted" style="margin:6px 0 0">El índice de sol es una estimación con la altura del sol y la nubosidad prevista. No conoce la orientación de las ventanas ni las sombras, y hoy no interviene en ningún cálculo.</p></div>`;
   }
   _htTabZones() {
     const S = this._htS, st = S.st;
@@ -3341,6 +3368,7 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
       case "htstepadd": { const S = this._htS; if (S) { const d = this._htDemand(S); d.push([(d.length ? d[d.length - 1][0] : 0) + 1, 50]); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }
       case "htstepdel": { const S = this._htS; if (S) { const d = this._htDemand(S); d.splice(parseInt(t.dataset.i, 10), 1); S.cfg.demand.steps = d; S.dirty = true; this._htRefresh(true); } break; }
       case "htstepreset": { const S = this._htS; if (S) { delete S.cfg.demand.steps; S.dirty = true; this._htRefresh(true); } break; }
+      case "htfcpick": { const S = this._htS; if (S) { S.cfg.extras = S.cfg.extras || {}; S.cfg.extras.weather = id; S.dirty = true; this._htRefresh(true); } break; }
       case "htdetect": { const S = this._htS; if (S) { S.detect = this._htDetectZones(); this._htRefresh(true); } break; }
       case "htdetcancel": { const S = this._htS; if (S) { S.detect = null; this._htRefresh(true); } break; }
       case "htdetadd": { const S = this._htS; if (S && S.detect) { const n = S.detect.filter((d) => d.on); n.forEach((d) => S.cfg.zones.push({ name: d.name, ...d.fields })); S.detect = null; if (n.length) S.dirty = true; this._htRefresh(true); } break; }
@@ -3496,7 +3524,9 @@ ul{margin:6px 0 0;padding-left:20px;color:#444}.foot{margin-top:28px;color:#6b75
     else if (act === "htdetpick" && this._htS && this._htS.detect) { const d = this._htS.detect[parseInt(t.dataset.i, 10)]; if (d) d.on = !!t.checked; }
     else if (act === "htprofile" && this._htS) { const S = this._htS; S.cfg.profile = t.value; S.cfg.roles = {}; S.dirty = true; this._htRefresh(true); }
     else if (act === "htrole" && this._htS) this._htSet("roles", t.dataset.k, t.value);
-    else if (act === "htextra" && this._htS) this._htSet("extras", t.dataset.k, t.value);
+    else if (act === "htextra" && this._htS) { this._htSet("extras", t.dataset.k, t.value); if (t.dataset.k === "weather" && !t.value.trim()) { this._htS.cfg.forecast.use = false; this._htRefresh(true); } }
+    else if (act === "htfcuse" && this._htS) { this._htS.cfg.forecast.use = !!t.checked; this._htS.dirty = true; this._htDirtyHint(); }
+    else if (act === "htfcw" && this._htS) { const v = parseFloat(t.value); this._htS.cfg.forecast.weight = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5; this._htS.dirty = true; this._htDirtyHint(); }
     else if (act === "htzone" && this._htS) {
       const z = this._htS.cfg.zones[parseInt(t.dataset.i, 10)];
       if (z) {
