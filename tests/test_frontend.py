@@ -356,6 +356,41 @@ console.log(JSON.stringify([
     assert json.loads(out.stdout.decode("utf-8").strip().splitlines()[0]) == ["Z1", "Linked", None, "Clima", None, None]
 
 
+def _switch_block(src: str, start_marker: str) -> str:
+    """Texto del `switch` que empieza en `start_marker`, hasta su llave de cierre."""
+    i = src.index(start_marker)
+    j = src.index("{", i)
+    depth, k = 0, j
+    while k < len(src):
+        ch = src[k]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[j:k + 1]
+        k += 1
+    raise AssertionError("switch sin cerrar")
+
+
+def test_every_click_action_has_one_handler():
+    """Dos `case` con la misma acción en el mismo `switch`: solo se ejecuta el primero y el otro nunca.
+
+    Pasó de verdad dos veces: «Quitar» un termostato de sonda y consigna compartía acción con borrar un tipo
+    (`tdel`), y «Detectar zonas» con «Detectar entidades» de la máquina (`htdetect`). Los botones se veían y no
+    hacían lo suyo. El `switch` de acciones no está anidado en otro, así que basta con contar sus etiquetas de primer nivel.
+    """
+    block = _switch_block(_source(), "switch (act) {")
+    labels, depth = [], 0
+    for line in block.splitlines():
+        depth += line.count("{") - line.count("}")
+        m = re.match(r'\s*case "([A-Za-z0-9_]+)":', line)
+        if m and depth <= 1:
+            labels.append(m.group(1))
+    dup = sorted({a for a in labels if labels.count(a) > 1})
+    assert len(labels) > 100 and not dup, f"acciones con más de un manejador: {dup}"
+
+
 if __name__ == "__main__":
     import sys
     fails = 0
